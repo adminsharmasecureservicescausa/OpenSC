@@ -16,7 +16,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 /**
@@ -42,15 +42,6 @@ extern "C" {
 #include "libopensc/types.h"
 #ifdef ENABLE_SM
 #include "libopensc/sm.h"
-#endif
-
-#if defined(_WIN32) && !(defined(__MINGW32__) && defined (__MINGW_PRINTF_FORMAT))
-#define SC_FORMAT_LEN_SIZE_T "I"
-#define SC_FORMAT_LEN_PTRDIFF_T "I"
-#else
-/* hope SUSv3 ones work */
-#define SC_FORMAT_LEN_SIZE_T "z"
-#define SC_FORMAT_LEN_PTRDIFF_T "t"
 #endif
 
 #define SC_SEC_OPERATION_DECIPHER	0x0001
@@ -109,13 +100,15 @@ extern "C" {
  * must support at least one of them, and exactly one of them must be selected
  * for a given operation. */
 #define SC_ALGORITHM_RSA_RAW		0x00000001
-#define SC_ALGORITHM_RSA_PADS		0x0000003F
+#define SC_ALGORITHM_RSA_PADS		0x000000FF
 #define SC_ALGORITHM_RSA_PAD_NONE	0x00000001
-#define SC_ALGORITHM_RSA_PAD_PKCS1	0x00000002 /* PKCS#1 v1.5 padding */
 #define SC_ALGORITHM_RSA_PAD_ANSI	0x00000004
 #define SC_ALGORITHM_RSA_PAD_ISO9796	0x00000008
 #define SC_ALGORITHM_RSA_PAD_PSS	0x00000010 /* PKCS#1 v2.0 PSS */
 #define SC_ALGORITHM_RSA_PAD_OAEP	0x00000020 /* PKCS#1 v2.0 OAEP */
+#define SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01	0x00000040 /* PKCS#1 v1.5 padding type 1 */
+#define SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02	0x00000080 /* PKCS#1 v1.5 padding type 2 */
+#define SC_ALGORITHM_RSA_PAD_PKCS1	(SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02) /* PKCS#1 v1.5 (type 1 or 2) */
 
 /* If the card is willing to produce a cryptogram with the following
  * hash values, set these flags accordingly.  The interpretation of the hash
@@ -226,6 +219,10 @@ extern "C" {
 
 #define MAX_FILE_SIZE 65535
 
+#define SC_MAX_RSA_KEY_SIZE 4096
+
+#define ED448_KEY_SIZE_BYTES 57U
+
 struct sc_supported_algo_info {
 	unsigned int reference;
 	unsigned int mechanism;
@@ -238,18 +235,19 @@ struct sc_supported_algo_info {
 typedef struct sc_sec_env_param {
 	unsigned int param_type;
 	void* value;
-	unsigned int value_len;
+	size_t value_len;
 } sc_sec_env_param_t;
 
 
 typedef struct sc_security_env {
 	unsigned long flags;
 	int operation;
-	unsigned int algorithm, algorithm_flags;
+	unsigned long algorithm, algorithm_flags;
+	size_t key_size_bits;
 
-	unsigned int algorithm_ref;
+	unsigned long algorithm_ref;
 	struct sc_path file_ref;
-	unsigned char key_ref[8];
+	unsigned char key_ref[SC_MAX_KEYREF_SIZE];
 	size_t key_ref_len;
 	struct sc_path target_file_ref; /* target key file in unwrap operation */
 
@@ -259,7 +257,7 @@ typedef struct sc_security_env {
 } sc_security_env_t;
 
 struct sc_algorithm_id {
-	unsigned int algorithm;
+	unsigned long algorithm;
 	struct sc_object_id oid;
 	void *params;
 };
@@ -278,14 +276,20 @@ struct sc_pbes2_params {
 };
 
 /*
+ * PKCS11 2.3 Elliptic Curve lists mechanisms that use CKA_EC_PARAMS
+ * which implies the type of key and size needed in the OID
  * The ecParameters can be presented as
  * - name of curve;
  * - OID of named curve;
  * - implicit parameters.
+ * - printable string for non standard OIDS - added in pkcs11 3.0
  *
  * type - type(choice) of 'EC domain parameters' as it present in CKA_EC_PARAMS (PKCS#11).
-          Recommended value '1' -- namedCurve.
+ *	Recommended value '1' -- namedCurve.
  * field_length - EC key size in bits.
+ * key_type - 0 implies SC_ALGORITHM_EC, SC_ALGORITHM_EDDSA or SC_ALGORITHM_XEDDSA
+ *	Not actually part of CKA_EC_PARAMS - used in OpenSC to differentiate key types that use ec_params
+ *	will be set by sc_pkcs15_fix_ec_parameters
  */
 struct sc_ec_parameters {
 	char *named_curve;
@@ -294,19 +298,20 @@ struct sc_ec_parameters {
 
 	int type;
 	size_t field_length;
+	unsigned int key_type;
 };
 
 typedef struct sc_algorithm_info {
 	unsigned int algorithm;
-	unsigned int key_length;
-	unsigned int flags;
+	size_t key_length;
+	unsigned long flags;
 
 	union {
 		struct sc_rsa_info {
 			unsigned long exponent;
 		} _rsa;
 		struct sc_ec_info {
-			unsigned ext_flags;
+			unsigned long ext_flags;
 			struct sc_ec_parameters params;
 		} _ec;
 	} u;
@@ -342,15 +347,6 @@ struct sc_ef_atr {
 	struct sc_object_id allocation_oid;
 
 	unsigned status;
-};
-
-struct sc_card_cache {
-	struct sc_path current_path;
-
-        struct sc_file *current_ef;
-        struct sc_file *current_df;
-
-	int valid;
 };
 
 #define SC_PROTO_T0		0x00000001
@@ -400,7 +396,7 @@ typedef struct sc_reader {
 	unsigned long flags, capabilities;
 	unsigned int supported_protocols, active_protocol;
 	size_t max_send_size; /* Max Lc supported by the reader layer */
-	size_t max_recv_size; /* Mac Le supported by the reader layer */
+	size_t max_recv_size; /* Max Le supported by the reader layer */
 
 	struct sc_atr atr;
 	struct sc_uid uid;
@@ -430,10 +426,11 @@ typedef struct sc_reader {
 #define SC_PIN_ENCODING_BCD	1
 #define SC_PIN_ENCODING_GLP	2 /* Global Platform - Card Specification v2.0.1 */
 
-/** Values for sc_pin_cmd_pin.logged_in */
-#define SC_PIN_STATE_UNKNOWN	-1
-#define SC_PIN_STATE_LOGGED_OUT 0
-#define SC_PIN_STATE_LOGGED_IN  1
+/** Values for sc_pin_cmd_pin.logged_in, can be bitmapped together */
+#define SC_PIN_STATE_UNKNOWN	0
+#define SC_PIN_STATE_LOGGED_OUT 1
+#define SC_PIN_STATE_LOGGED_IN  2
+#define SC_PIN_STATE_NEEDS_CHANGE 4
 
 /* A card driver receives the sc_pin_cmd_data and sc_pin_cmd_pin structures filled in by the
  * caller, with the exception of the fields returned by the driver for SC_PIN_CMD_GET_INFO.
@@ -444,7 +441,7 @@ struct sc_pin_cmd_pin {
 	const char *prompt;	/* Prompt to display */
 
 	const unsigned char *data; /* PIN, set to NULL when using pin pad */
-	int len;		/* set to 0 when using pin pad */
+	size_t len;		/* set to 0 when using pin pad */
 
 	size_t min_length;	/* min length of PIN */
 	size_t max_length;	/* max length of PIN */
@@ -507,8 +504,8 @@ struct sc_reader_operations {
 	int (*display_message)(struct sc_reader *, const char *);
 	int (*perform_verify)(struct sc_reader *, struct sc_pin_cmd_data *);
 	int (*perform_pace)(struct sc_reader *reader,
-			void *establish_pace_channel_input,
-			void *establish_pace_channel_output);
+			struct sc_establish_pace_channel_input *input_pace,
+			struct sc_establish_pace_channel_output *output_pace);
 
 	/* Wait for an event */
 	int (*wait_for_event)(struct sc_context *ctx, unsigned int event_mask,
@@ -605,8 +602,6 @@ typedef struct sc_card {
 	void *drv_data;
 	int max_pin_len;
 
-	struct sc_card_cache cache;
-
 	struct sc_serial_number serialnr;
 	struct sc_version version;
 
@@ -652,13 +647,13 @@ struct sc_card_operations {
 	 * @param  idx    index within the file with the data to read
 	 * @param  buf    buffer to the read data
 	 * @param  count  number of bytes to read
-	 * @param  flags  flags for the READ BINARY command (currently not used)
+	 * @param  flags  flags for the READ BINARY command (optional)
 	 * @return number of bytes read or an error code
 	 *
 	 * @see sc_read_binary()
 	 */
 	int (*read_binary)(struct sc_card *card, unsigned int idx,
-			u8 * buf, size_t count, unsigned long flags);
+			u8 * buf, size_t count, unsigned long *flags);
 	/**
 	 * @brief Write data to a binary EF with a single command
 	 *
@@ -706,13 +701,13 @@ struct sc_card_operations {
 	int (*erase_binary)(struct sc_card *card, unsigned int idx,
 			    size_t count, unsigned long flags);
 
-	int (*read_record)(struct sc_card *card, unsigned int rec_nr,
+	int (*read_record)(struct sc_card *card, unsigned int rec_nr, unsigned int idx,
 			   u8 * buf, size_t count, unsigned long flags);
 	int (*write_record)(struct sc_card *card, unsigned int rec_nr,
 			    const u8 * buf, size_t count, unsigned long flags);
 	int (*append_record)(struct sc_card *card, const u8 * buf,
 			     size_t count, unsigned long flags);
-	int (*update_record)(struct sc_card *card, unsigned int rec_nr,
+	int (*update_record)(struct sc_card *card, unsigned int rec_nr, unsigned int idx,
 			     const u8 * buf, size_t count, unsigned long flags);
 
 	/* select_file: Does the equivalent of SELECT FILE command specified
@@ -798,8 +793,7 @@ struct sc_card_operations {
 	/* pin_cmd: verify/change/unblock command; optionally using the
 	 * card's pin pad if supported.
 	 */
-	int (*pin_cmd)(struct sc_card *, struct sc_pin_cmd_data *,
-				int *tries_left);
+	int (*pin_cmd)(struct sc_card *, struct sc_pin_cmd_data *);
 
 	int (*get_data)(struct sc_card *, unsigned int, u8 *, size_t);
 	int (*put_data)(struct sc_card *, unsigned int, const u8 *, size_t);
@@ -817,6 +811,8 @@ struct sc_card_operations {
 	int (*unwrap)(struct sc_card *card, const u8 *crgram, size_t crgram_len);
 
 	int (*encrypt_sym)(struct sc_card *card, const u8 *plaintext, size_t plaintext_len,
+			u8 *out, size_t *outlen);
+	int (*decrypt_sym)(struct sc_card *card, const u8 *EncryptedData, size_t EncryptedDataLen,
 			u8 *out, size_t *outlen);
 };
 
@@ -865,10 +861,13 @@ typedef struct {
 #define SC_CTX_FLAG_DISABLE_POPUPS			0x00000010
 #define SC_CTX_FLAG_DISABLE_COLORS			0x00000020
 
+typedef struct ossl3ctx ossl3ctx_t;
+
 typedef struct sc_context {
 	scconf_context *conf;
-	scconf_block *conf_blocks[3];
+	scconf_block *conf_blocks[4];
 	char *app_name;
+	char *exe_path;
 	int debug;
 	unsigned long flags;
 
@@ -887,7 +886,13 @@ typedef struct sc_context {
 	sc_thread_context_t	*thread_ctx;
 	void *mutex;
 
+#ifdef ENABLE_OPENSSL
+	char *openssl_config;
+	ossl3ctx_t *ossl3ctx;
+#endif
+
 	unsigned int magic;
+	int disable_hw_pkcs1_padding;
 } sc_context_t;
 
 /* APDU handling functions */
@@ -978,6 +983,8 @@ typedef struct {
 	unsigned long flags;
 	/** mutex functions to use (optional) */
 	sc_thread_context_t *thread_ctx;
+	int debug;
+	FILE *debug_file;
 } sc_context_param_t;
 
 /**
@@ -1242,7 +1249,7 @@ int sc_list_files(struct sc_card *card, u8 *buf, size_t buflen);
  * @return number of bytes read or an error code
  */
 int sc_read_binary(struct sc_card *card, unsigned int idx, u8 * buf,
-		   size_t count, unsigned long flags);
+		   size_t count, unsigned long *flags);
 /**
  * @brief Write data to a binary EF
  *
@@ -1296,13 +1303,14 @@ int sc_erase_binary(struct sc_card *card, unsigned int idx,
  * Reads a record from the current (i.e. selected) file.
  * @param  card    struct sc_card object on which to issue the command
  * @param  rec_nr  SC_READ_RECORD_CURRENT or a record number starting from 1
+ * @param  idx     index within the record with the data to read
  * @param  buf     Pointer to a buffer for storing the data
  * @param  count   Number of bytes to read
  * @param  flags   flags (may contain a short file id of a file to select)
  * @retval number of bytes read or an error value
  */
-int sc_read_record(struct sc_card *card, unsigned int rec_nr, u8 * buf,
-		   size_t count, unsigned long flags);
+int sc_read_record(struct sc_card *card, unsigned int rec_nr, unsigned int idx,
+		   u8 * buf, size_t count, unsigned long flags);
 /**
  * Writes data to a record from the current (i.e. selected) file.
  * @param  card    struct sc_card object on which to issue the command
@@ -1328,13 +1336,14 @@ int sc_append_record(struct sc_card *card, const u8 * buf, size_t count,
  * Updates the data of a record from the current (i.e. selected) file.
  * @param  card    struct sc_card object on which to issue the command
  * @param  rec_nr  SC_READ_RECORD_CURRENT or a record number starting from 1
+ * @param  idx     index within the record with the data to read
  * @param  buf     buffer with to the new data to be written
  * @param  count   number of bytes to update
  * @param  flags   flags (may contain a short file id of a file to select)
  * @retval number of bytes written or an error value
  */
-int sc_update_record(struct sc_card *card, unsigned int rec_nr, const u8 * buf,
-		     size_t count, unsigned long flags);
+int sc_update_record(struct sc_card *card, unsigned int rec_nr, unsigned int idx,
+		     const u8 * buf, size_t count, unsigned long flags);
 int sc_delete_record(struct sc_card *card, unsigned int rec_nr);
 
 /* get/put data functions */
@@ -1361,8 +1370,8 @@ int sc_decipher(struct sc_card *card, const u8 * crgram, size_t crgram_len,
 		u8 * out, size_t outlen);
 int sc_compute_signature(struct sc_card *card, const u8 * data,
 			 size_t data_len, u8 * out, size_t outlen);
-int sc_verify(struct sc_card *card, unsigned int type, int ref, const u8 *buf,
-	      size_t buflen, int *tries_left);
+int sc_verify(struct sc_card *card, unsigned int type, int ref, const u8 *pin,
+		size_t pinlen, int *tries_left);
 /**
  * Resets the security status of the card (i.e. withdraw all granted
  * access rights). Note: not all card operating systems support a logout
@@ -1372,7 +1381,7 @@ int sc_verify(struct sc_card *card, unsigned int type, int ref, const u8 *buf,
  *         doesn't support a logout command and an error code otherwise
  */
 int sc_logout(struct sc_card *card);
-int sc_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *, int *tries_left);
+int sc_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *);
 int sc_change_reference_data(struct sc_card *card, unsigned int type,
 			     int ref, const u8 *old, size_t oldlen,
 			     const u8 *newref, size_t newlen,
@@ -1383,6 +1392,9 @@ int sc_reset_retry_counter(struct sc_card *card, unsigned int type,
 int sc_build_pin(u8 *buf, size_t buflen, struct sc_pin_cmd_pin *pin, int pad);
 
 int sc_encrypt_sym(struct sc_card *card, const u8 *Data, size_t DataLen,
+		u8 *out, size_t *outlen);
+
+int sc_decrypt_sym(struct sc_card *card, const u8 *EncryptedData, size_t EncryptedDataLen,
 		u8 *out, size_t *outlen);
 
 /********************************************************************/
@@ -1584,21 +1596,18 @@ int sc_parse_ef_gdo(struct sc_card *card,
 		unsigned char *chn, size_t *chn_len);
 int sc_update_dir(struct sc_card *card, sc_app_info_t *app);
 
-void sc_invalidate_cache(struct sc_card *card);
-void sc_print_cache(struct sc_card *card);
-
 struct sc_algorithm_info * sc_card_find_rsa_alg(struct sc_card *card,
-		unsigned int key_length);
+		size_t key_length);
 struct sc_algorithm_info * sc_card_find_ec_alg(struct sc_card *card,
-		unsigned int field_length, struct sc_object_id *curve_oid);
+		size_t field_length, struct sc_object_id *curve_oid);
 struct sc_algorithm_info * sc_card_find_eddsa_alg(struct sc_card *card,
-		unsigned int field_length, struct sc_object_id *curve_oid);
+		size_t field_length, struct sc_object_id *curve_oid);
 struct sc_algorithm_info * sc_card_find_xeddsa_alg(struct sc_card *card,
-		unsigned int field_length, struct sc_object_id *curve_oid);
+		size_t field_length, struct sc_object_id *curve_oid);
 struct sc_algorithm_info * sc_card_find_gostr3410_alg(struct sc_card *card,
-		unsigned int key_length);
+		size_t key_length);
 struct sc_algorithm_info * sc_card_find_alg(sc_card_t *card,
-		unsigned int algorithm, unsigned int key_length, void *param);
+		unsigned int algorithm, size_t key_length, void *param);
 
 scconf_block *sc_match_atr_block(sc_context_t *ctx, struct sc_card_driver *driver, struct sc_atr *atr);
 /**
@@ -1627,6 +1636,11 @@ const u8 *sc_compacttlv_find_tag(const u8 *buf, size_t len, u8 tag, size_t *outl
  */
 void sc_remote_data_init(struct sc_remote_data *rdata);
 
+/**
+ * Clear ec_params
+ * @ecp
+ */
+void sc_clear_ec_params(struct sc_ec_parameters *);
 
 /**
  * Copy and allocate if needed EC parameters data
@@ -1653,7 +1667,19 @@ extern const char *sc_get_version(void);
 
 extern sc_card_driver_t *sc_get_iso7816_driver(void);
 
-/** 
+/*
+ * @brief Request command chaining if needed.
+ *
+ * @param[in]     card  card
+ * @param[in,out] apdu  apdu structure to update
+ *
+ * @note Checks if the command payload or the expected response fits into the
+ * card transceive buffer. It requests command chaining from the lower levels
+ * if the data length exceeds the buffer size.
+ */
+void iso7816_fixup_transceive_length(const struct sc_card *card, struct sc_apdu *apdu);
+
+/**
  * @brief Read a complete EF by short file identifier.
  *
  * @param[in]     card   card
@@ -1717,14 +1743,39 @@ int
 iso7816_build_pin_apdu(struct sc_card *card, struct sc_apdu *apdu,
 		struct sc_pin_cmd_data *data, u8 *buf, size_t buf_len);
 
+/*
+ * @brief Send a SELECT AID APDU to the smart card.
+ *
+ * This function constructs and transmits a SELECT command using the provided
+ * AID (Application Identifier) to select an application on the card.
+ *
+ * @param[in]     card      Pointer to the smart card context.
+ * @param[in]     req       Pointer to the AID to be selected.
+ * @param[in]     reqlen    Length of the AID.
+ * @param[out]    resp      Optional. Buffer to receive the response from the card.
+ *                          May be NULL if the response is not needed.
+ * @param[in,out] resplen   Optional. On input, the maximum length of the response buffer.
+ *                          On output, the actual length of the response. May be NULL
+ *                          if resp is NULL or response length is not needed.
+ */
+int iso7816_select_aid(struct sc_card *card, const u8 *req,
+		size_t reqlen, u8 *resp, size_t *resplen);
+
 /**
  * Free a buffer returned by OpenSC.
  * Use this instead your C libraries free() to free memory allocated by OpenSC.
- * For more details see <https://github.com/OpenSC/OpenSC/issues/2054> 
+ * For more details see <https://github.com/OpenSC/OpenSC/issues/2054>
  *
  * @param[in] p the buffer
  */
 void sc_free(void *p);
+
+/**
+ * @brief Free memory dynamically allocated inside sc_establish_pace_channel_output
+ *
+ * @param output The PACE channel output structure to clean
+ */
+void sc_pace_output_clear(struct sc_establish_pace_channel_output *output);
 
 #ifdef __cplusplus
 }

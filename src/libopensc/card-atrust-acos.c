@@ -2,7 +2,7 @@
  * atrust-acos.c: Support for A-Trust ACOS based cards
  *
  * Copyright (C) 2005  Franz Brandl <brandl@a-trust.at> based on work from
- *                     Jörn Zukowski <zukowski@trustcenter.de> and 
+ *                     Jörn Zukowski <zukowski@trustcenter.de> and
  *                     Nils Larsch   <larsch@trustcenter.de>, TrustCenter AG
  *
  * This library is free software; you can redistribute it and/or
@@ -17,10 +17,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -67,7 +67,7 @@ static struct sc_card_driver atrust_acos_drv = {
 typedef struct atrust_acos_ex_data_st {
 	int    sec_ops;	/* the currently selected security operation,
 			 * i.e. SC_SEC_OPERATION_AUTHENTICATE etc. */
-	unsigned int    fix_digestInfo;
+	unsigned long    fix_digestInfo;
 } atrust_acos_ex_data;
 
 /*****************************************************************************/
@@ -75,14 +75,14 @@ typedef struct atrust_acos_ex_data_st {
 static int atrust_acos_match_card(struct sc_card *card)
 {
 	int		i, match = 0;
-  
 
-	for (i = 0; atrust_acos_atrs[i] != NULL; i++) 
+
+	for (i = 0; atrust_acos_atrs[i] != NULL; i++)
 	{
 		u8 defatr[SC_MAX_ATR_SIZE];
 		size_t len = sizeof(defatr);
 		const char *atrp = atrust_acos_atrs[i];
-      
+
 		if (sc_hex_to_bin(atrp, defatr, &len))
 			continue;
 		/* we may only verify part of ATR since */
@@ -116,7 +116,7 @@ static int atrust_acos_init(struct sc_card *card)
 
 	/* set the supported algorithm */
 
-	flags = SC_ALGORITHM_RSA_PAD_PKCS1 
+	flags = SC_ALGORITHM_RSA_PAD_PKCS1
 		| SC_ALGORITHM_RSA_HASH_NONE
 		| SC_ALGORITHM_RSA_HASH_SHA1
 		| SC_ALGORITHM_RSA_HASH_MD5
@@ -139,8 +139,10 @@ static int atrust_acos_init(struct sc_card *card)
 
 static int atrust_acos_finish(struct sc_card *card)
 {
-	if (card->drv_data)
+	if (card->drv_data) {
 		free((atrust_acos_ex_data *)card->drv_data);
+		card->drv_data = NULL;
+	}
 	return 0;
 }
 
@@ -152,7 +154,7 @@ static int process_fci(struct sc_context *ctx, struct sc_file *file,
 
 	size_t taglen, len = buflen;
 	const u8 *tag = NULL, *p;
-  
+
 	sc_log(ctx,  "processing FCI bytes\n");
 
 	if (buflen < 2)
@@ -170,7 +172,7 @@ static int process_fci(struct sc_context *ctx, struct sc_file *file,
 	file->shareable = 0;
 	file->record_length = 0;
 	file->size = 0;
-  
+
 	/* get file size */
 	tag = sc_asn1_find_tag(ctx, p, len, 0x80, &taglen);
 	if (tag != NULL && taglen >= 2) {
@@ -234,16 +236,20 @@ static int process_fci(struct sc_context *ctx, struct sc_file *file,
 
 /*****************************************************************************/
 
-static int atrust_acos_select_aid(struct sc_card *card,
-			      u8 aid[16], size_t len,
-			      struct sc_file **file_out)
+static int
+atrust_acos_select_aid(struct sc_card *card,
+		const u8 *aid, size_t len,
+		struct sc_file **file_out)
 {
 	sc_apdu_t apdu;
 	int r;
 	size_t i = 0;
 
+	if (aid == NULL || len == 0 || len > 16)
+		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_INVALID_ARGUMENTS);
+
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0xA4, 0x04, 0x0C);
-	apdu.lc = len;
+	apdu.lc = (u8)len;
 	apdu.data = (u8*)aid;
 	apdu.datalen = len;
 	apdu.resplen = 0;
@@ -252,13 +258,8 @@ static int atrust_acos_select_aid(struct sc_card *card,
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 
 	/* check return value */
-	if (!(apdu.sw1 == 0x90 && apdu.sw2 == 0x00) && apdu.sw1 != 0x61 )
+	if (!(apdu.sw1 == 0x90 && apdu.sw2 == 0x00) && apdu.sw1 != 0x61)
     		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
-  
-	/* update cache */
-	card->cache.current_path.type = SC_PATH_TYPE_DF_NAME;
-	card->cache.current_path.len = len;
-	memcpy(card->cache.current_path.value, aid, len);
 
 	if (file_out) {
 		sc_file_t *file = sc_file_new();
@@ -269,7 +270,7 @@ static int atrust_acos_select_aid(struct sc_card *card,
 		file->path.len = 0;
 		file->size = 0;
 		/* AID */
-		for (i = 0; i < len; i++)  
+		for (i = 0; i < len; i++)
 			file->name[i] = aid[i];
 		file->namelen = len;
 		file->id = 0x0000;
@@ -331,26 +332,11 @@ static int atrust_acos_select_fid(struct sc_card *card,
 	if (apdu.sw1 != 0x61 && (apdu.sw1 != 0x90 || apdu.sw2 != 0x00))
 		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
 
-	/* update cache */
-	if (bIsDF) {
-		card->cache.current_path.type = SC_PATH_TYPE_PATH;
-		card->cache.current_path.value[0] = 0x3f;
-		card->cache.current_path.value[1] = 0x00;
-		if (id_hi == 0x3f && id_lo == 0x00)
-			card->cache.current_path.len = 2;
-		else {
-			card->cache.current_path.len = 4;
-			card->cache.current_path.value[2] = id_hi;
-			card->cache.current_path.value[3] = id_lo;
-		}
-	}
-
 	if (file_out) {
 		sc_file_t *file = sc_file_new();
 		if (!file)
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
-		file->id   = (id_hi << 8) + id_lo;
-		file->path = card->cache.current_path;
+		file->id = (id_hi << 8) + id_lo;
 
 		if (bIsDF) {
 			/* we have a DF */
@@ -362,7 +348,7 @@ static int atrust_acos_select_fid(struct sc_card *card,
 			*file_out = file;
 		} else {
 			/* ok, assume we have a EF */
-			r = process_fci(card->ctx, file, apdu.resp, 
+			r = process_fci(card->ctx, file, apdu.resp,
 					apdu.resplen);
 			if (r != SC_SUCCESS) {
 				sc_file_free(file);
@@ -385,48 +371,25 @@ static int atrust_acos_select_file(struct sc_card *card,
 	u8 pathbuf[SC_MAX_PATH_SIZE], *path = pathbuf;
 	int    r;
 	size_t i, pathlen;
-	char pbuf[SC_MAX_PATH_STRING_SIZE];
 
-
-	r = sc_path_print(pbuf, sizeof(pbuf), &card->cache.current_path);
-	if (r != SC_SUCCESS)
-		pbuf[0] = '\0';
-
-	sc_log(card->ctx, 
-		 "current path (%s, %s): %s (len: %"SC_FORMAT_LEN_SIZE_T"u)\n",
-		 card->cache.current_path.type == SC_PATH_TYPE_DF_NAME ?
-		 "aid" : "path",
-		 card->cache.valid ? "valid" : "invalid", pbuf,
-		 card->cache.current_path.len);
+	if (in_path == NULL || in_path->len == 0 || in_path->len > sizeof(pathbuf))
+		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_INVALID_ARGUMENTS);
 
 	memcpy(path, in_path->value, in_path->len);
 	pathlen = in_path->len;
 
-	if (in_path->type == SC_PATH_TYPE_FILE_ID)
-	{	/* SELECT EF/DF with ID */
+	if (in_path->type == SC_PATH_TYPE_FILE_ID) {
+		/* SELECT EF/DF with ID */
 		/* Select with 2byte File-ID */
 		if (pathlen != 2)
 			SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE,SC_ERROR_INVALID_ARGUMENTS);
 		return atrust_acos_select_fid(card, path[0], path[1], file_out);
-	}
-	else if (in_path->type == SC_PATH_TYPE_DF_NAME)
-      	{	/* SELECT DF with AID */
+	} else if (in_path->type == SC_PATH_TYPE_DF_NAME) {
+		/* SELECT DF with AID */
 		/* Select with 1-16byte Application-ID */
-		if (card->cache.valid 
-		    && card->cache.current_path.type == SC_PATH_TYPE_DF_NAME
-		    && card->cache.current_path.len == pathlen
-		    && memcmp(card->cache.current_path.value, pathbuf, pathlen) == 0 )
-		{
-			sc_log(card->ctx,  "cache hit\n");
-			SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_SUCCESS);
-		}
-		else
-			return atrust_acos_select_aid(card, pathbuf, pathlen, file_out);
-	}
-	else if (in_path->type == SC_PATH_TYPE_PATH)
-	{
+		return atrust_acos_select_aid(card, pathbuf, pathlen, file_out);
+	} else if (in_path->type == SC_PATH_TYPE_PATH) {
 		u8 n_pathbuf[SC_MAX_PATH_SIZE];
-		int bMatch = -1;
 
 		/* Select with path (sequence of File-IDs) */
 		/* ACOS only supports one
@@ -447,79 +410,15 @@ static int atrust_acos_select_file(struct sc_card *card,
 			n_pathbuf[1] = 0x00;
 			memcpy(n_pathbuf+2, path, pathlen);
 			path = n_pathbuf;
-			pathlen += 2; 
-		}
-	
-		/* check current working directory */
-		if (card->cache.valid 
-		    && card->cache.current_path.type == SC_PATH_TYPE_PATH
-		    && card->cache.current_path.len >= 2
-		    && card->cache.current_path.len <= pathlen )
-		{
-			bMatch = 0;
-			for (i=0; i < card->cache.current_path.len; i+=2)
-				if (card->cache.current_path.value[i] == path[i] 
-				    && card->cache.current_path.value[i+1] == path[i+1] )
-					bMatch += 2;
+			pathlen += 2;
 		}
 
-		if ( card->cache.valid && bMatch >= 0 )
-		{
-			if ( pathlen - bMatch == 2 )
-				/* we are in the right directory */
-				return atrust_acos_select_fid(card, path[bMatch], path[bMatch+1], file_out);
-			else if ( pathlen - bMatch > 2 )
-			{
-				/* two more steps to go */
-				sc_path_t new_path;
-	
-				/* first step: change directory */
-				r = atrust_acos_select_fid(card, path[bMatch], path[bMatch+1], NULL);
-				LOG_TEST_RET(card->ctx, r, "SELECT FILE (DF-ID) failed");
-	
-				memset(&new_path, 0, sizeof(sc_path_t));	
-				new_path.type = SC_PATH_TYPE_PATH;
-				new_path.len  = pathlen - bMatch-2;
-				memcpy(new_path.value, &(path[bMatch+2]), new_path.len);
-				/* final step: select file */
-				return atrust_acos_select_file(card, &new_path, file_out);
-      			}
-			else /* if (bMatch - pathlen == 0) */
-			{
-				/* done: we are already in the
-				 * requested directory */
-				sc_log(card->ctx,  "cache hit\n");
-				/* copy file info (if necessary) */
-				if (file_out) {
-					sc_file_t *file = sc_file_new();
-					if (!file)
-						LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
-					file->id = (path[pathlen-2] << 8) +
-						   path[pathlen-1];
-					file->path = card->cache.current_path;
-					file->type = SC_FILE_TYPE_DF;
-					file->ef_structure = SC_FILE_EF_UNKNOWN;
-					file->size = 0;
-					file->namelen = 0;
-					file->magic = SC_FILE_MAGIC;
-					*file_out = file;
-				}
-				/* nothing left to do */
-				return SC_SUCCESS;
-			}
+		for (i = 0; i < pathlen - 2; i += 2) {
+			r = atrust_acos_select_fid(card, path[i], path[i + 1], NULL);
+			LOG_TEST_RET(card->ctx, r, "SELECT FILE (DF-ID) failed");
 		}
-		else
-		{
-			/* no usable cache */
-			for ( i=0; i<pathlen-2; i+=2 )
-			{
-				r = atrust_acos_select_fid(card, path[i], path[i+1], NULL);
-				LOG_TEST_RET(card->ctx, r, "SELECT FILE (DF-ID) failed");
-			}
-			return atrust_acos_select_fid(card, path[pathlen-2], path[pathlen-1], file_out);
-		}
-	}
-	else
+		return atrust_acos_select_fid(card, path[pathlen - 2], path[pathlen - 1], file_out);
+	} else
 		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_INVALID_ARGUMENTS);
 }
 
@@ -541,26 +440,34 @@ static int atrust_acos_set_security_env(struct sc_card *card,
 				    int se_num)
 {
 	u8              *p, *pp;
-	int              r, operation = env->operation;
+	int r, operation;
 	struct sc_apdu   apdu;
 	u8               sbuf[SC_MAX_APDU_BUFFER_SIZE];
 	atrust_acos_ex_data *ex_data = (atrust_acos_ex_data *)card->drv_data;
 
+	if (env == NULL || ex_data == NULL)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
+	operation = env->operation;
 	p     = sbuf;
 
 	/* copy key reference, if present */
 	if (env->flags & SC_SEC_ENV_KEY_REF_PRESENT) {
+		if (env->key_ref_len > 255 || env->key_ref_len > sizeof(sbuf) - 10)
+			return SC_ERROR_INVALID_ARGUMENTS;
 		if (env->flags & SC_SEC_ENV_KEY_REF_SYMMETRIC)
 			*p++ = 0x83;
 		else
 			*p++ = 0x84;
-		*p++ = env->key_ref_len;
-		memcpy(p, env->key_ref, env->key_ref_len);
-		p += env->key_ref_len;
+		*p++ = (u8)env->key_ref_len;
+		if (env->key_ref_len > 0) {
+			memcpy(p, env->key_ref, env->key_ref_len);
+			p += env->key_ref_len;
+		}
 	}
 	pp = p;
 	if (operation == SC_SEC_OPERATION_DECIPHER){
-		if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1) {
+		if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02) {
 			*p++ = 0x80;
 			*p++ = 0x01;
 			*p++ = 0x02;
@@ -580,7 +487,7 @@ static int atrust_acos_set_security_env(struct sc_card *card,
 	}
 	/* try COMPUTE SIGNATURE */
 	if (operation == SC_SEC_OPERATION_SIGN && (
-	    env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1 ||
+	    env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 ||
 	    env->algorithm_flags & SC_ALGORITHM_RSA_PAD_ISO9796)) {
 		if (env->flags & SC_SEC_ENV_ALG_REF_PRESENT) {
 			*p++ = 0x80;
@@ -591,7 +498,7 @@ static int atrust_acos_set_security_env(struct sc_card *card,
 			/* set the method to use based on the algorithm_flags */
 			*p++ = 0x80;
 			*p++ = 0x01;
-			if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1) {
+			if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01) {
 				if (env->algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA1)
 					*p++ = 0x12;
 				else if (env->algorithm_flags & SC_ALGORITHM_RSA_HASH_RIPEMD160)
@@ -620,7 +527,7 @@ static int atrust_acos_set_security_env(struct sc_card *card,
 		apdu.datalen = p - sbuf;
 		apdu.lc      = p - sbuf;
 		apdu.le      = 0;
-		/* we don't know whether to use 
+		/* we don't know whether to use
 		 * COMPUTE SIGNATURE or INTERNAL AUTHENTICATE */
 		r = sc_transmit_apdu(card, &apdu);
 		LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
@@ -636,12 +543,12 @@ static int atrust_acos_set_security_env(struct sc_card *card,
 	}
 try_authenticate:
 	/* try INTERNAL AUTHENTICATE */
-	if (operation == SC_SEC_OPERATION_AUTHENTICATE && 
+	if (operation == SC_SEC_OPERATION_AUTHENTICATE &&
 	    env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1) {
 		*p++ = 0x80;
 		*p++ = 0x01;
 		*p++ = 0x01;
-		
+
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x22, 0x41, 0xa4);
 		apdu.data    = sbuf;
 		apdu.datalen = p - sbuf;
@@ -671,15 +578,17 @@ static int atrust_acos_compute_signature(struct sc_card *card,
 	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE];
 	atrust_acos_ex_data *ex_data = (atrust_acos_ex_data *)card->drv_data;
 
-	if (datalen > SC_MAX_APDU_BUFFER_SIZE)
+	if (data == NULL || out == NULL || ex_data == NULL)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
+	if (datalen > sizeof(sbuf) || datalen > 255)
 		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_INVALID_ARGUMENTS);
 
 	if (ex_data->sec_ops == SC_SEC_OPERATION_SIGN) {
 		/* compute signature with the COMPUTE SIGNATURE command */
-		
+
 		/* set the hash value     */
-		sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x2A,
-			       0x90, 0x81);
+		sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x2A, 0x90, 0x81);
 		apdu.resp = rbuf;
 		apdu.resplen = sizeof(rbuf);
 		apdu.le = 0;
@@ -690,12 +599,11 @@ static int atrust_acos_compute_signature(struct sc_card *card,
 		r = sc_transmit_apdu(card, &apdu);
 		LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 		if (apdu.sw1 != 0x90 || apdu.sw2 != 0x00)
-			SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, 
+			SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE,
 				       sc_check_sw(card, apdu.sw1, apdu.sw2));
 
 		/* call COMPUTE SIGNATURE */
-		sc_format_apdu(card, &apdu, SC_APDU_CASE_2_SHORT, 0x2A,
-			       0x9E, 0x9A);
+		sc_format_apdu(card, &apdu, SC_APDU_CASE_2_SHORT, 0x2A, 0x9E, 0x9A);
 		apdu.resp = rbuf;
 		apdu.resplen = sizeof(rbuf);
 		apdu.le = 256;
@@ -703,12 +611,15 @@ static int atrust_acos_compute_signature(struct sc_card *card,
 		apdu.lc = 0;
 		apdu.datalen = 0;
 		r = sc_transmit_apdu(card, &apdu);
-		LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-		if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
-			size_t len = apdu.resplen > outlen ? outlen : apdu.resplen;
-			memcpy(out, apdu.resp, len);
-			SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, len);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "APDU transmit failed");
+		r = sc_check_sw(card, apdu.sw1, apdu.sw2);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "");
+		if (outlen < apdu.resplen) {
+			r = SC_ERROR_BUFFER_TOO_SMALL;
+			goto err;
 		}
+		memcpy(out, apdu.resp, apdu.resplen);
+		r = (int)apdu.resplen;
 	} else if (ex_data->sec_ops == SC_SEC_OPERATION_AUTHENTICATE) {
 		size_t tmp_len;
 		/* call INTERNAL AUTHENTICATE */
@@ -728,30 +639,36 @@ static int atrust_acos_compute_signature(struct sc_card *card,
 			memcpy(sbuf, data, datalen);
 			tmp_len = datalen;
 		}
-		apdu.lc = tmp_len;
+		if (tmp_len > 255) {
+			r = SC_ERROR_INVALID_ARGUMENTS;
+			goto err;
+		}
+		apdu.lc = (u8)tmp_len;
 		apdu.data = sbuf;
 		apdu.datalen = tmp_len;
 		apdu.resp = rbuf;
 		apdu.resplen = sizeof(rbuf);
 		apdu.le = 256;
 		r = sc_transmit_apdu(card, &apdu);
-		LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-		if (apdu.sw1 != 0x90 || apdu.sw2 != 0x00)
-			SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
-		{
-			size_t len = apdu.resplen > outlen ? outlen : apdu.resplen;
-
-			memcpy(out, apdu.resp, len);
-			SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, len);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "APDU transmit failed");
+		r = sc_check_sw(card, apdu.sw1, apdu.sw2);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "");
+		if (outlen < apdu.resplen) {
+			r = SC_ERROR_BUFFER_TOO_SMALL;
+			goto err;
 		}
-	} else
-		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_INVALID_ARGUMENTS);
+		memcpy(out, apdu.resp, apdu.resplen);
+		r = (int)apdu.resplen;
+	} else {
+		r = SC_ERROR_INVALID_ARGUMENTS;
+		goto err;
+	}
 
+err:
 	/* clear old state */
 	ex_data->sec_ops = 0;
 	ex_data->fix_digestInfo = 0;
-
-	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
+	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, r);
 }
 
 /*****************************************************************************/
@@ -765,9 +682,10 @@ static int atrust_acos_decipher(struct sc_card *card,
 	u8 rbuf[SC_MAX_APDU_BUFFER_SIZE];
 	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE];
 
-	assert(card != NULL && crgram != NULL && out != NULL);
+	if (crgram == NULL || out == NULL)
+		return SC_ERROR_INVALID_ARGUMENTS;
 	LOG_FUNC_CALLED(card->ctx);
-	if (crgram_len > 255)
+	if (crgram_len > 255 || crgram_len + 1 > sizeof(sbuf))
 		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_INVALID_ARGUMENTS);
 
 	/* INS: 0x2A  PERFORM SECURITY OPERATION
@@ -776,7 +694,7 @@ static int atrust_acos_decipher(struct sc_card *card,
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0x2A, 0x80, 0x86);
 	apdu.resp = rbuf;
 	apdu.resplen = sizeof(rbuf);
-	
+
 	sbuf[0] = 0; /* padding indicator byte, 0x00 = No further indication */
 	memcpy(sbuf + 1, crgram, crgram_len);
 	apdu.data = sbuf;
@@ -784,15 +702,19 @@ static int atrust_acos_decipher(struct sc_card *card,
 	apdu.datalen = crgram_len + 1;
 	apdu.le = 256;
 	r = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
-		size_t len = apdu.resplen > outlen ? outlen : apdu.resplen;
-
-		memcpy(out, apdu.resp, len);
-		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, len);
+	LOG_TEST_GOTO_ERR(card->ctx, r, "APDU transmit failed");
+	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
+	LOG_TEST_GOTO_ERR(card->ctx, r, "");
+	if (outlen < apdu.resplen) {
+		r = SC_ERROR_BUFFER_TOO_SMALL;
+	} else {
+		memcpy(out, apdu.resp, apdu.resplen);
+		r = (int)apdu.resplen;
 	}
 
-	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
+err:
+	sc_mem_clear(rbuf, sizeof(rbuf));
+	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, r);
 }
 
 /*****************************************************************************/
@@ -802,8 +724,8 @@ static int atrust_acos_check_sw(struct sc_card *card, unsigned int sw1,
 {
 
 	sc_log(card->ctx,  "sw1 = 0x%02x, sw2 = 0x%02x\n", sw1, sw2);
-  
-	if (sw1 == 0x90)
+
+	if (sw1 == 0x90 && sw2 == 0x00)
 		return SC_SUCCESS;
 	if (sw1 == 0x63 && (sw2 & ~0x0fU) == 0xc0 )
 	{
@@ -811,7 +733,7 @@ static int atrust_acos_check_sw(struct sc_card *card, unsigned int sw1,
 		(sw2 & 0x0f));
 		return SC_ERROR_PIN_CODE_INCORRECT;
 	}
-  
+
 	/* iso error */
 	return iso_ops->check_sw(card, sw1, sw2);
 }
@@ -879,7 +801,7 @@ static int atrust_acos_logout(struct sc_card *card)
 	apdu.data    = mf_buf;
 	apdu.datalen = 2;
 	apdu.resplen = 0;
-	
+
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU re-transmit failed");
 
@@ -899,7 +821,7 @@ static struct sc_card_driver * sc_get_driver(void)
 	struct sc_card_driver *iso_drv = sc_get_iso7816_driver();
 	if (iso_ops == NULL)
 		iso_ops = iso_drv->ops;
-  
+
 	atrust_acos_ops = *iso_drv->ops;
 	atrust_acos_ops.match_card = atrust_acos_match_card;
 	atrust_acos_ops.init   = atrust_acos_init;
@@ -913,7 +835,7 @@ static struct sc_card_driver * sc_get_driver(void)
 	atrust_acos_ops.decipher    = atrust_acos_decipher;
 	atrust_acos_ops.card_ctl    = atrust_acos_card_ctl;
 	atrust_acos_ops.logout      = atrust_acos_logout;
-  
+
 	return &atrust_acos_drv;
 }
 

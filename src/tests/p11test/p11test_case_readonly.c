@@ -26,6 +26,7 @@
 #include <openssl/ripemd.h>
 #include <openssl/rand.h>
 #include <openssl/evp.h>
+#include "libopensc/internal.h"
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 # include <openssl/provider.h>
 #endif
@@ -61,16 +62,15 @@ OSSL_PROVIDER *legacy_provider = NULL;
 
 const unsigned char *const_message = (unsigned char *) MESSAGE_TO_SIGN;
 
-static unsigned char *
-rsa_x_509_pad_message(const unsigned char *message,
-	unsigned long *message_length, test_cert_t *o, int encrypt)
+unsigned char *
+rsa_x_509_pad_message(const unsigned char *message, unsigned long *message_length, test_cert_t *o, int encrypt)
 {
-	int pad_message_length = (o->bits+7)/8;
+	unsigned long pad_message_length = BYTES4BITS(o->bits);
 	unsigned char *pad_message = NULL;
 	size_t padding_len = pad_message_length - (*message_length) - 3;
 
 	if (pad_message_length - (*message_length) <= 11) {
-		debug_print("Can not pad message - buffer to small");
+		debug_print("Cannot pad message - buffer too small");
 		return NULL;
 	}
 	if ((pad_message = malloc(pad_message_length)) == NULL) {
@@ -85,8 +85,8 @@ rsa_x_509_pad_message(const unsigned char *message,
 		memset(pad_message + 2, 0xff, padding_len);
 	} else {
 		pad_message[1] = 0x02;
-		if (RAND_bytes(pad_message + 2, padding_len) != 1) {
-			debug_print("Can not generate random bytes.");
+		if (RAND_bytes(pad_message + 2, (int)padding_len) != 1) {
+			debug_print("Cannot generate random bytes.");
 		}
 	}
 	memcpy(pad_message + 2 + padding_len, message, (*message_length) * sizeof(unsigned char));
@@ -102,11 +102,14 @@ int encrypt_message_openssl(test_cert_t *o, token_info_t *info, CK_BYTE *message
 	size_t outlen = 0;
 	EVP_PKEY_CTX *ctx = NULL;
 
-	outlen = EVP_PKEY_size(o->key);
-	*enc_message = malloc(outlen);
+	/* allocate the buffer if none provided */
 	if (*enc_message == NULL) {
-		debug_print("malloc returned null");
-		return -1;
+		outlen = EVP_PKEY_size(o->key);
+		*enc_message = malloc(outlen);
+		if (*enc_message == NULL) {
+			debug_print("malloc returned null");
+			return -1;
+		}
 	}
 
 	/* Prepare padding for RSA_X_509 */
@@ -124,14 +127,14 @@ int encrypt_message_openssl(test_cert_t *o, token_info_t *info, CK_BYTE *message
 		return -1;
 	}
 	EVP_PKEY_CTX_free(ctx);
-	return outlen;
+	return (int)outlen;
 }
 
 int encrypt_message(test_cert_t *o, token_info_t *info, CK_BYTE *message,
     CK_ULONG message_length, test_mech_t *mech, unsigned char **enc_message)
 {
 	CK_RV rv;
-	CK_FUNCTION_LIST_PTR fp = info->function_pointer;
+	CK_FUNCTION_LIST_3_2_PTR fp = info->function_pointer;
 	CK_MECHANISM enc_mechanism = { mech->mech, mech->params, mech->params_len };
 	CK_ULONG enc_message_length;
 
@@ -163,7 +166,7 @@ int encrypt_message(test_cert_t *o, token_info_t *info, CK_BYTE *message,
 	rv = fp->C_Encrypt(info->session_handle, message, message_length,
 		*enc_message, &enc_message_length);
 	if (rv == CKR_OK) {
-		return enc_message_length;
+		return (int)enc_message_length;
 	}
 	debug_print("   C_Encrypt: rv = 0x%.8lX", rv);
 
@@ -177,7 +180,7 @@ int decrypt_message(test_cert_t *o, token_info_t *info, CK_BYTE *enc_message,
     CK_ULONG enc_message_length, test_mech_t *mech, unsigned char **dec_message)
 {
 	CK_RV rv;
-	CK_FUNCTION_LIST_PTR fp = info->function_pointer;
+	CK_FUNCTION_LIST_3_2_PTR fp = info->function_pointer;
 	CK_MECHANISM dec_mechanism = { mech->mech, mech->params, mech->params_len };
 	CK_ULONG dec_message_length = BUFFER_SIZE;
 
@@ -199,6 +202,7 @@ int decrypt_message(test_cert_t *o, token_info_t *info, CK_BYTE *enc_message,
 		enc_message_length, *dec_message, &dec_message_length);
 	if (rv != CKR_OK) {
 		free(*dec_message);
+		*dec_message = NULL;
 		debug_print("  C_Decrypt: rv = 0x%.8lX\n", rv);
 		return -1;
 	}
@@ -298,7 +302,7 @@ int sign_message(test_cert_t *o, token_info_t *info, CK_BYTE *message,
     int multipart)
 {
 	CK_RV rv;
-	CK_FUNCTION_LIST_PTR fp = info->function_pointer;
+	CK_FUNCTION_LIST_3_2_PTR fp = info->function_pointer;
 	CK_MECHANISM sign_mechanism = { mech->mech, mech->params, mech->params_len };
 	CK_ULONG sign_length = 0;
 	char *name;
@@ -326,7 +330,7 @@ int sign_message(test_cert_t *o, token_info_t *info, CK_BYTE *message,
 	always_authenticate(o, info);
 
 	if (multipart) {
-		int part = message_length / 3;
+		unsigned long part = message_length / 3;
 		rv = fp->C_SignUpdate(info->session_handle, message, part);
 		if (rv == CKR_MECHANISM_INVALID) {
 			fprintf(stderr, "  Multipart Signature not supported with CKM_%s\n",
@@ -382,18 +386,19 @@ int sign_message(test_cert_t *o, token_info_t *info, CK_BYTE *message,
 		fprintf(stderr, "  %s: rv = 0x%.8lX\n", name, rv);
 		return -1;
 	}
-	return sign_length;
+	return (int)sign_length;
 }
 
 int verify_message_openssl(test_cert_t *o, token_info_t *info, CK_BYTE *message,
     CK_ULONG message_length, test_mech_t *mech, unsigned char *sign,
     CK_ULONG sign_length)
 {
-	CK_RV rv;
+	int rv;
 	CK_BYTE *cmp_message = NULL;
-	int cmp_message_length;
+	unsigned int cmp_message_length = 0;
 
-	if (o->type == EVP_PKEY_RSA) {
+	switch (o->type) {
+	case EVP_PKEY_RSA: {
 		const EVP_MD *md = NULL;
 		EVP_MD_CTX *mdctx = NULL;
 		EVP_PKEY_CTX *ctx = NULL;
@@ -410,12 +415,13 @@ int verify_message_openssl(test_cert_t *o, token_info_t *info, CK_BYTE *message,
 			    (rv = EVP_PKEY_CTX_set_rsa_padding(ctx, padding)) <= 0 ||
 			    (rv = EVP_PKEY_verify(ctx, sign, sign_length, message, message_length)) != 1) {
 				fprintf(stderr, " [ ERROR %s ] Signature is not valid. Error: %s\n",
-					o->id_str, ERR_error_string(ERR_peek_last_error(), NULL));
+						o->id_str, ERR_error_string(ERR_peek_last_error(), NULL));
 				EVP_PKEY_CTX_free(ctx);
 				return -1;
 			}
 			mech->result_flags |= FLAGS_SIGN_OPENSSL;
 			debug_print(" [  OK %s ] Signature is valid.", o->id_str);
+			EVP_PKEY_CTX_free(ctx);
 			return 1;
 			break;
 		case CKM_SHA1_RSA_PKCS:
@@ -432,6 +438,18 @@ int verify_message_openssl(test_cert_t *o, token_info_t *info, CK_BYTE *message,
 			break;
 		case CKM_SHA512_RSA_PKCS:
 			md = EVP_sha512();
+			break;
+		case CKM_SHA3_224_RSA_PKCS:
+			md = EVP_sha3_224();
+			break;
+		case CKM_SHA3_256_RSA_PKCS:
+			md = EVP_sha3_256();
+			break;
+		case CKM_SHA3_384_RSA_PKCS:
+			md = EVP_sha3_384();
+			break;
+		case CKM_SHA3_512_RSA_PKCS:
+			md = EVP_sha3_512();
 			break;
 		case CKM_MD5_RSA_PKCS:
 			md = EVP_md5();
@@ -456,15 +474,18 @@ int verify_message_openssl(test_cert_t *o, token_info_t *info, CK_BYTE *message,
 		    (rv = EVP_DigestVerifyInit(mdctx, NULL, md, NULL, o->key) <= 0) ||
 		    (rv = EVP_DigestVerify(mdctx, sign, sign_length, message, message_length)) != 1) {
 			fprintf(stderr, " [ ERROR %s ] Signature is not valid. Error: %s\n",
-				o->id_str, ERR_error_string(ERR_peek_last_error(), NULL));
+					o->id_str, ERR_error_string(ERR_peek_last_error(), NULL));
 			EVP_MD_CTX_free(mdctx);
 			return -1;
 		}
 		mech->result_flags |= FLAGS_SIGN_OPENSSL;
 		debug_print(" [  OK %s ] Signature is valid.", o->id_str);
+		EVP_MD_CTX_free(mdctx);
 		return 1;
-	} else if (o->type == EVP_PKEY_EC) {
-		unsigned int nlen;
+	}
+	case EVP_PKEY_EC: {
+		int nlen;
+		const EVP_MD *md = NULL;
 		ECDSA_SIG *sig = ECDSA_SIG_new();
 		BIGNUM *r = NULL, *s = NULL;
 		EVP_PKEY_CTX *ctx = NULL;
@@ -472,85 +493,189 @@ int verify_message_openssl(test_cert_t *o, token_info_t *info, CK_BYTE *message,
 
 		if (!sig || !ctx) {
 			fprintf(stderr, "Verification failed");
+			EVP_PKEY_CTX_free(ctx);
+			ECDSA_SIG_free(sig);
 			return -1;
 		}
-		nlen = sign_length/2;
+		nlen = (int)sign_length / 2;
 		r = BN_bin2bn(&sign[0], nlen, NULL);
 		s = BN_bin2bn(&sign[nlen], nlen, NULL);
 		ECDSA_SIG_set0(sig, r, s);
 
 		switch (mech->mech) {
 		case CKM_ECDSA_SHA512:
-			cmp_message = SHA512(message, message_length, NULL);
-			cmp_message_length = SHA512_DIGEST_LENGTH;
+			md = EVP_sha512();
 			break;
 		case CKM_ECDSA_SHA384:
-			cmp_message = SHA384(message, message_length, NULL);
-			cmp_message_length = SHA384_DIGEST_LENGTH;
+			md = EVP_sha384();
 			break;
 		case CKM_ECDSA_SHA256:
-			cmp_message = SHA256(message, message_length, NULL);
-			cmp_message_length = SHA256_DIGEST_LENGTH;
+			md = EVP_sha256();
 			break;
 		case CKM_ECDSA_SHA1:
-			cmp_message = SHA1(message, message_length, NULL);
-			cmp_message_length = SHA_DIGEST_LENGTH;
+			md = EVP_sha1();
 			break;
 		case CKM_ECDSA:
 			cmp_message = message;
-			cmp_message_length = message_length;
+			cmp_message_length = (unsigned)message_length;
+			break;
+		case CKM_ECDSA_SHA3_224:
+			md = EVP_sha3_224();
+			break;
+		case CKM_ECDSA_SHA3_256:
+			md = EVP_sha3_256();
+			break;
+		case CKM_ECDSA_SHA3_384:
+			md = EVP_sha3_384();
+			break;
+		case CKM_ECDSA_SHA3_512:
+			md = EVP_sha3_512();
 			break;
 		default:
 			debug_print(" [SKIP %s ] Skip verify of unknown mechanism", o->id_str);
+			EVP_PKEY_CTX_free(ctx);
+			ECDSA_SIG_free(sig);
 			return 0;
 		}
 		int sig_asn1_len = 0;
 		unsigned char *sig_asn1 = NULL;
 		sig_asn1_len = i2d_ECDSA_SIG(sig, &sig_asn1);
+		ECDSA_SIG_free(sig);
+
+		if (md != NULL) {
+			cmp_message = malloc(EVP_MAX_MD_SIZE);
+			if (cmp_message == NULL) {
+				fprintf(stderr, "malloc failed\n");
+				return -1;
+			}
+			rv = EVP_Digest(message, message_length, cmp_message, &cmp_message_length, md, NULL);
+			if (rv != 1) {
+				fprintf(stderr, "EVP_Digest failed\n");
+				free(cmp_message);
+				return -1;
+			}
+		}
 
 		if (EVP_PKEY_verify_init(ctx) != 1) {
-        	fprintf(stderr, "EVP_PKEY_verify_init\n");
-    	}
+			fprintf(stderr, "EVP_PKEY_verify_init\n");
+			free(cmp_message);
+			return -1;
+		}
 
 		rv = EVP_PKEY_verify(ctx, sig_asn1, sig_asn1_len, cmp_message, cmp_message_length);
+		OPENSSL_free(sig_asn1);
+		if (md != NULL) {
+			free(cmp_message);
+		}
+		EVP_PKEY_CTX_free(ctx);
 		if (rv == 1) {
 			debug_print(" [  OK %s ] EC Signature of length %lu is valid.",
-				o->id_str, message_length);
+					o->id_str, message_length);
 			mech->result_flags |= FLAGS_SIGN_OPENSSL;
 			return 1;
 		} else {
-			fprintf(stderr, " [FAIL %s ] EVP_PKEY_verify: rv = %lu: %s\n", o->id_str,
-				rv, ERR_error_string(ERR_peek_last_error(), NULL));
+			fprintf(stderr, " [FAIL %s ] EVP_PKEY_verify: rv = %d: %s\n", o->id_str,
+					rv, ERR_error_string(ERR_peek_last_error(), NULL));
 			return -1;
 		}
+		break;
+	}
 #ifdef EVP_PKEY_ED25519
-	} else if (o->type == EVP_PKEY_ED25519) {
+	case EVP_PKEY_ED25519:
+#endif
+#ifdef EVP_PKEY_ED448
+	case EVP_PKEY_ED448:
+#endif
+#if defined(EVP_PKEY_ED25519) || defined(EVP_PKEY_ED448)
+	{
 		/* need to be created even though we do not do any MD */
 		EVP_MD_CTX *ctx = EVP_MD_CTX_create();
 
+		if (ctx == NULL) {
+			fprintf(stderr, " [FAIL %s ] Faled to allocate MD CTX\n", o->id_str);
+			return -1;
+		}
+
 		rv = EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, o->key);
 		if (rv != 1) {
-			fprintf(stderr, " [FAIL %s ] EVP_DigestVerifyInit: rv = %lu: %s\n", o->id_str,
-				rv, ERR_error_string(ERR_peek_last_error(), NULL));
+			fprintf(stderr, " [FAIL %s ] EVP_DigestVerifyInit: rv = %d: %s\n", o->id_str,
+					rv, ERR_error_string(ERR_peek_last_error(), NULL));
 			EVP_MD_CTX_free(ctx);
 			return -1;
 		}
 
 		rv = EVP_DigestVerify(ctx, sign, sign_length, message, message_length);
+		EVP_MD_CTX_free(ctx);
 		if (rv == 1) {
 			debug_print(" [  OK %s ] EdDSA Signature of length %lu is valid.",
-				o->id_str, message_length);
+					o->id_str, message_length);
 			mech->result_flags |= FLAGS_SIGN_OPENSSL;
-			EVP_MD_CTX_free(ctx);
 			return 1;
 		} else {
-			fprintf(stderr, " [FAIL %s ] EVP_DigestVerifyInit: rv = %lu: %s\n", o->id_str,
-				rv, ERR_error_string(ERR_peek_last_error(), NULL));
-			EVP_MD_CTX_free(ctx);
+			fprintf(stderr, " [FAIL %s ] EVP_DigestVerify: rv = %d: %s\n", o->id_str,
+					rv, ERR_error_string(ERR_peek_last_error(), NULL));
 			return -1;
 		}
-#endif
-	} else {
+		break;
+	}
+#endif /* defined(EVP_PKEY_ED25519) || defined(EVP_PKEY_ED448) */
+#ifdef EVP_PKEY_ML_DSA_44
+	case EVP_PKEY_ML_DSA_44:
+	case EVP_PKEY_ML_DSA_65:
+	case EVP_PKEY_ML_DSA_87: {
+		const char *name = NULL;
+		EVP_SIGNATURE *sig = NULL;
+		EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, o->key, NULL);
+		if (ctx == NULL) {
+			fprintf(stderr, " [FAIL %s ] EVP_PKEY_CTX_new_from_pkey: %s\n", o->id_str,
+				ERR_error_string(ERR_peek_last_error(), NULL));
+			return -1;
+		}
+
+		switch (o->type) {
+		case EVP_PKEY_ML_DSA_44:
+			name = "ML-DSA-44";
+			break;
+		case EVP_PKEY_ML_DSA_65:
+			name = "ML-DSA-65";
+			break;
+		case EVP_PKEY_ML_DSA_87:
+			name = "ML-DSA-87";
+			break;
+		}
+
+		sig = EVP_SIGNATURE_fetch(NULL, name, NULL);
+		if (sig == NULL) {
+			fprintf(stderr, " [FAIL %s ] EVP_SIGNATURE_fetch: %s\n", o->id_str,
+					ERR_error_string(ERR_peek_last_error(), NULL));
+			return -1;
+		}
+
+		rv = EVP_PKEY_verify_message_init(ctx, sig, NULL);
+		if (rv <= 0) {
+			fprintf(stderr, " [FAIL %s ] EVP_PKEY_verify_message_init: rv = %d: %s\n", o->id_str,
+					rv, ERR_error_string(ERR_peek_last_error(), NULL));
+			EVP_PKEY_CTX_free(ctx);
+			return -1;
+		}
+
+		rv = EVP_PKEY_verify(ctx, sign, sign_length, message, message_length);
+		EVP_PKEY_CTX_free(ctx);
+		EVP_SIGNATURE_free(sig);
+		if (rv == 1) {
+			debug_print(" [  OK %s ] ML-DSA Signature of length %lu is valid.",
+					o->id_str, message_length);
+			mech->result_flags |= FLAGS_SIGN_OPENSSL;
+			return 1;
+		} else {
+			fprintf(stderr, " [FAIL %s ] EVP_PKEY_verify: rv = %d: %s\n", o->id_str,
+					rv, ERR_error_string(ERR_peek_last_error(), NULL));
+			return -1;
+		}
+		break;
+	}
+#endif /* EVP_PKEY_ML_DSA_44 */
+	default:
 		fprintf(stderr, " [ KEY %s ] Unknown type. Not verifying\n", o->id_str);
 	}
 	return 0;
@@ -561,8 +686,8 @@ int verify_message(test_cert_t *o, token_info_t *info, CK_BYTE *message,
     CK_ULONG sign_length, int multipart)
 {
 	CK_RV rv;
-	CK_FUNCTION_LIST_PTR fp = info->function_pointer;
-	CK_MECHANISM sign_mechanism = { mech->mech, NULL_PTR, 0 };
+	CK_FUNCTION_LIST_3_2_PTR fp = info->function_pointer;
+	CK_MECHANISM sign_mechanism = {mech->mech, mech->params, mech->params_len};
 	static int verify_support = 1;
 	char *name;
 
@@ -578,7 +703,7 @@ int verify_message(test_cert_t *o, token_info_t *info, CK_BYTE *message,
 		goto openssl_verify;
 	}
 	if (multipart) {
-		int part = message_length / 3;
+		unsigned long part = message_length / 3;
 		/* First part */
 		rv = fp->C_VerifyUpdate(info->session_handle, message, part);
 		if (rv != CKR_OK) {
@@ -631,6 +756,19 @@ int sign_verify_test(test_cert_t *o, token_info_t *info, test_mech_t *mech,
 	CK_BYTE *message = NULL;
 	CK_BYTE *sign = NULL;
 	CK_ULONG sign_length = 0;
+#ifdef EVP_PKEY_ED448
+	CK_EDDSA_PARAMS eddsa_params = {
+			.phFlag = CK_FALSE,
+			.ulContextDataLen = 0,
+			.pContextData = NULL,
+	};
+#endif
+	CK_HASH_SIGN_ADDITIONAL_CONTEXT pqc_params = {
+			.hedgeVariant = CKH_HEDGE_PREFERRED,
+			.pContext = NULL,
+			.ulContextLen = 0,
+			.hash = CKM_SHA256,
+	};
 	int rv = 0;
 
 	if (message_length > strlen(MESSAGE_TO_SIGN)) {
@@ -643,11 +781,41 @@ int sign_verify_test(test_cert_t *o, token_info_t *info, test_mech_t *mech,
 		return 0;
 	}
 
-	if (o->type != EVP_PKEY_EC && o->type != EVP_PKEY_RSA
+	switch (o->type) {
+#ifdef EVP_PKEY_ED448
+	case EVP_PKEY_ED448:
+		/* The Ed448 requires parameter */
+		mech->params = &eddsa_params;
+		mech->params_len = sizeof(CK_EDDSA_PARAMS);
+		/* fall through */
+#endif /* EVP_PKEY_ED448 */
 #ifdef EVP_PKEY_ED25519
-			&& o->type != EVP_PKEY_ED25519
+	case EVP_PKEY_ED25519:
 #endif
-			) {
+#ifdef EVP_PKEY_ML_DSA_44
+	case EVP_PKEY_ML_DSA_44:
+	case EVP_PKEY_ML_DSA_65:
+	case EVP_PKEY_ML_DSA_87:
+#endif
+#ifdef EVP_PKEY_SLH_DSA_SHA2_128S
+	case EVP_PKEY_SLH_DSA_SHA2_128S:
+	case EVP_PKEY_SLH_DSA_SHAKE_128S:
+	case EVP_PKEY_SLH_DSA_SHA2_128F:
+	case EVP_PKEY_SLH_DSA_SHAKE_128F:
+	case EVP_PKEY_SLH_DSA_SHA2_192S:
+	case EVP_PKEY_SLH_DSA_SHAKE_192S:
+	case EVP_PKEY_SLH_DSA_SHA2_192F:
+	case EVP_PKEY_SLH_DSA_SHAKE_192F:
+	case EVP_PKEY_SLH_DSA_SHA2_256S:
+	case EVP_PKEY_SLH_DSA_SHAKE_256S:
+	case EVP_PKEY_SLH_DSA_SHA2_256F:
+	case EVP_PKEY_SLH_DSA_SHAKE_256F:
+#endif
+	case EVP_PKEY_EC:
+	case EVP_PKEY_RSA:
+		/* OK */
+		break;
+	default:
 		debug_print(" [SKIP %s ] Skip non-RSA and non-EC key", o->id_str);
 		return 0;
 	}
@@ -658,14 +826,22 @@ int sign_verify_test(test_cert_t *o, token_info_t *info, test_mech_t *mech,
 		return 0;
 	}
 
-	if (mech->mech == CKM_RSA_X_509) /* manually add padding */
+	if (mech->mech == CKM_RSA_X_509) { /* manually add padding */
 		message = rsa_x_509_pad_message(const_message,
 			&message_length, o, 0);
-	else if (mech->mech == CKM_RSA_PKCS) {
+	} else if (mech->mech == CKM_RSA_PKCS) {
 		/* DigestInfo + SHA1(message) */
 		message_length = 35;
 		message = malloc(message_length * sizeof(unsigned char));
 		memcpy(message, MESSAGE_DIGEST, message_length);
+	} else if (mech->mech == CKM_HASH_ML_DSA || mech->mech == CKM_HASH_SLH_DSA) {
+		/* Hash of the message,  */
+		message_length = 32;
+		message = malloc(message_length * sizeof(unsigned char));
+		memcpy(message, MESSAGE_DIGEST, message_length);
+		/* and requires parameter */
+		mech->params = &pqc_params;
+		mech->params_len = sizeof(CK_HASH_SIGN_ADDITIONAL_CONTEXT);
 	} else
 		message = (CK_BYTE *) strdup(MESSAGE_TO_SIGN);
 
@@ -690,7 +866,8 @@ void readonly_tests(void **state) {
 
 	token_info_t *info = (token_info_t *) *state;
 	unsigned int i;
-	int used, j;
+	int used;
+	size_t j;
 	test_certs_t objects;
 
 	test_certs_init(&objects);
@@ -704,25 +881,34 @@ void readonly_tests(void **state) {
 		/* do the Sign&Verify and/or Encrypt&Decrypt */
 		used = 0;
 		if (o->private_handle == CK_INVALID_HANDLE) {
-			debug_print(" [SKIP %s ] Missing private key",
-				o->id_str);
+			debug_print(" [SKIP %s ] Missing private key", o->id_str);
 			continue;
 		}
 		/* XXX some keys do not have appropriate flags, but we can use them
 		 * or vice versa */
-		//if (o->sign && o->verify)
-			for (j = 0; j < o->num_mechs; j++)
-				used |= sign_verify_test(&(objects.data[i]), info,
-					&(o->mechs[j]), 32, 0);
+		// if (o->sign && o->verify)
+		for (j = 0; j < o->num_mechs; j++) {
+			test_mech_t *m = &(objects.data[i].mechs[j]);
+			if ((m->usage_flags & CKF_SIGN) == 0) {
+				/* Skip non-signature mechanisms (for example derive ones) */
+				continue;
+			}
+			used |= sign_verify_test(o, info, m, 32, 0);
+		}
 
-		//if (o->encrypt && o->decrypt)
-			for (j = 0; j < o->num_mechs; j++)
-				used |= encrypt_decrypt_test(&(objects.data[i]), info,
-					&(o->mechs[j]), 32, 0);
+		// if (o->encrypt && o->decrypt)
+		for (j = 0; j < o->num_mechs; j++) {
+			test_mech_t *m = &(objects.data[i].mechs[j]);
+			if ((m->usage_flags & CKF_DECRYPT) == 0) {
+				/* Skip non-decrypt mechanisms (for example derive ones) */
+				continue;
+			}
+			used |= encrypt_decrypt_test(o, info, m, 32, 0);
+		}
 
 		if (!used) {
-			debug_print(" [ WARN %s ] Private key with unknown purpose T:%02lX",
-			o->id_str, o->key_type);
+			debug_print(" [WARN %s ] Private key with unknown purpose T:%02lX", o->id_str,
+					o->key_type);
 		}
 	}
 
@@ -743,26 +929,27 @@ void readonly_tests(void **state) {
 		test_cert_t *o = &objects.data[i];
 
 		if (o->key_type != CKK_RSA &&
-		    o->key_type != CKK_EC &&
-		    o->key_type != CKK_EC_EDWARDS &&
-		    o->key_type != CKK_EC_MONTGOMERY)
+				o->key_type != CKK_EC &&
+				o->key_type != CKK_EC_EDWARDS &&
+				o->key_type != CKK_ML_DSA &&
+				o->key_type != CKK_SLH_DSA)
 			continue;
 
-		printf("\n[%-6s] [%s]\n",
-			o->id_str,
-			o->label);
-		printf("[ %s ] [%6lu] [ %s ] [%s%s] [%s%s]\n",
-			(o->key_type == CKK_RSA ? "RSA " :
-				o->key_type == CKK_EC ? " EC " :
-				o->key_type == CKK_EC_EDWARDS ? "EC_E" :
-				o->key_type == CKK_EC_MONTGOMERY ? "EC_M" : " ?? "),
-			o->bits,
-			o->verify_public == 1 ? " ./ " : "    ",
-			o->sign ? "[./] " : "[  ] ",
-			o->verify ? " [./] " : " [  ] ",
-			o->encrypt ? "[./] " : "[  ] ",
-			o->decrypt ? " [./] " : " [  ] ");
-		if (!o->sign && !o->verify && !o->encrypt && !o->decrypt) {
+		printf("\n[%-6s] [%s]\n", o->id_str, o->label);
+		printf("[%s] [%6lu] [ %s ] [%s%s] [%s%s]\n",
+				(o->key_type == CKK_RSA ? "  RSA  " :
+					o->key_type == CKK_EC ? "   EC  " :
+					o->key_type == CKK_EC_EDWARDS ? " EDDSA " :
+					o->key_type == CKK_ML_DSA ? "ML-DSA " :
+					o->key_type == CKK_SLH_DSA ? "SLH-DSA" : "  ??  "),
+				o->bits,
+				o->verify_public == 1 ? " ./ " : "    ",
+				o->sign ? "[./] " : "[  ] ",
+				o->verify ? " [./] " : " [  ] ",
+				o->encrypt ? "[./] " : "[  ] ",
+				o->decrypt ? " [./] " : " [  ] ");
+		if (!o->sign && !o->verify && !o->encrypt && !o->decrypt &&
+				!o->encapsulate && !o->decapsulate) {
 			printf("  no usable attributes found ... ignored\n");
 			continue;
 		}
@@ -775,12 +962,12 @@ void readonly_tests(void **state) {
 				/* not applicable mechanisms are skipped */
 				continue;
 			}
-			printf("  [ %-20s ] [   %s    ] [   %s    ]\n",
-				get_mechanism_name(mech->mech),
-				mech->result_flags & FLAGS_SIGN_ANY ? "[./]" : "    ",
-				mech->result_flags & FLAGS_DECRYPT_ANY ? "[./]" : "    ");
+			printf("  [ %-21s ] [   %s    ] [   %s    ]\n",
+					get_mechanism_name(mech->mech),
+					mech->result_flags & FLAGS_SIGN_ANY ? "[./]" : "    ",
+					mech->result_flags & FLAGS_DECRYPT_ANY ? "[./]" : "    ");
 			if ((mech->result_flags & FLAGS_SIGN_ANY) == 0 &&
-				(mech->result_flags & FLAGS_DECRYPT_ANY) == 0)
+					(mech->result_flags & FLAGS_DECRYPT_ANY) == 0)
 				continue; /* skip empty rows for export */
 			P11TEST_DATA_ROW(info, 4,
 				's', o->id_str,
@@ -789,10 +976,10 @@ void readonly_tests(void **state) {
 				's', mech->result_flags & FLAGS_DECRYPT_ANY ? "YES" : "");
 		}
 	}
-	printf(" Public == Cert -----^       ^  ^  ^       ^  ^  ^\n");
-	printf(" Sign Attribute -------------'  |  |       |  |  '---- Decrypt Attribute\n");
-	printf(" Sign&Verify functionality -----'  |       |  '------- Enc&Dec functionality\n");
-	printf(" Verify Attribute -----------------'       '---------- Encrypt Attribute\n");
+	printf(" Public == Cert ------^       ^  ^  ^       ^  ^  ^\n");
+	printf(" Sign Attribute --------------'  |  |       |  |  '---- Decrypt Attribute\n");
+	printf(" Sign&Verify functionality- -----'  |       |  '------- Enc&Dec functionality\n");
+	printf(" Verify Attribute ------------------'       '---------- Encrypt Attribute\n");
 
 	clean_all_objects(&objects);
 	P11TEST_PASS(info);

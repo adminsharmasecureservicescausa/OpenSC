@@ -16,7 +16,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #ifndef _OPENSC_IASECC_H
@@ -123,6 +123,15 @@ struct iasecc_io_buffer_sizes {
 	size_t recv_sc;
 };
 
+struct sc_card_cache {
+	struct sc_path current_path;
+
+	struct sc_file *current_ef;
+	struct sc_file *current_df;
+
+	int valid;
+};
+
 struct iasecc_private_data {
 	struct iasecc_version version;
 	struct iasecc_io_buffer_sizes max_sizes;
@@ -132,6 +141,8 @@ struct iasecc_private_data {
 	unsigned op_method, op_ref;
 
 	struct iasecc_se_info *se_info;
+
+	struct sc_card_cache cache;
 };
 
 #endif

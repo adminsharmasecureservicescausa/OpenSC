@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -59,6 +59,8 @@ pid_t initialized_pid = (pid_t)-1;
 static int in_finalize = 0;
 extern CK_FUNCTION_LIST pkcs11_function_list;
 extern CK_FUNCTION_LIST_3_0 pkcs11_function_list_3_0;
+extern CK_FUNCTION_LIST_3_2 pkcs11_function_list_3_2;
+int nesting = 0;
 
 #ifdef PKCS11_THREAD_LOCKING
 
@@ -75,7 +77,7 @@ CK_RV mutex_create(void **mutex)
 
 	m = calloc(1, sizeof(*m));
 	if (m == NULL)
-		return CKR_GENERAL_ERROR;;
+		return CKR_GENERAL_ERROR;
 	pthread_mutex_init(m, NULL);
 	*mutex = m;
 	return CKR_OK;
@@ -290,27 +292,47 @@ CK_RV C_Initialize(CK_VOID_PTR pInitArgs)
 {
 	CK_RV rv;
 #if !defined(_WIN32)
-	pid_t current_pid = getpid();
+	pid_t current_pid;
 #endif
 	int rc;
 	sc_context_param_t ctx_opts;
 
 #if !defined(_WIN32)
 	/* Handle fork() exception */
+	C_INITIALIZE_M_LOCK
+	current_pid = getpid();
 	if (current_pid != initialized_pid) {
-		if (context)
+		if (context && CKR_OK == sc_pkcs11_lock()) {
 			context->flags |= SC_CTX_FLAG_TERMINATE;
+			sc_pkcs11_unlock();
+		}
 		C_Finalize(NULL_PTR);
 	}
 	initialized_pid = current_pid;
 	in_finalize = 0;
+	C_INITIALIZE_M_UNLOCK
 #endif
+
+	/* protect from nesting */
+	C_INITIALIZE_M_LOCK
+	nesting++;
+	if (nesting > 1) {
+		nesting--;
+		C_INITIALIZE_M_UNLOCK
+		return CKR_GENERAL_ERROR;
+	}
+	C_INITIALIZE_M_UNLOCK
+	/* protect from nesting */
 
 	/* protect from multiple threads tryng to setup locking */
 	C_INITIALIZE_M_LOCK
 
 	if (context != NULL) {
-		sc_log(context, "C_Initialize(): Cryptoki already initialized\n");
+		if (CKR_OK == sc_pkcs11_lock()) {
+			sc_log(context, "C_Initialize(): Cryptoki already initialized\n");
+			sc_pkcs11_unlock();
+		}
+		nesting--;
 		C_INITIALIZE_M_UNLOCK
 		return CKR_CRYPTOKI_ALREADY_INITIALIZED;
 	}
@@ -364,6 +386,7 @@ out:
 	}
 
 	/* protect from multiple threads tryng to setup locking */
+	nesting--;
 	C_INITIALIZE_M_UNLOCK
 
 	return rv;
@@ -404,6 +427,7 @@ CK_RV C_Finalize(CK_VOID_PTR pReserved)
 	list_destroy(&sessions);
 
 	while ((slot = list_fetch(&virtual_slots))) {
+		sc_wait_for_event(context, 0, NULL, NULL, 0, &slot->reader_events);
 		list_destroy(&slot->objects);
 		list_destroy(&slot->logins);
 		free(slot);
@@ -625,14 +649,14 @@ CK_RV C_GetSlotInfo(CK_SLOT_ID slotID, CK_SLOT_INFO_PTR pInfo)
 			now = get_current_time();
 			if (now >= slot->slot_state_expires || now == 0) {
 				/* Update slot status */
-				rv = card_detect(slot->reader);
+				rv = card_detect(slot->reader, &slot->reader_events);
 				sc_log(context, "C_GetSlotInfo() card detect rv 0x%lX", rv);
 
 				if (rv == CKR_TOKEN_NOT_RECOGNIZED || rv == CKR_OK)
 					slot->slot_info.flags |= CKF_TOKEN_PRESENT;
 
 				/* Don't ask again within the next second */
-				slot->slot_state_expires = now + 1000;
+				slot->slot_state_expires = get_current_time() + 1000;
 			}
 		}
 	}
@@ -644,7 +668,7 @@ CK_RV C_GetSlotInfo(CK_SLOT_ID slotID, CK_SLOT_INFO_PTR pInfo)
 		memcpy(pInfo, &slot->slot_info, sizeof(CK_SLOT_INFO));
 
 	sc_log(context, "C_GetSlotInfo() flags 0x%lX", pInfo->flags);
-	
+
 	name = lookup_enum(RV_T, rv);
 	if (name)
 		sc_log(context, "C_GetSlotInfo(0x%lx) = %s", slotID, name);
@@ -705,13 +729,35 @@ CK_RV C_InitToken(CK_SLOT_ID slotID,
 {
 	struct sc_pkcs11_session *session;
 	struct sc_pkcs11_slot *slot;
+	unsigned char *label, *cpo;
 	CK_RV rv;
 	unsigned int i;
 
-	sc_log(context, "C_InitToken(pLabel='%s') called", pLabel);
+	if (pLabel == NULL_PTR || (pPin == NULL_PTR && ulPinLen > 0))
+		return CKR_ARGUMENTS_BAD;
+
+	/* Strip trailing whitespace and null terminate the label.
+	 * Keep the fixed-length buffer though as some other layers or drivers (SC-HSM)
+	 * might expect the length is fixed! */
+	label = malloc(33);
+	if (label == NULL) {
+		sc_log(context, "Failed to allocate label memory");
+		return CKR_HOST_MEMORY;
+	}
+	memcpy(label, pLabel, 32);
+	label[32] = 0;
+	cpo = label + 31;
+	while ((cpo >= label) && (*cpo == ' ')) {
+		*cpo = 0;
+		cpo--;
+	}
+
+	sc_log(context, "C_InitToken(pLabel='%s') called", label);
 	rv = sc_pkcs11_lock();
-	if (rv != CKR_OK)
+	if (rv != CKR_OK) {
+		free(label);
 		return rv;
+	}
 
 	rv = slot_get_token(slotID, &slot);
 	if (rv != CKR_OK)   {
@@ -735,7 +781,7 @@ CK_RV C_InitToken(CK_SLOT_ID slotID,
 		}
 	}
 
-	rv = slot->p11card->framework->init_token(slot, slot->fw_data, pPin, ulPinLen, pLabel);
+	rv = slot->p11card->framework->init_token(slot, slot->fw_data, pPin, ulPinLen, label);
 	if (rv == CKR_OK) {
 		/* Now we should re-bind all tokens so they get the
 		 * corresponding function vector and flags */
@@ -743,7 +789,8 @@ CK_RV C_InitToken(CK_SLOT_ID slotID,
 
 out:
 	sc_pkcs11_unlock();
-	sc_log(context, "C_InitToken(pLabel='%s') returns 0x%lX", pLabel, rv);
+	sc_log(context, "C_InitToken(pLabel='%s') returns 0x%lX", label, rv);
+	free(label);
 	return rv;
 }
 
@@ -759,14 +806,9 @@ CK_RV C_WaitForSlotEvent(CK_FLAGS flags,   /* blocking/nonblocking flag */
 	int r;
 
 	if (pReserved != NULL_PTR)
-		return  CKR_ARGUMENTS_BAD;
+		return CKR_ARGUMENTS_BAD;
 
 	sc_log(context, "C_WaitForSlotEvent(block=%d)", !(flags & CKF_DONT_BLOCK));
-#ifndef PCSCLITE_GOOD
-	/* Not all pcsc-lite versions implement consistently used functions as they are */
-	if (!(flags & CKF_DONT_BLOCK))
-		return CKR_FUNCTION_NOT_SUPPORTED;
-#endif /* PCSCLITE_GOOD */
 	rv = sc_pkcs11_lock();
 	if (rv != CKR_OK)
 		return rv;
@@ -819,12 +861,15 @@ out:
 /*
  * Interfaces
  */
-#define NUM_INTERFACES 2
+#define NUM_INTERFACES 3
 #define DEFAULT_INTERFACE 0
+// clang-format off
 CK_INTERFACE interfaces[NUM_INTERFACES] = {
-	{"PKCS 11", (void *)&pkcs11_function_list_3_0, 0},
-	{"PKCS 11", (void *)&pkcs11_function_list, 0}
+	{(CK_UTF8CHAR_PTR)"PKCS 11", (void *)&pkcs11_function_list_3_2, 0},
+	{(CK_UTF8CHAR_PTR)"PKCS 11", (void *)&pkcs11_function_list_3_0, 0},
+	{(CK_UTF8CHAR_PTR)"PKCS 11", (void *)&pkcs11_function_list, 0}
 };
+// clang-format on
 
 CK_RV C_GetInterfaceList(CK_INTERFACE_PTR pInterfacesList,  /* returned interfaces */
 			 CK_ULONG_PTR pulCount)         /* number of interfaces returned */
@@ -879,7 +924,7 @@ CK_RV C_GetInterface(CK_UTF8CHAR_PTR pInterfaceName, /* name of the interface */
 		CK_VERSION_PTR interface_version = (CK_VERSION_PTR)interfaces[i].pFunctionList;
 
 		/* The interface name is not null here */
-		if (strcmp((char *)pInterfaceName, interfaces[i].pInterfaceName) != 0) {
+		if (strcmp((char *)pInterfaceName, (char *)interfaces[i].pInterfaceName) != 0) {
 			continue;
 		}
 		/* If version is not null, it must match */
@@ -1019,170 +1064,279 @@ void sc_pkcs11_free_lock(void)
 }
 
 CK_FUNCTION_LIST pkcs11_function_list = {
-	{ 2, 20 }, /* Note: NSS/Firefox ignores this version number and uses C_GetInfo() */
-	C_Initialize,
-	C_Finalize,
-	C_GetInfoV2,
-	C_GetFunctionList,
-	C_GetSlotList,
-	C_GetSlotInfo,
-	C_GetTokenInfo,
-	C_GetMechanismList,
-	C_GetMechanismInfo,
-	C_InitToken,
-	C_InitPIN,
-	C_SetPIN,
-	C_OpenSession,
-	C_CloseSession,
-	C_CloseAllSessions,
-	C_GetSessionInfo,
-	C_GetOperationState,
-	C_SetOperationState,
-	C_Login,
-	C_Logout,
-	C_CreateObject,
-	C_CopyObject,
-	C_DestroyObject,
-	C_GetObjectSize,
-	C_GetAttributeValue,
-	C_SetAttributeValue,
-	C_FindObjectsInit,
-	C_FindObjects,
-	C_FindObjectsFinal,
-	C_EncryptInit,
-	C_Encrypt,
-	C_EncryptUpdate,
-	C_EncryptFinal,
-	C_DecryptInit,
-	C_Decrypt,
-	C_DecryptUpdate,
-	C_DecryptFinal,
-	C_DigestInit,
-	C_Digest,
-	C_DigestUpdate,
-	C_DigestKey,
-	C_DigestFinal,
-	C_SignInit,
-	C_Sign,
-	C_SignUpdate,
-	C_SignFinal,
-	C_SignRecoverInit,
-	C_SignRecover,
-	C_VerifyInit,
-	C_Verify,
-	C_VerifyUpdate,
-	C_VerifyFinal,
-	C_VerifyRecoverInit,
-	C_VerifyRecover,
-	C_DigestEncryptUpdate,
-	C_DecryptDigestUpdate,
-	C_SignEncryptUpdate,
-	C_DecryptVerifyUpdate,
-	C_GenerateKey,
-	C_GenerateKeyPair,
-	C_WrapKey,
-	C_UnwrapKey,
-	C_DeriveKey,
-	C_SeedRandom,
-	C_GenerateRandom,
-	C_GetFunctionStatus,
-	C_CancelFunction,
-	C_WaitForSlotEvent
+		{2, 20}, /* Note: NSS/Firefox ignores this version number and uses C_GetInfo() */
+		C_Initialize,
+		C_Finalize,
+		C_GetInfoV2,
+		C_GetFunctionList,
+		C_GetSlotList,
+		C_GetSlotInfo,
+		C_GetTokenInfo,
+		C_GetMechanismList,
+		C_GetMechanismInfo,
+		C_InitToken,
+		C_InitPIN,
+		C_SetPIN,
+		C_OpenSession,
+		C_CloseSession,
+		C_CloseAllSessions,
+		C_GetSessionInfo,
+		C_GetOperationState,
+		C_SetOperationState,
+		C_Login,
+		C_Logout,
+		C_CreateObject,
+		C_CopyObject,
+		C_DestroyObject,
+		C_GetObjectSize,
+		C_GetAttributeValue,
+		C_SetAttributeValue,
+		C_FindObjectsInit,
+		C_FindObjects,
+		C_FindObjectsFinal,
+		C_EncryptInit,
+		C_Encrypt,
+		C_EncryptUpdate,
+		C_EncryptFinal,
+		C_DecryptInit,
+		C_Decrypt,
+		C_DecryptUpdate,
+		C_DecryptFinal,
+		C_DigestInit,
+		C_Digest,
+		C_DigestUpdate,
+		C_DigestKey,
+		C_DigestFinal,
+		C_SignInit,
+		C_Sign,
+		C_SignUpdate,
+		C_SignFinal,
+		C_SignRecoverInit,
+		C_SignRecover,
+		C_VerifyInit,
+		C_Verify,
+		C_VerifyUpdate,
+		C_VerifyFinal,
+		C_VerifyRecoverInit,
+		C_VerifyRecover,
+		C_DigestEncryptUpdate,
+		C_DecryptDigestUpdate,
+		C_SignEncryptUpdate,
+		C_DecryptVerifyUpdate,
+		C_GenerateKey,
+		C_GenerateKeyPair,
+		C_WrapKey,
+		C_UnwrapKey,
+		C_DeriveKey,
+		C_SeedRandom,
+		C_GenerateRandom,
+		C_GetFunctionStatus,
+		C_CancelFunction,
+		C_WaitForSlotEvent
 };
 
 /* Returned from getInterface */
 CK_FUNCTION_LIST_3_0 pkcs11_function_list_3_0 = {
-	{ 3, 0 },
-	C_Initialize,
-	C_Finalize,
-	C_GetInfo,
-	C_GetFunctionList,
-	C_GetSlotList,
-	C_GetSlotInfo,
-	C_GetTokenInfo,
-	C_GetMechanismList,
-	C_GetMechanismInfo,
-	C_InitToken,
-	C_InitPIN,
-	C_SetPIN,
-	C_OpenSession,
-	C_CloseSession,
-	C_CloseAllSessions,
-	C_GetSessionInfo,
-	C_GetOperationState,
-	C_SetOperationState,
-	C_Login,
-	C_Logout,
-	C_CreateObject,
-	C_CopyObject,
-	C_DestroyObject,
-	C_GetObjectSize,
-	C_GetAttributeValue,
-	C_SetAttributeValue,
-	C_FindObjectsInit,
-	C_FindObjects,
-	C_FindObjectsFinal,
-	C_EncryptInit,
-	C_Encrypt,
-	C_EncryptUpdate,
-	C_EncryptFinal,
-	C_DecryptInit,
-	C_Decrypt,
-	C_DecryptUpdate,
-	C_DecryptFinal,
-	C_DigestInit,
-	C_Digest,
-	C_DigestUpdate,
-	C_DigestKey,
-	C_DigestFinal,
-	C_SignInit,
-	C_Sign,
-	C_SignUpdate,
-	C_SignFinal,
-	C_SignRecoverInit,
-	C_SignRecover,
-	C_VerifyInit,
-	C_Verify,
-	C_VerifyUpdate,
-	C_VerifyFinal,
-	C_VerifyRecoverInit,
-	C_VerifyRecover,
-	C_DigestEncryptUpdate,
-	C_DecryptDigestUpdate,
-	C_SignEncryptUpdate,
-	C_DecryptVerifyUpdate,
-	C_GenerateKey,
-	C_GenerateKeyPair,
-	C_WrapKey,
-	C_UnwrapKey,
-	C_DeriveKey,
-	C_SeedRandom,
-	C_GenerateRandom,
-	C_GetFunctionStatus,
-	C_CancelFunction,
-	C_WaitForSlotEvent,
-	C_GetInterfaceList,
-	C_GetInterface,
-	C_LoginUser,
-	C_SessionCancel,
-	C_MessageEncryptInit,
-	C_EncryptMessage,
-	C_EncryptMessageBegin,
-	C_EncryptMessageNext,
-	C_MessageEncryptFinal,
-	C_MessageDecryptInit,
-	C_DecryptMessage,
-	C_DecryptMessageBegin,
-	C_DecryptMessageNext,
-	C_MessageDecryptFinal,
-	C_MessageSignInit,
-	C_SignMessage,
-	C_SignMessageBegin,
-	C_SignMessageNext,
-	C_MessageSignFinal,
-	C_MessageVerifyInit,
-	C_VerifyMessage,
-	C_VerifyMessageBegin,
-	C_VerifyMessageNext,
-	C_MessageVerifyFinal
+		{3, 0},
+		C_Initialize,
+		C_Finalize,
+		C_GetInfo,
+		C_GetFunctionList,
+		C_GetSlotList,
+		C_GetSlotInfo,
+		C_GetTokenInfo,
+		C_GetMechanismList,
+		C_GetMechanismInfo,
+		C_InitToken,
+		C_InitPIN,
+		C_SetPIN,
+		C_OpenSession,
+		C_CloseSession,
+		C_CloseAllSessions,
+		C_GetSessionInfo,
+		C_GetOperationState,
+		C_SetOperationState,
+		C_Login,
+		C_Logout,
+		C_CreateObject,
+		C_CopyObject,
+		C_DestroyObject,
+		C_GetObjectSize,
+		C_GetAttributeValue,
+		C_SetAttributeValue,
+		C_FindObjectsInit,
+		C_FindObjects,
+		C_FindObjectsFinal,
+		C_EncryptInit,
+		C_Encrypt,
+		C_EncryptUpdate,
+		C_EncryptFinal,
+		C_DecryptInit,
+		C_Decrypt,
+		C_DecryptUpdate,
+		C_DecryptFinal,
+		C_DigestInit,
+		C_Digest,
+		C_DigestUpdate,
+		C_DigestKey,
+		C_DigestFinal,
+		C_SignInit,
+		C_Sign,
+		C_SignUpdate,
+		C_SignFinal,
+		C_SignRecoverInit,
+		C_SignRecover,
+		C_VerifyInit,
+		C_Verify,
+		C_VerifyUpdate,
+		C_VerifyFinal,
+		C_VerifyRecoverInit,
+		C_VerifyRecover,
+		C_DigestEncryptUpdate,
+		C_DecryptDigestUpdate,
+		C_SignEncryptUpdate,
+		C_DecryptVerifyUpdate,
+		C_GenerateKey,
+		C_GenerateKeyPair,
+		C_WrapKey,
+		C_UnwrapKey,
+		C_DeriveKey,
+		C_SeedRandom,
+		C_GenerateRandom,
+		C_GetFunctionStatus,
+		C_CancelFunction,
+		C_WaitForSlotEvent,
+		C_GetInterfaceList,
+		C_GetInterface,
+		C_LoginUser,
+		C_SessionCancel,
+		C_MessageEncryptInit,
+		C_EncryptMessage,
+		C_EncryptMessageBegin,
+		C_EncryptMessageNext,
+		C_MessageEncryptFinal,
+		C_MessageDecryptInit,
+		C_DecryptMessage,
+		C_DecryptMessageBegin,
+		C_DecryptMessageNext,
+		C_MessageDecryptFinal,
+		C_MessageSignInit,
+		C_SignMessage,
+		C_SignMessageBegin,
+		C_SignMessageNext,
+		C_MessageSignFinal,
+		C_MessageVerifyInit,
+		C_VerifyMessage,
+		C_VerifyMessageBegin,
+		C_VerifyMessageNext,
+		C_MessageVerifyFinal
+};
+
+/* Returned from getInterface */
+CK_FUNCTION_LIST_3_2 pkcs11_function_list_3_2 = {
+		{3, 2},
+		C_Initialize,
+		C_Finalize,
+		C_GetInfo,
+		C_GetFunctionList,
+		C_GetSlotList,
+		C_GetSlotInfo,
+		C_GetTokenInfo,
+		C_GetMechanismList,
+		C_GetMechanismInfo,
+		C_InitToken,
+		C_InitPIN,
+		C_SetPIN,
+		C_OpenSession,
+		C_CloseSession,
+		C_CloseAllSessions,
+		C_GetSessionInfo,
+		C_GetOperationState,
+		C_SetOperationState,
+		C_Login,
+		C_Logout,
+		C_CreateObject,
+		C_CopyObject,
+		C_DestroyObject,
+		C_GetObjectSize,
+		C_GetAttributeValue,
+		C_SetAttributeValue,
+		C_FindObjectsInit,
+		C_FindObjects,
+		C_FindObjectsFinal,
+		C_EncryptInit,
+		C_Encrypt,
+		C_EncryptUpdate,
+		C_EncryptFinal,
+		C_DecryptInit,
+		C_Decrypt,
+		C_DecryptUpdate,
+		C_DecryptFinal,
+		C_DigestInit,
+		C_Digest,
+		C_DigestUpdate,
+		C_DigestKey,
+		C_DigestFinal,
+		C_SignInit,
+		C_Sign,
+		C_SignUpdate,
+		C_SignFinal,
+		C_SignRecoverInit,
+		C_SignRecover,
+		C_VerifyInit,
+		C_Verify,
+		C_VerifyUpdate,
+		C_VerifyFinal,
+		C_VerifyRecoverInit,
+		C_VerifyRecover,
+		C_DigestEncryptUpdate,
+		C_DecryptDigestUpdate,
+		C_SignEncryptUpdate,
+		C_DecryptVerifyUpdate,
+		C_GenerateKey,
+		C_GenerateKeyPair,
+		C_WrapKey,
+		C_UnwrapKey,
+		C_DeriveKey,
+		C_SeedRandom,
+		C_GenerateRandom,
+		C_GetFunctionStatus,
+		C_CancelFunction,
+		C_WaitForSlotEvent,
+		C_GetInterfaceList,
+		C_GetInterface,
+		C_LoginUser,
+		C_SessionCancel,
+		C_MessageEncryptInit,
+		C_EncryptMessage,
+		C_EncryptMessageBegin,
+		C_EncryptMessageNext,
+		C_MessageEncryptFinal,
+		C_MessageDecryptInit,
+		C_DecryptMessage,
+		C_DecryptMessageBegin,
+		C_DecryptMessageNext,
+		C_MessageDecryptFinal,
+		C_MessageSignInit,
+		C_SignMessage,
+		C_SignMessageBegin,
+		C_SignMessageNext,
+		C_MessageSignFinal,
+		C_MessageVerifyInit,
+		C_VerifyMessage,
+		C_VerifyMessageBegin,
+		C_VerifyMessageNext,
+		C_MessageVerifyFinal,
+		C_EncapsulateKey,
+		C_DecapsulateKey,
+		C_VerifySignatureInit,
+		C_VerifySignature,
+		C_VerifySignatureUpdate,
+		C_VerifySignatureFinal,
+		C_GetSessionValidationFlags,
+		C_AsyncComplete,
+		C_AsyncGetID,
+		C_AsyncJoin,
+		C_WrapKeyAuthenticated,
+		C_UnwrapKeyAuthenticated,
 };

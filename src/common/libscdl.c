@@ -15,18 +15,19 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include <config.h>
 #endif
 
 #include "libscdl.h"
 
 #ifdef _WIN32
-#include <windows.h>
 #include <shlwapi.h>
+#include <stdio.h>
+#include <windows.h>
 
 void *sc_dlopen(const char *filename)
 {
@@ -41,18 +42,48 @@ void *sc_dlsym(void *handle, const char *symbol)
 
 const char *sc_dlerror()
 {
-	return "LoadLibrary/GetProcAddress failed";
+	static char msg[1024];
+	DWORD err = GetLastError();
+	DWORD rv = 0;
+
+	if (err == ERROR_BAD_EXE_FORMAT) {
+		return "LoadLibrary/GetProcAddress failed: check module architecture matches application architecture";
+	}
+
+	rv = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+			NULL, err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+			msg, sizeof(msg), NULL);
+	if (rv == 0) {
+		snprintf(msg, sizeof(msg), "LoadLibrary/GetProcAddress failed: %lx", err);
+	}
+	return msg;
 }
 
 int sc_dlclose(void *handle)
 {
 	return FreeLibrary((HMODULE)handle);
 }
+
 #else
+
 #include <dlfcn.h>
+#include <stdlib.h>
+
 void *sc_dlopen(const char *filename)
 {
-	return dlopen(filename, RTLD_LAZY);
+	int flags = RTLD_LAZY | RTLD_LOCAL;
+#ifdef RTLD_DEEPBIND
+	/* By default, the pkcs11 modules and pcsclite are opened without RTLD_DEEPBIND.
+	 * Using RTLD_DEEPBIND causes issues for dynamic analysis tools such as ASAN.
+	 * When the OPENSC_DEEPBIND is set to "1", the flag is included in the calls
+	 * that normally do not use RTLD_DEEPBIND.
+	 */
+	char *deep = getenv("OPENSC_DEEPBIND");
+	if (deep != NULL && deep[0] == '1') {
+		flags |= RTLD_DEEPBIND;
+	}
+#endif
+	return dlopen(filename, flags);
 }
 
 void *sc_dlsym(void *handle, const char *symbol)

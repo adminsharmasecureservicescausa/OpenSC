@@ -16,7 +16,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #ifndef SC_IASECC_SDO_H
@@ -304,7 +304,8 @@ struct iasecc_sm_cmd_create_file {
 
 struct sc_card;
 int iasecc_sdo_convert_acl(struct sc_card *, struct iasecc_sdo *, unsigned char, unsigned *, unsigned *);
-void iasecc_sdo_free_fields(struct sc_card *, struct iasecc_sdo *);
+void iasecc_docp_free_fields(struct iasecc_sdo_docp *docp);
+void iasecc_sdo_free_fields(struct sc_card *card, struct iasecc_sdo *sdo);
 void iasecc_sdo_free(struct sc_card *, struct iasecc_sdo *);
 int iasecc_se_parse(struct sc_card *, unsigned char *, size_t, struct iasecc_se_info *);
 int iasecc_sdo_parse(struct sc_card *, unsigned char *, size_t, struct iasecc_sdo *);
@@ -322,7 +323,7 @@ int iasecc_docp_copy(struct sc_context *, struct iasecc_sdo_docp *, struct iasec
 int iasecc_se_get_info(struct sc_card *card, struct iasecc_se_info *se);
 
 int iasecc_sm_external_authentication(struct sc_card *card, unsigned skey_ref, int *tries_left);
-int iasecc_sm_pin_verify(struct sc_card *card, unsigned se_num, struct sc_pin_cmd_data *data, int *tries_left);
+int iasecc_sm_pin_verify(struct sc_card *card, unsigned se_num, struct sc_pin_cmd_data *data);
 int iasecc_sm_pin_reset(struct sc_card *card, unsigned se_num, struct sc_pin_cmd_data *data);
 int iasecc_sm_update_binary(struct sc_card *card, unsigned se_num, size_t offs, const unsigned char *buff, size_t count);
 int iasecc_sm_read_binary(struct sc_card *card, unsigned se_num, size_t offs, unsigned char *buff, size_t count);

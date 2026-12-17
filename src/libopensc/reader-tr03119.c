@@ -15,8 +15,12 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
+
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
 
 #include "reader-tr03119.h"
 #include "ccid-types.h"
@@ -24,7 +28,6 @@
 #include "libopensc/asn1.h"
 #include "libopensc/log.h"
 #include "libopensc/opensc.h"
-#include "libopensc/pace.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -132,7 +135,7 @@ const struct sc_asn1_entry g_EstablishPACEChannel[] = {
 };
 
 int escape_pace_input_to_buf(sc_context_t *ctx,
-		const struct establish_pace_channel_input *input,
+		const struct sc_establish_pace_channel_input *input,
 		unsigned char **asn1, size_t *asn1_len)
 {
 	size_t pin_id_len = sizeof input->pin_id;
@@ -200,7 +203,7 @@ int escape_pace_input_to_buf(sc_context_t *ctx,
 
 int escape_buf_to_pace_input(sc_context_t *ctx,
 		const unsigned char *asn1, size_t asn1_len,
-		struct establish_pace_channel_input *input)
+		struct sc_establish_pace_channel_input *input)
 {
 	size_t pin_id_len = sizeof input->pin_id;
 	struct sc_asn1_entry EstablishPACEChannelInput_data[
@@ -270,7 +273,7 @@ int escape_buf_to_pace_input(sc_context_t *ctx,
 }
 
 int escape_pace_output_to_buf(sc_context_t *ctx,
-		const struct establish_pace_channel_output *output,
+		const struct sc_establish_pace_channel_output *output,
 		unsigned char **asn1, size_t *asn1_len)
 {
 	uint16_t status_mse_set_at = ((output->mse_set_at_sw1 & 0xff) << 8) | output->mse_set_at_sw2;
@@ -357,7 +360,7 @@ int escape_pace_output_to_buf(sc_context_t *ctx,
 
 int escape_buf_to_pace_output(sc_context_t *ctx,
 		const unsigned char *asn1, size_t asn1_len,
-		struct establish_pace_channel_output *output)
+		struct sc_establish_pace_channel_output *output)
 {
 	uint16_t status_mse_set_at;
 	size_t result_len = sizeof output->result,
@@ -669,7 +672,7 @@ static int escape_perform_verify(struct sc_reader *reader,
 	r = escape_pin_cmd_to_buf(reader->ctx, data,
 			(unsigned char **) &apdu.data, &apdu.datalen);
 	if (r < 0) {
-		sc_log(reader->ctx, 
+		sc_log(reader->ctx,
 				"Error encoding PC_to_RDR_Secure");
 		goto err;
 	}
@@ -677,13 +680,13 @@ static int escape_perform_verify(struct sc_reader *reader,
 
 	r = reader->ops->transmit(reader, &apdu);
 	if (r < 0) {
-		sc_log(reader->ctx, 
+		sc_log(reader->ctx,
 				"Error performing PC_to_RDR_Secure");
 		goto err;
 	}
 
 	if (apdu.sw1 != 0x90 && apdu.sw2 != 0x00) {
-		sc_log(reader->ctx, 
+		sc_log(reader->ctx,
 				"Error decoding PC_to_RDR_Secure");
 		r = SC_ERROR_NOT_SUPPORTED;
 		goto err;
@@ -699,15 +702,15 @@ err:
 }
 
 static int escape_perform_pace(struct sc_reader *reader,
-		void *establish_pace_channel_input,
-		void *establish_pace_channel_output)
+		struct sc_establish_pace_channel_input *establish_pace_channel_input,
+		struct sc_establish_pace_channel_output *establish_pace_channel_output)
 {
 	u8 rbuf[0xffff];
 	sc_apdu_t apdu;
 	int r;
-	struct establish_pace_channel_input  *input  =
+	struct sc_establish_pace_channel_input  *input  =
 		establish_pace_channel_input;
-	struct establish_pace_channel_output *output =
+	struct sc_establish_pace_channel_output *output =
 		establish_pace_channel_output;
 
 	memset(&apdu, 0, sizeof(apdu));
@@ -728,7 +731,7 @@ static int escape_perform_pace(struct sc_reader *reader,
 	r = escape_pace_input_to_buf(reader->ctx, input,
 			(unsigned char **) &apdu.data, &apdu.datalen);
 	if (r < 0) {
-		sc_log(reader->ctx, 
+		sc_log(reader->ctx,
 				"Error encoding EstablishPACEChannel");
 		goto err;
 	}
@@ -736,13 +739,13 @@ static int escape_perform_pace(struct sc_reader *reader,
 
 	r = reader->ops->transmit(reader, &apdu);
 	if (r < 0) {
-		sc_log(reader->ctx, 
+		sc_log(reader->ctx,
 				"Error performing EstablishPACEChannel");
 		goto err;
 	}
 
 	if (apdu.sw1 != 0x90 && apdu.sw2 != 0x00) {
-		sc_log(reader->ctx, 
+		sc_log(reader->ctx,
 				"Error decoding EstablishPACEChannel");
 		r = SC_ERROR_NOT_SUPPORTED;
 		goto err;
@@ -924,10 +927,11 @@ int escape_pace_capabilities_to_buf(sc_context_t *ctx,
 	return sc_asn1_encode(ctx, PACECapabilities, asn1, asn1_len);
 }
 
+#define MAX_RESPLEN 0xFF
 void sc_detect_escape_cmds(sc_reader_t *reader)
 {
 	int error = 0;
-	u8 rbuf[0xff+1];
+	u8 rbuf[MAX_RESPLEN + 1];
 	sc_apdu_t apdu;
 	unsigned long capabilities;
 
@@ -939,8 +943,8 @@ void sc_detect_escape_cmds(sc_reader_t *reader)
 		apdu.p1      = escape_p1_PIN;
 		apdu.p2      = escape_p2_GetReaderPACECapabilities;
 		apdu.resp    = rbuf;
-		apdu.resplen = sizeof rbuf;
-		apdu.le      = sizeof rbuf;
+		apdu.resplen = MAX_RESPLEN;
+		apdu.le      = MAX_RESPLEN;
 
 		if (reader->ops->transmit(reader, &apdu) == SC_SUCCESS
 				&& apdu.sw1 == 0x90 && apdu.sw2 == 0x00
@@ -950,7 +954,7 @@ void sc_detect_escape_cmds(sc_reader_t *reader)
 					&& !(reader->capabilities & SC_READER_CAP_PIN_PAD)) {
 				((struct sc_reader_operations *) reader->ops)->perform_verify =
 					escape_perform_verify;
-				sc_log(reader->ctx, 
+				sc_log(reader->ctx,
 						"Added escape command wrappers for PIN verification/modification to '%s'", reader->name);
 			}
 
@@ -958,20 +962,20 @@ void sc_detect_escape_cmds(sc_reader_t *reader)
 					&& !(reader->capabilities & SC_READER_CAP_PACE_GENERIC)) {
 				((struct sc_reader_operations *) reader->ops)->perform_pace =
 					escape_perform_pace;
-				sc_log(reader->ctx, 
+				sc_log(reader->ctx,
 						"Added escape command wrappers for PACE to '%s'", reader->name);
 			}
 
 			reader->capabilities |= capabilities;
 		} else {
 			error++;
-			sc_log(reader->ctx, 
+			sc_log(reader->ctx,
 					"%s does not support escape commands", reader->name);
 		}
 
 		apdu.p1      = escape_p1_IFD;
 		apdu.p2      = escape_p2_vendor;
-		apdu.resplen = sizeof rbuf;
+		apdu.resplen = MAX_RESPLEN;
 		if (reader->ops->transmit(reader, &apdu) == SC_SUCCESS
 				&& apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
 			if (!reader->vendor) {
@@ -985,7 +989,7 @@ void sc_detect_escape_cmds(sc_reader_t *reader)
 
 		apdu.p1      = escape_p1_IFD;
 		apdu.p2      = escape_p2_version_firmware;
-		apdu.resplen = sizeof rbuf;
+		apdu.resplen = MAX_RESPLEN;
 		if (reader->ops->transmit(reader, &apdu) == SC_SUCCESS
 				&& apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
 			if (!reader->version_major && !reader->version_minor) {
@@ -1002,7 +1006,7 @@ void sc_detect_escape_cmds(sc_reader_t *reader)
 	}
 
 	if (error && reader) {
-		sc_log(reader->ctx, 
+		sc_log(reader->ctx,
 				"%d escape command%s failed, need to reset the card",
 				error, error == 1 ? "" : "s");
 		if (reader->ops && reader->ops->transmit) {

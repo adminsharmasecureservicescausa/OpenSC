@@ -16,7 +16,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 #include "config.h"
 
@@ -269,6 +269,7 @@ static void print_cert_info(const struct sc_pkcs15_object *obj)
 	struct sc_pkcs15_cert_info *cert_info = (struct sc_pkcs15_cert_info *) obj->data;
 	struct sc_pkcs15_cert *cert_parsed = NULL;
 	int rv;
+	int private_obj;
 
 	if (compact) {
 		printf("\tPath:%s  ID:%s", sc_print_path(&cert_info->path),
@@ -286,11 +287,14 @@ static void print_cert_info(const struct sc_pkcs15_object *obj)
 
 	print_access_rules(obj->access_rules, SC_PKCS15_MAX_ACCESS_RULES);
 
-	rv = sc_pkcs15_read_certificate(p15card, cert_info, &cert_parsed);
+	private_obj = obj->flags & SC_PKCS15_CO_FLAG_PRIVATE;
+	rv = sc_pkcs15_read_certificate(p15card, cert_info, private_obj, &cert_parsed);
 	if (rv >= 0 && cert_parsed)   {
-		printf("\tEncoded serial : %02X %02X ", *(cert_parsed->serial), *(cert_parsed->serial + 1));
-		util_hex_dump(stdout, cert_parsed->serial + 2, cert_parsed->serial_len - 2, "");
-		printf("\n");
+		if (cert_parsed->serial && cert_parsed->serial_len >= 2) {
+			printf("\tEncoded serial : %02X %02X ", *(cert_parsed->serial), *(cert_parsed->serial + 1));
+			util_hex_dump(stdout, cert_parsed->serial + 2, cert_parsed->serial_len - 2, "");
+			printf("\n");
+		}
 		sc_pkcs15_free_certificate(cert_parsed);
 	}
 }
@@ -328,6 +332,8 @@ print_pem_object(const char *kind, const u8*data, size_t data_len)
 	/* With base64, every 3 bytes yield 4 characters, and with
 	 * 64 chars per line we know almost exactly how large a buffer we
 	 * will need. */
+	if (data_len > (SIZE_MAX - 256) / 2)
+		return 1;
 	buf_len = (data_len + 2) / 3 * 4;
 	buf_len += 2 * (buf_len / 64 + 2); /* certain platforms use CRLF */
 	buf_len += 64;			   /* slack for checksum etc */
@@ -420,7 +426,11 @@ static int read_certificate(void)
 	struct sc_pkcs15_object *objs[32];
 
 	id.len = SC_PKCS15_MAX_ID_SIZE;
-	sc_pkcs15_hex_string_to_id(opt_cert, &id);
+	r = sc_pkcs15_hex_string_to_id(opt_cert, &id);
+	if (r < 0) {
+		fprintf(stderr, "Invalid certificate ID '%s'\n", opt_cert);
+		return 1;
+	}
 
 	r = sc_pkcs15_get_objects(p15card, SC_PKCS15_TYPE_CERT_X509, objs, 32);
 	if (r < 0) {
@@ -431,13 +441,15 @@ static int read_certificate(void)
 	for (i = 0; i < count; i++) {
 		struct sc_pkcs15_cert_info *cinfo = (struct sc_pkcs15_cert_info *) objs[i]->data;
 		struct sc_pkcs15_cert *cert;
+		int private_obj;
 
 		if (sc_pkcs15_compare_id(&id, &cinfo->id) != 1)
 			continue;
 
 		if (verbose)
 			printf("Reading certificate with ID '%s'\n", opt_cert);
-		r = sc_pkcs15_read_certificate(p15card, cinfo, &cert);
+		private_obj = objs[i]->flags & SC_PKCS15_CO_FLAG_PRIVATE;
+		r = sc_pkcs15_read_certificate(p15card, cinfo, private_obj, &cert);
 		if (r) {
 			fprintf(stderr, "Certificate read failed: %s\n", sc_strerror(r));
 			return 1;
@@ -466,6 +478,7 @@ static int read_data_object(void)
 	for (i = 0; i < count; i++) {
 		struct sc_pkcs15_data_info *cinfo = (struct sc_pkcs15_data_info *) objs[i]->data;
 		struct sc_pkcs15_data *data_object = NULL;
+		int private_obj;
 
 		if (!sc_format_oid(&oid, opt_data))   {
 			if (!sc_compare_oid(&oid, &cinfo->app_oid))
@@ -480,7 +493,8 @@ static int read_data_object(void)
 			printf("Reading data object with label '%s'\n", opt_data);
 		r = authenticate(objs[i]);
 		if (r >= 0) {
-			r = sc_pkcs15_read_data_object(p15card, cinfo, &data_object);
+			private_obj = objs[i]->flags & SC_PKCS15_CO_FLAG_PRIVATE;
+			r = sc_pkcs15_read_data_object(p15card, cinfo, private_obj, &data_object);
 			if (r) {
 				fprintf(stderr, "Data object read failed: %s\n", sc_strerror(r));
 				if (r == SC_ERROR_FILE_NOT_FOUND)
@@ -527,7 +541,8 @@ static int list_data_objects(void)
 			}
 			if (objs[i]->auth_id.len == 0) {
 				struct sc_pkcs15_data *data_object;
-				r = sc_pkcs15_read_data_object(p15card, cinfo, &data_object);
+				int private_obj = objs[i]->flags & SC_PKCS15_CO_FLAG_PRIVATE;
+				r = sc_pkcs15_read_data_object(p15card, cinfo, private_obj, &data_object);
 				if (r) {
 					fprintf(stderr, "Data object read failed: %s\n", sc_strerror(r));
 					if (r == SC_ERROR_FILE_NOT_FOUND)
@@ -535,8 +550,7 @@ static int list_data_objects(void)
 					return 1;
 				}
 				sc_pkcs15_free_data_object(data_object);
-				printf("  Size:%5"SC_FORMAT_LEN_SIZE_T"u",
-				       cinfo->data.len);
+				printf("  Size:%5zu", cinfo->data.len);
 			} else {
 				printf("  AuthID:%-3s", sc_pkcs15_print_id(&objs[i]->auth_id));
 			}
@@ -559,7 +573,8 @@ static int list_data_objects(void)
 		printf("\tPath:            %s\n", sc_print_path(&cinfo->path));
 		if (objs[i]->auth_id.len == 0) {
 			struct sc_pkcs15_data *data_object;
-			r = sc_pkcs15_read_data_object(p15card, cinfo, &data_object);
+			int private_obj = objs[i]->flags & SC_PKCS15_CO_FLAG_PRIVATE;
+			r = sc_pkcs15_read_data_object(p15card, cinfo, private_obj, &data_object);
 			if (r) {
 				fprintf(stderr, "Data object read failed: %s\n", sc_strerror(r));
 				if (r == SC_ERROR_FILE_NOT_FOUND)
@@ -578,7 +593,7 @@ static int list_data_objects(void)
 	return 0;
 }
 
-static void print_key_usages(int usage)
+static void print_key_usages(unsigned int usage)
 {
 	size_t i;
 	const char *usages[] = {
@@ -624,7 +639,7 @@ static void print_prkey_info(const struct sc_pkcs15_object *obj)
 		printf("  Ref:0x%02X", prkey->key_reference);
 		if (obj->auth_id.len != 0)
 			printf("  AuthID:%s", sc_pkcs15_print_id(&obj->auth_id));
-		printf("\n\t     %-18.*s [0x%02X", (int) sizeof obj->label, obj->label, prkey->usage);
+		printf("\n\t     %-18.*s [0x%02X", (int)sizeof obj->label, obj->label, prkey->usage);
 		print_key_usages(prkey->usage);
 		printf("]");
 		return;
@@ -663,8 +678,10 @@ static void print_prkey_info(const struct sc_pkcs15_object *obj)
 		printf("\tAuth ID        : %s\n", sc_pkcs15_print_id(&obj->auth_id));
 	printf("\tID             : %s\n", sc_pkcs15_print_id(&prkey->id));
 
-	guid_len = sizeof(guid);
+	guid_len = sizeof(guid) - 1;
+	memset(guid, 0, sizeof(guid));
 	if (!sc_pkcs15_get_object_guid(p15card, obj, 1, guid, &guid_len))   {
+		guid[guid_len] = '\0';
 		printf("\tMD:guid        : ");
 		if (strlen((char *)guid) == guid_len)   {
 			printf("%s\n", (char *)guid);
@@ -715,7 +732,7 @@ static void print_pubkey_info(const struct sc_pkcs15_object *obj)
 		printf("  Ref:0x%02X", pubkey->key_reference);
 		if (obj->auth_id.len != 0)
 			printf("  AuthID:%s", sc_pkcs15_print_id(&obj->auth_id));
-		printf("  %-18.*s [0x%02X", (int) sizeof obj->label, obj->label, pubkey->usage);
+		printf("  %-18.*s [0x%02X", (int)sizeof obj->label, obj->label, pubkey->usage);
 		print_key_usages(pubkey->usage);
 		printf("]");
 		return;
@@ -793,7 +810,11 @@ static int read_public_key(void)
 	pem_key.len = 0;
 
 	id.len = SC_PKCS15_MAX_ID_SIZE;
-	sc_pkcs15_hex_string_to_id(opt_pubkey, &id);
+	r = sc_pkcs15_hex_string_to_id(opt_pubkey, &id);
+	if (r < 0) {
+		fprintf(stderr, "Invalid public key ID '%s'\n", opt_pubkey);
+		return 1;
+	}
 
 	r = sc_pkcs15_find_pubkey_by_id(p15card, &id, &obj);
 	if (r >= 0) {
@@ -802,11 +823,13 @@ static int read_public_key(void)
 		r = sc_pkcs15_read_pubkey(p15card, obj, &pubkey);
 	} else if (r == SC_ERROR_OBJECT_NOT_FOUND) {
 		/* No pubkey - try if there's a certificate */
+		int private_obj;
 		r = sc_pkcs15_find_cert_by_id(p15card, &id, &obj);
 		if (r >= 0) {
 			if (verbose)
 				printf("Reading certificate with ID '%s'\n", opt_pubkey);
-			r = sc_pkcs15_read_certificate(p15card, (sc_pkcs15_cert_info_t *) obj->data, &cert);
+			private_obj = obj->flags & SC_PKCS15_CO_FLAG_PRIVATE;
+			r = sc_pkcs15_read_certificate(p15card, (sc_pkcs15_cert_info_t *) obj->data, private_obj, &cert);
 		}
 		if (r >= 0)
 			pubkey = cert->key;
@@ -873,9 +896,18 @@ static void print_skey_info(const struct sc_pkcs15_object *obj)
 	if (skey->path.len || skey->path.aid.len)
 		printf("\tPath           : %s\n", sc_print_path(&skey->path));
 
-	guid_len = sizeof(guid);
+	guid_len = sizeof(guid) - 1;
+	memset(guid, 0, sizeof(guid));
 	if (!sc_pkcs15_get_object_guid(p15card, obj, 1, guid, &guid_len))   {
-		printf("\tGUID           : %s\n", (char *)guid);
+		guid[guid_len] = '\0';
+		printf("\tGUID           : ");
+		if (strlen((char *)guid) == guid_len) {
+			printf("%s\n", (char *)guid);
+		} else {
+			printf("0x'");
+			util_hex_dump(stdout, guid, guid_len, "");
+			printf("'\n");
+		}
 	}
 
 }
@@ -903,16 +935,20 @@ static int list_skeys(void)
 
 #if defined(ENABLE_OPENSSL) && (defined(_WIN32) || defined(HAVE_INTTYPES_H))
 
-static void print_ssh_key(FILE *outf, const char * alg, struct sc_pkcs15_object *obj, unsigned char * buf, uint32_t len) {
+static void print_ssh_key(FILE *outf, const char * alg, struct sc_pkcs15_object *obj, unsigned char * buf, size_t len) {
 	unsigned char *uu;
+	size_t uu_len;
 	int r;
 
-	uu = malloc(len*2); // Way over - even if we have extra LFs; as each 6 bits take one byte.
+	if (len > (SIZE_MAX - 128) / 2)
+		return;
+	uu_len = (len + 2) / 3 * 4 + 64;
+	uu = malloc(uu_len);
 	if (!uu)
 		return;
 
 	if (opt_rfc4716) {
-		r = sc_base64_encode(buf, len, uu, 2*len, 64);
+		r = sc_base64_encode(buf, len, uu, uu_len, 64);
 		if (r < 0) {
 			free(uu);
 			return;
@@ -928,7 +964,7 @@ static void print_ssh_key(FILE *outf, const char * alg, struct sc_pkcs15_object 
 	} else {
 		// Old style openssh - [<quote protected options> <whitespace> <keytype> <whitespace> <key> [<whitespace> anything else]
 		//
-		r = sc_base64_encode(buf, len, uu, 2*len, 0);
+		r = sc_base64_encode(buf, len, uu, uu_len, 0);
 		if (r < 0) {
 			free(uu);
 			return;
@@ -964,7 +1000,13 @@ static int read_ssh_key(void)
 	}
 
 	id.len = SC_PKCS15_MAX_ID_SIZE;
-	sc_pkcs15_hex_string_to_id(opt_pubkey, &id);
+	r = sc_pkcs15_hex_string_to_id(opt_pubkey, &id);
+	if (r < 0) {
+		if (opt_outfile != NULL && outf != NULL)
+			fclose(outf);
+		fprintf(stderr, "Invalid public key ID '%s'\n", opt_pubkey);
+		return 1;
+	}
 
 	r = sc_pkcs15_find_pubkey_by_id(p15card, &id, &obj);
 	if (r >= 0) {
@@ -976,11 +1018,13 @@ static int read_ssh_key(void)
 	}
 	else if (r == SC_ERROR_OBJECT_NOT_FOUND) {
 		/* No pubkey - try if there's a certificate */
+		int private_obj;
 		r = sc_pkcs15_find_cert_by_id(p15card, &id, &obj);
 		if (r >= 0) {
 			if (verbose)
 				fprintf(stderr,"Reading certificate with ID '%s'\n", opt_pubkey);
-			r = sc_pkcs15_read_certificate(p15card, (sc_pkcs15_cert_info_t *) obj->data, &cert);
+			private_obj = obj->flags & SC_PKCS15_CO_FLAG_PRIVATE;
+			r = sc_pkcs15_read_certificate(p15card, (sc_pkcs15_cert_info_t *) obj->data, private_obj, &cert);
 		}
 		if (r >= 0)
 			pubkey = cert->key;
@@ -999,6 +1043,12 @@ static int read_ssh_key(void)
 		return 1;
 	}
 
+	if (!pubkey) {
+		fprintf(stderr, "Public key not available\n");
+		r = 1;
+		goto fail2;
+	}
+
 	if (pubkey->algorithm == SC_ALGORITHM_EDDSA) {
 		// SSH supports only ed25519 key now
 
@@ -1007,11 +1057,10 @@ static int read_ssh_key(void)
 		 * 2 x 4B item length headers
 		 * max 11B algorithm name, 32B key data */
 		unsigned char buf[64];
-		unsigned int n;
-		int len;
+		size_t n, len;
 
-		n = pubkey->u.eddsa.pubkey.len;
-		if (n != 32) {
+		n = pubkey->u.ec.ecpointQ.len;
+		if (n != 32 || !pubkey->u.ec.ecpointQ.value) {
 			fprintf(stderr, "Wrong public key length\n");
 			goto fail2;
 		}
@@ -1028,7 +1077,7 @@ static int read_ssh_key(void)
 		buf[len++] = 0;
 		buf[len++] = 0;
 		buf[len++] = n & 0xff;
-		memcpy(buf + len, pubkey->u.eddsa.pubkey.value, n);
+		memcpy(buf + len, pubkey->u.ec.ecpointQ.value, n);
 		len += n;
 
 		print_ssh_key(outf, alg, obj, buf, len);
@@ -1052,7 +1101,9 @@ static int read_ssh_key(void)
 		 * 3 x 4B item length headers
 		 * max 20B algorithm name, 9B curve name, max 256B key data */
 		unsigned char buf[300];
-		unsigned int i, tmp, n;
+		unsigned int i;
+		int tmp;
+		size_t n;
 		int len;
 
 		for (n = 0,i = 0; ec_curves[i].curve_name != NULL; i++) {
@@ -1068,11 +1119,13 @@ static int read_ssh_key(void)
 			goto fail2;
 		}
 
-		len = snprintf(alg, sizeof alg, "ecdsa-sha2-nistp%d", n);
-		if (len < 0) {
+		len = snprintf(alg, sizeof alg, "ecdsa-sha2-nistp%zu", n);
+		if (len < 0 || len >= (int)sizeof(alg)) {
 			fprintf(stderr, "failed to write algorithm\n");
 			goto fail2;
 		}
+		if (4 + len > (int)sizeof(buf))
+			goto fail2;
 		buf[0] = 0;
 		buf[1] = 0;
 		buf[2] = 0;
@@ -1080,18 +1133,24 @@ static int read_ssh_key(void)
 		memcpy(buf+4, alg, len);
 		len += 4;
 
+		if (len + 4 + 9 > (int)sizeof(buf))
+			goto fail2;
+		tmp = snprintf((char *)buf + len + 4, sizeof(buf) - len - 4, "nistp%zu", n);
+		if (tmp < 0 || tmp > 255 || len + 4 + tmp > (int)sizeof(buf))
+			goto fail2;
 		buf[len++] = 0;
 		buf[len++] = 0;
 		buf[len++] = 0;
-		tmp = snprintf((char *) buf+len+1, 9, "nistp%d", n);
-		buf[len++] = tmp;
+		buf[len++] = (unsigned char)tmp;
 		len += tmp;
 
 		n = pubkey->u.ec.ecpointQ.len;
-		if(n > 255) {
+		if (n == 0 || n > 255 || !pubkey->u.ec.ecpointQ.value) {
 			fprintf(stderr, "Wrong public key length\n");
 			goto fail2;
 		}
+		if (len + 4 + (int)n > (int)sizeof(buf))
+			goto fail2;
 		buf[len++] = 0;
 		buf[len++] = 0;
 		buf[len++] = 0;
@@ -1104,7 +1163,7 @@ static int read_ssh_key(void)
 
 	if (pubkey->algorithm == SC_ALGORITHM_RSA) {
 		unsigned char buf[2048];
-		uint32_t len, n;
+		size_t len, n;
 
 		if (!pubkey->u.rsa.modulus.data || !pubkey->u.rsa.modulus.len ||
 				!pubkey->u.rsa.exponent.data || !pubkey->u.rsa.exponent.len)  {
@@ -1117,10 +1176,10 @@ static int read_ssh_key(void)
 		buf[2]=0;
 		buf[3]=7;
 
-		len = sprintf((char *) buf+4,"ssh-rsa");
+		len = snprintf((char *)buf + 4, sizeof(buf) - 4, "ssh-rsa");
 		len+=4;
 
-		if (sizeof(buf)-len < 4+pubkey->u.rsa.exponent.len)
+		if (sizeof(buf)-len < 5+pubkey->u.rsa.exponent.len)
 			goto fail;
 
 		n = pubkey->u.rsa.exponent.len;
@@ -1165,7 +1224,7 @@ static int read_ssh_key(void)
 		sc_pkcs15_free_pubkey(pubkey);
 	return 0;
 fail:
-	printf("can't convert key: buffer too small\n");
+	fprintf(stderr, "can't convert key: buffer too small\n");
 fail2:
 	if (opt_outfile != NULL && outf != NULL)
 		fclose(outf);
@@ -1173,7 +1232,7 @@ fail2:
 		sc_pkcs15_free_certificate(cert);
 	else
 		sc_pkcs15_free_pubkey(pubkey);
-	return SC_ERROR_OUT_OF_MEMORY;
+	return 1;
 }
 
 #endif
@@ -1198,7 +1257,11 @@ get_pin_info(void)
 	} else {
 		struct sc_pkcs15_id auth_id;
 
-		sc_pkcs15_hex_string_to_id(opt_auth_id, &auth_id);
+		r = sc_pkcs15_hex_string_to_id(opt_auth_id, &auth_id);
+		if (r < 0) {
+			fprintf(stderr, "Invalid auth ID: %s\n", opt_auth_id);
+			return NULL;
+		}
 		r = sc_pkcs15_find_pin_by_auth_id(p15card, &auth_id, &obj);
 		if (r) {
 			fprintf(stderr, "Unable to find PIN code: %s\n", sc_strerror(r));
@@ -1229,18 +1292,34 @@ static u8 * get_pin(const char *prompt, sc_pkcs15_object_t *pin_obj)
 
 	while (1) {
 		r = util_getpass(&pincode, &len, stdin);
-		if (r < 0)
+		if (r < 0) {
+			if (pincode) {
+				sc_mem_clear(pincode, len);
+				free(pincode);
+			}
 			return NULL;
+		}
 		if (!pincode || strlen(pincode) == 0) {
-			free(pincode);
+			if (pincode) {
+				sc_mem_clear(pincode, len);
+				free(pincode);
+			}
 			return NULL;
 		}
 		if (strlen(pincode) < pinfo->attrs.pin.min_length) {
 			printf("PIN code too short, try again.\n");
+			sc_mem_clear(pincode, len);
+			free(pincode);
+			pincode = NULL;
+			len = 0;
 			continue;
 		}
 		if (strlen(pincode) > pinfo->attrs.pin.max_length) {
 			printf("PIN code too long, try again.\n");
+			sc_mem_clear(pincode, len);
+			free(pincode);
+			pincode = NULL;
+			len = 0;
 			continue;
 		}
 		return (u8 *) pincode;
@@ -1360,8 +1439,10 @@ static int verify_pin(void)
 
 
 	r = sc_pkcs15_verify_pin(p15card, pin_obj, pin, pin ? strlen((char *) pin) : 0);
-	if (opt_pin == NULL)
+	if (opt_pin == NULL && pin != NULL) {
+		sc_mem_clear(pin, strlen((char *)pin));
 		free(pin);
+	}
 	if (r < 0)   {
 		fprintf(stderr, "Operation failed: %s\n", sc_strerror(r));
 		return -1;
@@ -1424,14 +1505,18 @@ static int test_session_pin(void)
 
 	r = sc_pkcs15_verify_pin_with_session_pin(p15card, pin_obj, pin, pin ? strlen((char *) pin) : 0,
 			sessionpin, &sessionpinlen);
-	if (opt_pin == NULL)
+	if (opt_pin == NULL && pin != NULL) {
+		sc_mem_clear(pin, strlen((char *)pin));
 		free(pin);
+	}
 	if (r < 0)   {
+		sc_mem_clear(sessionpin, sizeof(sessionpin));
 		fprintf(stderr, "Operation failed: %s\n", sc_strerror(r));
 		return -1;
 	}
 
 	if (!sessionpinlen)   {
+		sc_mem_clear(sessionpin, sizeof(sessionpin));
 		fprintf(stderr, "Could not generate session PIN\n");
 		return -1;
 	}
@@ -1447,6 +1532,7 @@ static int test_session_pin(void)
 	r = sc_pkcs15_verify_pin(p15card, pin_obj, sessionpin, sessionpinlen);
 	/* restore the pin type */
 	auth_info->auth_method = auth_method;
+	sc_mem_clear(sessionpin, sizeof(sessionpin));
 	if (r < 0)   {
 		fprintf(stderr, "Could not verify session PIN: %s\n", sc_strerror(r));
 		return -1;
@@ -1476,8 +1562,10 @@ static int authenticate(sc_pkcs15_object_t *obj)
 
 	r = sc_pkcs15_verify_pin(p15card, pin_obj, pin, pin? strlen((char *) pin) : 0);
 
-	if (opt_pin == NULL)
+	if (opt_pin == NULL && pin != NULL) {
+		sc_mem_clear(pin, strlen((char *)pin));
 		free(pin);
+	}
 
 	return r;
 }
@@ -1496,7 +1584,8 @@ static void print_pin_info(const struct sc_pkcs15_object *obj)
 	const size_t pf_count = NELEMENTS(pin_flags);
 	size_t i;
 
-	assert(obj->type == SC_PKCS15_TYPE_AUTH_PIN || obj->type == SC_PKCS15_TYPE_AUTH_AUTHKEY);
+	if (obj->type != SC_PKCS15_TYPE_AUTH_PIN && obj->type != SC_PKCS15_TYPE_AUTH_AUTHKEY)
+		return;
 
 	if (compact) {
 		printf("\t%-3s  ID:%s", obj->type == SC_PKCS15_TYPE_AUTH_PIN ? "PIN" : "Key",
@@ -1575,6 +1664,7 @@ static int list_pins(void)
 		printf("Card has %d Authentication object(s).\n\n", r);
 
 	for (i = 0; i < r; i++) {
+		sc_pkcs15_get_pin_info(p15card, objs[i]);
 		print_pin_info(objs[i]);
 		printf("\n");
 	}
@@ -1758,21 +1848,38 @@ static int unblock_pin(void)
 			break;
 		}
 		if (pin == NULL || strlen((char *) pin) == 0) {
-			free(pin);
+			if (pin) {
+				sc_mem_clear(pin, strlen((char *)pin));
+				free(pin);
+			}
+			if (NULL == opt_puk && puk != NULL) {
+				sc_mem_clear(puk, strlen((char *)puk));
+				free(puk);
+			}
 			return 2;
 		}
 
 		pin2 = get_pin("Enter new PIN again", pin_obj);
 		if (pin2 == NULL || strlen((char *) pin2) == 0) {
+			sc_mem_clear(pin, strlen((char *)pin));
 			free(pin);
-			free(pin2);
+			if (pin2) {
+				sc_mem_clear(pin2, strlen((char *)pin2));
+				free(pin2);
+			}
+			if (NULL == opt_puk && puk != NULL) {
+				sc_mem_clear(puk, strlen((char *)puk));
+				free(puk);
+			}
 			return 2;
 		}
 		if (strcmp((char *) pin, (char *) pin2) != 0) {
 			printf("PIN codes do not match, try again.\n");
+			sc_mem_clear(pin, strlen((char *)pin));
 			free(pin);
 			pin = NULL;
 		}
+		sc_mem_clear(pin2, strlen((char *)pin2));
 		free(pin2);
 	}
 
@@ -1780,10 +1887,14 @@ static int unblock_pin(void)
 			puk, puk ? strlen((char *) puk) : 0,
 			pin, pin ? strlen((char *) pin) : 0);
 
-	if (NULL == opt_puk)
+	if (NULL == opt_puk && puk != NULL) {
+		sc_mem_clear(puk, strlen((char *)puk));
 		free(puk);
-	if (NULL == opt_pin && NULL == opt_newpin)
+	}
+	if (NULL == opt_pin && NULL == opt_newpin && pin != NULL) {
+		sc_mem_clear(pin, strlen((char *)pin));
 		free(pin);
+	}
 
 	if (r == SC_ERROR_PIN_CODE_INCORRECT) {
 		fprintf(stderr, "PUK code incorrect; tries left: %d\n", pinfo->tries_left);
@@ -1834,8 +1945,10 @@ static int change_pin(void)
 
 	if (pincode && strlen((char *) pincode) == 0) {
 		fprintf(stderr, "No PIN code supplied.\n");
-		if (opt_pin == NULL)
+		if (opt_pin == NULL) {
+			sc_mem_clear(pincode, strlen((char *)pincode));
 			free(pincode);
+		}
 		return 2;
 	}
 
@@ -1854,27 +1967,47 @@ static int change_pin(void)
 		}
 		if (newpin == NULL || strlen((char *) newpin) == 0)   {
 			fprintf(stderr, "No new PIN value supplied.\n");
-			free(newpin);
-			if (opt_pin == NULL)
+			if (newpin) {
+				sc_mem_clear(newpin, strlen((char *)newpin));
+				free(newpin);
+			}
+			if (opt_pin == NULL && pincode != NULL) {
+				sc_mem_clear(pincode, strlen((char *)pincode));
 				free(pincode);
+			}
 			return 2;
 		}
 
 		newpin2 = get_pin("Enter new PIN again", pin_obj);
 		if (newpin2 && strlen((char *) newpin2) &&
 				strcmp((char *) newpin, (char *) newpin2) == 0) {
+			sc_mem_clear(newpin2, strlen((char *)newpin2));
 			free(newpin2);
 			break;
 		}
 		printf("PIN codes do not match, try again.\n");
+		sc_mem_clear(newpin, strlen((char *)newpin));
 		free(newpin);
-		free(newpin2);
-		newpin=NULL;
+		newpin = NULL;
+		if (newpin2) {
+			sc_mem_clear(newpin2, strlen((char *)newpin2));
+			free(newpin2);
+		}
 	}
 
 	r = sc_pkcs15_change_pin(p15card, pin_obj,
 			pincode, pincode ? strlen((char *) pincode) : 0,
 			newpin, newpin ? strlen((char *) newpin) : 0);
+
+	if (opt_pin == NULL && pincode != NULL) {
+		sc_mem_clear(pincode, strlen((char *)pincode));
+		free(pincode);
+	}
+	if (opt_newpin == NULL && newpin != NULL) {
+		sc_mem_clear(newpin, strlen((char *)newpin));
+		free(newpin);
+	}
+
 	if (r == SC_ERROR_PIN_CODE_INCORRECT) {
 		fprintf(stderr, "PIN code incorrect; tries left: %d\n", pinfo->tries_left);
 		return 3;
@@ -1884,11 +2017,6 @@ static int change_pin(void)
 	}
 	if (verbose)
 		printf("PIN code changed successfully.\n");
-
-	if (opt_pin == NULL)
-		free(pincode);
-	if (opt_newpin == NULL)
-		free(newpin);
 
 	return 0;
 }
@@ -1955,11 +2083,15 @@ static int test_update(sc_card_t *in_card)
 
 	{
 		size_t i=0;
-		while(i < rbuf[1]) {
+		while (i < (size_t)rbuf[1]) {
+			if (2 + i >= apdu.resplen)
+				break;
 			if (rbuf[2+i] == 0x86) { /* found our buffer */
 				break;
 			}
 			/* other tag */
+			if (2 + i + 1 >= apdu.resplen)
+				break;
 			i += 2 + rbuf[2+i+1]; /* length of this tag*/
 			if (2+i+1 >= apdu.resplen) {
 				break;
@@ -2139,7 +2271,8 @@ int main(int argc, char *argv[])
 	int action_count = 0;
 	sc_context_param_t ctx_param;
 
-	assert(sizeof(option_help)/sizeof(char *)==sizeof(options)/sizeof(struct option));
+	static_assert(sizeof(option_help) / sizeof(char *) == sizeof(options) / sizeof(struct option),
+			"internal error");
 
 	while (1) {
 		c = getopt_long(argc, argv, "r:cuko:sva:LR:CwDTU", options, &long_optind);
@@ -2164,6 +2297,8 @@ int main(int argc, char *argv[])
 			memset(&ctx_param, 0, sizeof(ctx_param));
 			ctx_param.ver      = 0;
 			ctx_param.app_name = app_name;
+			if (verbose)
+				ctx_param.debug_file = stderr;
 
 			if (SC_SUCCESS == sc_context_create(&ctx, &ctx_param)) {
 				/* attempt to connect reader, on error, -r is used for read-certificate operation */
@@ -2347,6 +2482,9 @@ int main(int argc, char *argv[])
 	memset(&ctx_param, 0, sizeof(ctx_param));
 	ctx_param.ver      = 0;
 	ctx_param.app_name = app_name;
+	ctx_param.debug    = verbose;
+	if (verbose)
+		ctx_param.debug_file = stderr;
 
 	r = sc_context_create(&ctx, &ctx_param);
 	if (r) {
@@ -2360,7 +2498,7 @@ int main(int argc, char *argv[])
 		action_count--;
 	}
 
-	err = util_connect_card_ex(ctx, &card, opt_reader, opt_wait, 0, verbose);
+	err = util_connect_card_ex(ctx, &card, opt_reader, opt_wait, 0);
 	if (err)
 		goto end;
 
@@ -2380,7 +2518,9 @@ int main(int argc, char *argv[])
 		r = sc_pkcs15_bind(card, &aid, &p15card);
 	}
 	else   {
-		r = sc_pkcs15_bind(card, NULL, &p15card);
+		struct sc_app_info *app_generic = sc_pkcs15_get_application_by_type(card, "generic");
+		struct sc_aid *aid = app_generic ? &app_generic->aid : NULL;
+		r = sc_pkcs15_bind(card, aid, &p15card);
 	}
 
 	if (r) {

@@ -18,7 +18,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -44,6 +44,7 @@
 
 #include "libopensc/opensc.h"
 #include "libopensc/cards.h"
+#include "libopensc/log.h"
 #include "util.h"
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
@@ -69,14 +70,15 @@ static const struct option options[] = {
 };
 
 static const char *option_help[] = {
-	"Print this help message",
-	"Print information about this card",
-	"Format this card erasing all content",
-	"Specify startkey for format",
-	"Change Startkey with given APDU command",
-	"Uses reader number <arg> [0]",
-	"Wait for a card to be inserted",
-	"Verbose operation, may be used several times",
+		"Print this help message",
+		"Print information about this card",
+		"Format this card erasing all content",
+		"Specify startkey for format",
+		"Change Startkey with given APDU command",
+		"Uses reader number <arg> [0]",
+		"Wait for a card to be inserted",
+		"Verbose operation, may be used several times",
+		"",
 };
 
 static sc_context_t *ctx = NULL;
@@ -198,6 +200,8 @@ static int cardos_info(void)
 	} else if (apdu.resp[0] == 0xc9 &&
 			(apdu.resp[1] == 0x02 || apdu.resp[1] == 0x03)) {
 		printf(" (that's CardOS V5.3)\n");
+	} else if (apdu.resp[0] == 0xc9 && apdu.resp[1] == 0x04) {
+		printf(" (that's CardOS V5.4)\n");
 	} else {
 		printf(" (unknown Version)\n");
 	}
@@ -405,11 +409,10 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 	unsigned int i,j;
 	EVP_CIPHER_CTX *cctx = NULL;
 	int tmplen = 0;
-	unsigned char key1[8], key2[8]; 
+	unsigned char key1[8], key2[8];
 
 	if (keylen != 16) {
-		printf("key has wrong size, need 16 bytes, got %"SC_FORMAT_LEN_SIZE_T"d. aborting.\n",
-		       keylen);
+		printf("key has wrong size, need 16 bytes, got %zd. aborting.\n", keylen);
 		return 0;
 	}
 
@@ -440,10 +443,11 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 	/* prepare des ctx */
 	memcpy(key1, key, 8);
 	memcpy(key2, key + 8, 8);
-	
+
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 	if (!legacy_provider) {
 		if (!(legacy_provider = OSSL_PROVIDER_try_load(NULL, "legacy", 1))) {
+			sc_log_openssl(ctx);
 			printf("Failed to load legacy provider, aborting\n");
 			free(mac_input);
 			return 0;
@@ -455,15 +459,17 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 	if (!cctx ||
 		!EVP_EncryptInit_ex(cctx, EVP_des_ecb(), NULL, key1, NULL) ||
 		!EVP_CIPHER_CTX_set_padding(cctx, 0)) {
+		sc_log_openssl(ctx);
 		printf("Can not setup context, aborting\n");
 		free(mac_input);
 		EVP_CIPHER_CTX_free(cctx);
 		return 0;
 	}
-    
+
 	/* first block: XOR with IV and encrypt with key A IV is 8 bytes 00 */
 	for (i=0; i < 8; i++) des_in[i] = mac_input[i]^00;
 	if (!EVP_EncryptUpdate(cctx, des_out, &tmplen, des_in, 8)) {
+		sc_log_openssl(ctx);
 		printf("Can not setup context, aborting\n");
 		free(mac_input);
 		EVP_CIPHER_CTX_free(cctx);
@@ -474,6 +480,7 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 	for (j=1; j < (mac_input_len / 8); j++) {
 		for (i=0; i < 8; i++) des_in[i] = mac_input[i+j*8]^des_out[i];
 		if (!EVP_EncryptUpdate(cctx, des_out, &tmplen, des_in, 8)) {
+			sc_log_openssl(ctx);
 			printf("Can not encrypt, aborting\n");
 			free(mac_input);
 			EVP_CIPHER_CTX_free(cctx);
@@ -481,6 +488,7 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 		}
 	}
 	if (!EVP_EncryptFinal_ex(cctx, des_out + tmplen, &tmplen)) {
+		sc_log_openssl(ctx);
 		printf("Can not encrypt, aborting\n");
 		free(mac_input);
 		EVP_CIPHER_CTX_free(cctx);
@@ -491,6 +499,7 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 	/* (a noop if key A and B are the same, e.g. 8 bytes ff */
 	if (!EVP_DecryptInit_ex(cctx, EVP_des_ecb(), NULL, key2, NULL) ||
 		!EVP_CIPHER_CTX_set_padding(cctx, 0)) {
+		sc_log_openssl(ctx);
 		printf("Can not setup context, aborting\n");
 		free(mac_input);
 		EVP_CIPHER_CTX_free(cctx);
@@ -498,12 +507,14 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 	}
 	for (i=0; i < 8; i++) des_in[i] = des_out[i];
 	if (!EVP_DecryptUpdate(cctx, des_out, &tmplen, des_in, 8)) {
+		sc_log_openssl(ctx);
 		printf("Can not setup context, aborting\n");
 		free(mac_input);
 		EVP_CIPHER_CTX_free(cctx);
 		return 0;
 	}
 	if (!EVP_EncryptFinal_ex(cctx, des_out + tmplen, &tmplen)) {
+		sc_log_openssl(ctx);
 		printf("Can not encrypt, aborting\n");
 		free(mac_input);
 		EVP_CIPHER_CTX_free(cctx);
@@ -512,6 +523,7 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 
 	if (!EVP_EncryptInit_ex(cctx, EVP_des_ecb(), NULL, key1, NULL) ||
 		!EVP_CIPHER_CTX_set_padding(cctx, 0)) {
+		sc_log_openssl(ctx);
 		printf("Can not setup context, aborting\n");
 		free(mac_input);
 		EVP_CIPHER_CTX_free(cctx);
@@ -519,12 +531,14 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 	}
 	for (i=0; i < 8; i++) des_in[i] = des_out[i];
 	if (!EVP_EncryptUpdate(cctx, des_out, &tmplen, des_in, 8)) {
+		sc_log_openssl(ctx);
 		printf("Can not encrypt, aborting\n");
 		free(mac_input);
 		EVP_CIPHER_CTX_free(cctx);
 		return 0;
 	}
 	if (!EVP_EncryptFinal_ex(cctx, des_out + tmplen, &tmplen)) {
+		sc_log_openssl(ctx);
 		printf("Can not encrypt, aborting\n");
 		free(mac_input);
 		EVP_CIPHER_CTX_free(cctx);
@@ -566,6 +580,7 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 	if (!cctx ||
 		!EVP_EncryptInit_ex(cctx, EVP_des_ede_ecb(), NULL, key, NULL) ||
 		!EVP_CIPHER_CTX_set_padding(cctx, 0)) {
+		sc_log_openssl(ctx);
 		printf("Can not setup context, aborting\n");
 		free(mac_input);
 		free(enc_input);
@@ -578,6 +593,7 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 
 	/* encrypt with des2 (triple des, but using keys A-B-A) */
 	if (!EVP_EncryptUpdate(cctx, des_out, &tmplen, des_in, 8)) {
+		sc_log_openssl(ctx);
 		printf("Can not encrypt, aborting\n");
 		free(mac_input);
 		free(enc_input);
@@ -595,6 +611,7 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 
 		/* encrypt with des2 (triple des, but using keys A-B-A) */
 		if (!EVP_EncryptUpdate(cctx, des_out, &tmplen, des_in, 8)) {
+			sc_log_openssl(ctx);
 			printf("Can not encrypt, aborting\n");
 			free(mac_input);
 			free(enc_input);
@@ -605,7 +622,7 @@ static int cardos_sm4h(const unsigned char *in, size_t inlen, unsigned char
 		/* copy encrypted bytes into output */
 		for (i=0; i < 8; i++) out[5+8*j+i] = des_out[i];
 	}
-	
+
 	EVP_CIPHER_CTX_free(cctx);
 	if (verbose)	{
 		printf ("Unencrypted APDU:\n");
@@ -701,8 +718,7 @@ static int cardos_format(const char *opt_startkey)
 	if (check_apdu(&apdu))
 		return 1;
 	if (apdu.resplen < 0x04) {
-		printf("expected 4-6 bytes form GET DATA for startkey data, but got only %"SC_FORMAT_LEN_SIZE_T"u\n",
-		       apdu.resplen);
+		printf("expected 4-6 bytes form GET DATA for startkey data, but got only %zu\n", apdu.resplen);
 		printf("aborting\n");
 		return 1;
 	}
@@ -1028,8 +1044,7 @@ static int cardos_change_startkey(const char *change_startkey_apdu)
 	if (check_apdu(&apdu))
 		return 1;
 	if (apdu.resplen < 0x04) {
-		printf("expected 4-6 bytes form GET DATA for startkey data, but got only %"SC_FORMAT_LEN_SIZE_T"u\n",
-		       apdu.resplen);
+		printf("expected 4-6 bytes form GET DATA for startkey data, but got only %zu\n", apdu.resplen);
 		printf("aborting\n");
 		return 1;
 	}
@@ -1114,8 +1129,7 @@ change_startkey:
 	if (check_apdu(&apdu))
 		return 1;
 	if (apdu.resplen < 0x04) {
-		printf("expected 4-6 bytes form GET DATA for startkey data, but got only %"SC_FORMAT_LEN_SIZE_T"u\n",
-		       apdu.resplen);
+		printf("expected 4-6 bytes form GET DATA for startkey data, but got only %zu\n", apdu.resplen);
 		printf("aborting\n");
 		return 1;
 	}
@@ -1183,10 +1197,17 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	if (action_count == 0)
+		util_print_usage_and_die(app_name, options, option_help, NULL);
+
 	/* create sc_context_t object */
 	memset(&ctx_param, 0, sizeof(ctx_param));
 	ctx_param.ver      = 0;
 	ctx_param.app_name = app_name;
+	ctx_param.debug    = verbose;
+	if (verbose)
+		ctx_param.debug_file = stderr;
+
 	r = sc_context_create(&ctx, &ctx_param);
 	if (r) {
 		fprintf(stderr, "Failed to establish context: %s\n",
@@ -1202,7 +1223,7 @@ int main(int argc, char *argv[])
 		goto end;
 	}
 
-	err = util_connect_card(ctx, &card, opt_reader, opt_wait, verbose);
+	err = util_connect_card(ctx, &card, opt_reader, opt_wait);
 	if (err)
 		goto end;
 

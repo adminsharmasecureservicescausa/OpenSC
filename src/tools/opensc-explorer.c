@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -83,13 +83,13 @@ static const struct option options[] = {
 	{ NULL, 0, NULL, 0 }
 };
 static const char *option_help[] = {
-	"Uses reader number <arg> [0]",
-	"Forces the use of driver <arg> [auto-detect; '?' for list]",
-	"Selects path <arg> on start-up, or none if empty [3F00]",
-	"Wait for card insertion",
-	"Verbose operation, may be used several times",
+		"Uses reader number <arg> [0]",
+		"Forces the use of driver <arg> [auto-detect; '?' for list]",
+		"Selects path <arg> on start-up, or none if empty [3F00]",
+		"Wait for card insertion",
+		"Verbose operation, may be used several times",
+		"",
 };
-
 
 /* declare functions called by user commands */
 static int do_echo(int argc, char **argv);
@@ -233,17 +233,23 @@ static char *path_to_filename(const sc_path_t *path, const char sep, size_t rec)
 	static char buf[2*SC_MAX_PATH_STRING_SIZE+10];
 	size_t i, j;
 
+	buf[0] = '\0';
+	j = 0;
 	/* build file name from path elements */
-	for (i = 0, j = 0; path != NULL && i < path->len; i++) {
-		if (sep != '\0' && i > 0 && (i & 1) == 0)
-			j += sprintf(buf+j, "%c", sep);
-		j += sprintf(buf+j, "%02X", path->value[i]);
+	for (i = 0; path != NULL && i < path->len && j + 3 < sizeof(buf); i++) {
+		if (sep != '\0' && i > 0 && (i & 1) == 0) {
+			if (j + 1 >= sizeof(buf))
+				break;
+			buf[j++] = sep;
+		}
+		if (j + 2 >= sizeof(buf))
+			break;
+		j += snprintf(buf + j, sizeof(buf) - j, "%02X", path->value[i]);
 	}
 	/* single record: append record-number */
-	if (rec > 0)
-		j += sprintf(buf+j, "%c%"SC_FORMAT_LEN_SIZE_T"u",
-				(sep == '-') ? '_' : '-', rec);
-	buf[j] = '\0';
+	if (rec > 0 && j + 1 < sizeof(buf)) {
+		snprintf(buf + j, sizeof(buf) - j, "%c%zu", (sep == '-') ? '_' : '-', rec);
+	}
 
 	return buf;
 }
@@ -281,6 +287,8 @@ static int usage(int (*func)(int, char **))
 	return -1;
 }
 
+static FILE *script_file = NULL;
+
 static void die(int ret)
 {
 	sc_file_free(current_file);
@@ -289,6 +297,10 @@ static void die(int ret)
 	}
 	if (ctx)
 		sc_release_context(ctx);
+	if (script_file != NULL && script_file != stdin) {
+		fclose(script_file);
+		script_file = NULL;
+	}
 	exit(ret);
 }
 
@@ -438,9 +450,10 @@ static void print_file(const sc_file_t *file)
 		break;
 	}
 	printf(format, file->id >> 8, file->id & 0xFF);
-	if (st == NULL)
-		printf("\t0x%02X", *file->type_attr);
-	else
+	if (st == NULL) {
+		if (file->type_attr && file->type_attr_len > 0)
+			printf("\t0x%02X", *file->type_attr);
+	} else
 		printf("\t%4s", st);
 	printf(" %5lu", (unsigned long)file->size);
 	if (file->namelen) {
@@ -477,7 +490,7 @@ static int pattern_match(const char *pattern, const char *string)
 		}
 		/* simple character class matching a single character */
 		else if (*pattern == '[') {
-			char *end = strchr(pattern, ']');
+			const char *end = strchr(pattern, ']');
 			int match = 0;
 
 			for (pattern++; end != NULL && pattern != end; pattern++) {
@@ -772,7 +785,7 @@ static int read_and_print_binary_file(sc_file_t *file)
 	size_t size = (file->size > 0) ? file->size : SC_MAX_EXT_APDU_RESP_SIZE;
 	int r, ret = -1;
 
-	buf = calloc(size, 1);
+	buf = calloc(1, size);
 	if (buf == NULL)
 		return -1;
 
@@ -803,7 +816,7 @@ static int read_and_print_record_file(sc_file_t *file, unsigned char sfi, unsign
 	for (rec = (wanted > 0) ? wanted : 1; wanted == 0 || wanted == rec; rec++) {
 		r = sc_lock(card);
 		if (r == SC_SUCCESS)
-			r = sc_read_record(card, rec, buf, sizeof(buf),
+			r = sc_read_record(card, rec, 0, buf, sizeof(buf),
 					SC_RECORD_BY_REC_NR | sfi);
 		else
 			r = SC_ERROR_READER_LOCKED;
@@ -872,6 +885,10 @@ static int do_cat(int argc, char **argv)
 				goto err;
 			}
 		}
+	}
+	if (!file) {
+		fprintf(stderr, "No file selected\n");
+		goto err;
 	}
 	if (file->type != SC_FILE_TYPE_WORKING_EF &&
 		!(file->type == SC_FILE_TYPE_DF && sfi)) {
@@ -945,6 +962,11 @@ static int do_info(int argc, char **argv)
 	} else
 		return usage(do_info);
 
+	if (!file) {
+		fprintf(stderr, "No file selected\n");
+		return -1;
+	}
+
 	if (!file->type_attr_len)
 		st = "Unknown File";
 
@@ -966,7 +988,7 @@ static int do_info(int argc, char **argv)
 	if (file->sid)
 		printf(", SFI %02X", file->sid);
 	printf("\n\n%-25s%s\n", "File path:", path_to_filename(&path, '/', 0));
-	printf("%-25s%"SC_FORMAT_LEN_SIZE_T"u bytes\n", "File size:", file->size);
+	printf("%-25s%zu bytes\n", "File size:", file->size);
 
 	if (file->type == SC_FILE_TYPE_DF) {
 		static const id2str_t ac_ops_df[] = {
@@ -1019,22 +1041,20 @@ static int do_info(int argc, char **argv)
 		printf("%-25s%s\n", "EF structure:", ef_type);
 
 		if (file->record_count > 0)
-			printf("%-25s%"SC_FORMAT_LEN_SIZE_T"u\n",
-				"Number of records:", file->record_count);
+			printf("%-25s%zu\n", "Number of records:", file->record_count);
 
 		if (file->record_length > 0)
-			printf("%-25s%"SC_FORMAT_LEN_SIZE_T"u bytes\n",
-				"Max. record size:", file->record_length);
+			printf("%-25s%zu bytes\n", "Max. record size:", file->record_length);
 
 		ac_ops = ac_ops_ef;
 	}
 
 	for (i = 0; ac_ops != NULL && ac_ops[i].str != NULL; i++) {
-		int len = strlen(ac_ops[i].str);
+		size_t len = strlen(ac_ops[i].str);
 
 		printf("ACL for %s:%*s %s\n",
 			ac_ops[i].str,
-			(15 > len) ? (15 - len) : 0, "",
+			(15 > len) ? (int)(15 - len) : 0, "",
 			util_acl_to_str(sc_file_get_acl_entry(file, ac_ops[i].id)));
 	}
 
@@ -1175,10 +1195,10 @@ static int do_pininfo(int argc, char **argv)
 		{ SC_AC_PRO,	"PRO"	},
 		{ SC_AC_NONE,	NULL, 	}
 	};
-	int r, tries_left = -1;
+	int r;
 	size_t i;
 	struct sc_pin_cmd_data data;
-	int prefix_len = 0;
+	size_t prefix_len = 0;
 
 	if (argc != 1)
 		return usage(do_pininfo);
@@ -1205,26 +1225,30 @@ static int do_pininfo(int argc, char **argv)
 
 	r = sc_lock(card);
 	if (r == SC_SUCCESS)
-		r = sc_pin_cmd(card, &data, &tries_left);
+		r = sc_pin_cmd(card, &data);
 	sc_unlock(card);
 
 	if (r) {
 		fprintf(stderr, "Unable to get PIN info: %s\n", sc_strerror(r));
 		return -1;
 	}
-	switch (data.pin1.logged_in) {
-		case SC_PIN_STATE_LOGGED_IN:
-			printf("Logged in.\n");
-			break;
-		case SC_PIN_STATE_LOGGED_OUT:
-			printf("Logged out.\n");
-			break;
-		case SC_PIN_STATE_UNKNOWN:
-		default:
-			printf("Login status unknown.\n");
+	printf("State:\n\t");
+	if (data.pin1.logged_in == SC_PIN_STATE_UNKNOWN) {
+		printf("Login status unknown.");
+	} else {
+		if (data.pin1.logged_in & SC_PIN_STATE_LOGGED_IN) {
+			printf("Logged in ");
+		}
+		if (data.pin1.logged_in & SC_PIN_STATE_LOGGED_OUT) {
+			printf("Logged out ");
+		}
+		if (data.pin1.logged_in & SC_PIN_STATE_NEEDS_CHANGE) {
+			printf("Needs change ");
+		}
+		printf("\n");
 	}
-	if (tries_left >= 0)
-		printf("%d tries left.\n", tries_left);
+	if (data.pin1.tries_left >= 0)
+		printf("%d tries left.\n", data.pin1.tries_left);
 	return 0;
 }
 
@@ -1237,11 +1261,11 @@ static int do_verify(int argc, char **argv)
 		{ SC_AC_PRO,	"PRO"	},
 		{ SC_AC_NONE,	NULL, 	}
 	};
-	int r, tries_left = -1;
+	int r;
 	u8 buf[SC_MAX_PIN_SIZE];
 	size_t buflen = sizeof(buf), i;
 	struct sc_pin_cmd_data data;
-	int prefix_len = 0;
+	size_t prefix_len = 0;
 
 	if (argc < 1 || argc > 2)
 		return usage(do_verify);
@@ -1303,13 +1327,14 @@ static int do_verify(int argc, char **argv)
 	}
 	r = sc_lock(card);
 	if (r == SC_SUCCESS)
-		r = sc_pin_cmd(card, &data, &tries_left);
+		r = sc_pin_cmd(card, &data);
 	sc_unlock(card);
+	sc_mem_clear(buf, sizeof(buf));
 
 	if (r) {
 		if (r == SC_ERROR_PIN_CODE_INCORRECT) {
-			if (tries_left >= 0)
-				printf("Incorrect code, %d tries left.\n", tries_left);
+			if (data.pin1.tries_left >= 0)
+				printf("Incorrect code, %d tries left.\n", data.pin1.tries_left);
 			else
 				printf("Incorrect code.\n");
 		} else
@@ -1322,7 +1347,7 @@ static int do_verify(int argc, char **argv)
 
 static int do_change(int argc, char **argv)
 {
-	int ref, r, tries_left = -1;
+	int ref, r;
 	u8 oldpin[SC_MAX_PIN_SIZE];
 	u8 newpin[SC_MAX_PIN_SIZE];
 	size_t oldpinlen = 0;
@@ -1368,12 +1393,14 @@ static int do_change(int argc, char **argv)
 
 	r = sc_lock(card);
 	if (r == SC_SUCCESS)
-		r = sc_pin_cmd(card, &data, &tries_left);
+		r = sc_pin_cmd(card, &data);
 	sc_unlock(card);
+	sc_mem_clear(oldpin, sizeof(oldpin));
+	sc_mem_clear(newpin, sizeof(newpin));
 	if (r) {
 		if (r == SC_ERROR_PIN_CODE_INCORRECT) {
-			if (tries_left >= 0)
-				printf("Incorrect code, %d tries left.\n", tries_left);
+			if (data.pin1.tries_left >= 0)
+				printf("Incorrect code, %d tries left.\n", data.pin1.tries_left);
 			else
 				printf("Incorrect code.\n");
 		}
@@ -1433,8 +1460,10 @@ static int do_unblock(int argc, char **argv)
 
 	r = sc_lock(card);
 	if (r == SC_SUCCESS)
-		r = sc_pin_cmd(card, &data, NULL);
+		r = sc_pin_cmd(card, &data);
 	sc_unlock(card);
+	sc_mem_clear(puk, sizeof(puk));
+	sc_mem_clear(newpin, sizeof(newpin));
 	if (r) {
 		if (r == SC_ERROR_PIN_CODE_INCORRECT)
 			fprintf(stderr, "Incorrect code.\n");
@@ -1489,15 +1518,15 @@ static int do_get(int argc, char **argv)
 	count = file->size;
 	while (count) {
 		/* FIXME sc_read_binary does this kind of fetching in a loop already */
-		int c = count > sizeof(buf) ? sizeof(buf) : count;
+		size_t c = count > sizeof(buf) ? sizeof(buf) : count;
 
 		r = sc_read_binary(card, idx, buf, c, 0);
 		if (r < 0) {
 			check_ret(r, SC_AC_OP_READ, "Read failed", file);
 			goto err;
 		}
-		if ((r != c) && (card->type != SC_CARD_TYPE_BELPIC_EID)) {
-			fprintf(stderr, "Expecting %d, got only %d bytes.\n", c, r);
+		if (((size_t)r != c) && (card->type != SC_CARD_TYPE_BELPIC_EID)) {
+			fprintf(stderr, "Expecting %zu, got only %d bytes.\n", c, r);
 			goto err;
 		}
 		if ((r == 0) && (card->type == SC_CARD_TYPE_BELPIC_EID))
@@ -1531,7 +1560,8 @@ static int do_get_record(int argc, char **argv)
 {
 	u8 buf[SC_MAX_EXT_APDU_RESP_SIZE];
 	int r, err = 1;
-	size_t rec, count = 0;
+	size_t count = 0;
+	unsigned long rec;
 	sc_path_t path;
 	sc_file_t *file = NULL;
 	char *filename;
@@ -1578,13 +1608,16 @@ static int do_get_record(int argc, char **argv)
 	/* fail on out of bound record index:
 	 * must be > 0 and if record_count is set <= record_count */
 	if (rec < 1 || (file->record_count > 0 && rec > file->record_count)) {
-		fprintf(stderr, "Invalid record number %"SC_FORMAT_LEN_SIZE_T"u\n", rec);
+		fprintf(stderr, "Invalid record number %lu\n", rec);
 		goto err;
 	}
 
-	r = sc_read_record(card, rec, buf, sizeof(buf), SC_RECORD_BY_REC_NR);
+	r = sc_lock(card);
+	if (r == SC_SUCCESS)
+		r = sc_read_record(card, (unsigned)rec, 0, buf, sizeof(buf), SC_RECORD_BY_REC_NR);
+	sc_unlock(card);
 	if (r < 0)   {
-		fprintf(stderr, "Cannot read record %"SC_FORMAT_LEN_SIZE_T"u; return %i\n", rec, r);
+		fprintf(stderr, "Cannot read record %lu; return %i\n", rec, r);
 		goto err;
 	}
 
@@ -1594,8 +1627,8 @@ static int do_get_record(int argc, char **argv)
 		size_t written = fwrite(buf, 1, (size_t) r, outf);
 
 		if (written != count) {
-			fprintf(stderr, "Cannot write to file %s (only %"SC_FORMAT_LEN_SIZE_T"u of %"SC_FORMAT_LEN_SIZE_T"u bytes written)",
-				filename, written, count);
+			fprintf(stderr, "Cannot write to file %s (only %zu of %zu bytes written)",
+					filename, written, count);
 			goto err;
 		}
 	}
@@ -1604,8 +1637,7 @@ static int do_get_record(int argc, char **argv)
 		fwrite("\n", 1, 1, outf);
 	}
 	else {
-		printf("Total of %"SC_FORMAT_LEN_SIZE_T"u bytes read from %s and saved to %s.\n",
-		       count, argv[0], filename);
+		printf("Total of %zu bytes read from %s and saved to %s.\n", count, argv[0], filename);
 	}
 
 	err = 0;
@@ -1626,7 +1658,7 @@ static int do_update_binary(int argc, char **argv)
 	u8 buf[SC_MAX_EXT_APDU_DATA_SIZE];
 	size_t buflen = sizeof(buf);
 	int r, err = 1;
-	int offs;
+	unsigned long offs;
 	sc_path_t path;
 	sc_file_t *file;
 
@@ -1658,14 +1690,14 @@ static int do_update_binary(int argc, char **argv)
 
 	r = sc_lock(card);
 	if (r == SC_SUCCESS)
-		r = sc_update_binary(card, offs, buf, buflen, 0);
+		r = sc_update_binary(card, (unsigned)offs, buf, buflen, 0);
 	sc_unlock(card);
 	if (r < 0) {
 		fprintf(stderr, "Cannot update %04X: %s\n", file->id, sc_strerror(r));
 		goto err;
 	}
 
-	printf("Total of %d bytes written to %04X at offset %d.\n",
+	printf("Total of %d bytes written to %04X at offset %lu.\n",
 	       r, file->id, offs);
 
 	err = 0;
@@ -1706,14 +1738,17 @@ static int do_update_record(int argc, char **argv)
 	}
 
 	if (rec < 1 || rec > file->record_count) {
-		fprintf(stderr, "Invalid record number %"SC_FORMAT_LEN_SIZE_T"u\n", rec);
+		fprintf(stderr, "Invalid record number %zu\n", rec);
 		goto err;
 	}
 
-	r = sc_read_record(card, rec, buf, sizeof(buf), SC_RECORD_BY_REC_NR);
+	r = sc_lock(card);
+	if (r == SC_SUCCESS)
+		r = sc_read_record(card, (unsigned)rec, 0, buf, sizeof(buf), SC_RECORD_BY_REC_NR);
+	sc_unlock(card);
 	if (r < 0) {
-		fprintf(stderr, "Cannot read record %"SC_FORMAT_LEN_SIZE_T"u of %04X: %s\n",
-			rec, file->id, sc_strerror(r));
+		fprintf(stderr, "Cannot read record %zu of %04X: %s\n",
+				rec, file->id, sc_strerror(r));
 		goto err;
 	}
 
@@ -1732,17 +1767,14 @@ static int do_update_record(int argc, char **argv)
 
 	r = sc_lock(card);
 	if (r == SC_SUCCESS)
-		r = sc_update_record(card, rec, buf, buflen, SC_RECORD_BY_REC_NR);
+		r = sc_update_record(card, (unsigned)rec, 0, buf, buflen, SC_RECORD_BY_REC_NR);
 	sc_unlock(card);
 	if (r < 0) {
-		fprintf(stderr, "Cannot update record %"SC_FORMAT_LEN_SIZE_T"u of %04X: %s\n.",
-			rec, file->id, sc_strerror(r));
+		fprintf(stderr, "Cannot update record %zu of %04X: %s\n.", rec, file->id, sc_strerror(r));
 		goto err;
 	}
 
-	printf("Total of %d bytes written to %04X's record %"SC_FORMAT_LEN_SIZE_T"u "
-		"at offset %"SC_FORMAT_LEN_SIZE_T"u.\n",
-		r, file->id, rec, offs);
+	printf("Total of %d bytes written to %04X's record %zu at offset %zu.\n", r, file->id, rec, offs);
 
 	err = 0;
 err:
@@ -1762,6 +1794,7 @@ static int do_put(int argc, char **argv)
 	sc_file_t *file = NULL;
 	const char *filename;
 	FILE *inf = NULL;
+	ssize_t sz;
 
 	if (argc < 1 || argc > 2)
 		return usage(do_put);
@@ -1784,15 +1817,17 @@ static int do_put(int argc, char **argv)
 	}
 	count = file->size;
 	while (count) {
-		int c = count > sizeof(buf) ? sizeof(buf) : count;
+		size_t c = count > sizeof(buf) ? sizeof(buf) : count;
 
-		r = fread(buf, 1, c, inf);
-		if (r < 0) {
+		sz = fread(buf, 1, c, inf);
+		if (sz < 0 || (sz == 0 && ferror(inf))) {
 			perror("fread");
 			goto err;
 		}
-		if (r != c)
-			count = c = r;
+		if ((size_t)sz != c)
+			count = c = sz;
+		if (c == 0)
+			break;
 		r = sc_lock(card);
 		if (r == SC_SUCCESS)
 			r = sc_update_binary(card, idx, buf, c, 0);
@@ -1801,8 +1836,8 @@ static int do_put(int argc, char **argv)
 			check_ret(r, SC_AC_OP_READ, "Update failed", file);
 			goto err;
 		}
-		if (r != c) {
-			fprintf(stderr, "Expecting %d, wrote only %d bytes.\n", c, r);
+		if ((size_t)r != c) {
+			fprintf(stderr, "Expecting %zu, wrote only %d bytes.\n", c, r);
 			goto err;
 		}
 		idx += c;
@@ -1868,8 +1903,7 @@ static int do_random(int argc, char **argv)
 	count = atoi(argv[0]);
 
 	if (count < 0 || (size_t) count > sizeof(buffer)) {
-		fprintf(stderr, "Number must be in range 0..%"SC_FORMAT_LEN_SIZE_T"u\n",
-			sizeof(buffer));
+		fprintf(stderr, "Number must be in range 0..%zu\n", sizeof(buffer));
 		return -1;
 	}
 
@@ -1919,11 +1953,10 @@ static int do_random(int argc, char **argv)
 #ifdef _WIN32
 			_setmode(fileno(stdout), _O_TEXT);
 #endif
-			printf("\nTotal of %"SC_FORMAT_LEN_SIZE_T"u random bytes written\n", written);
+			printf("\nTotal of %zu random bytes written\n", written);
 		}
 		else
-			printf("Total of %"SC_FORMAT_LEN_SIZE_T"u random bytes written to %s\n",
-				written, filename);
+			printf("Total of %zu random bytes written to %s\n", written, filename);
 
 		fclose(outf);
 
@@ -2092,7 +2125,7 @@ static int do_asn1(int argc, char **argv)
 	sc_path_t path;
 	sc_file_t *file = NULL;
 	int not_current = 1;
-	u8 buf[SC_MAX_EXT_APDU_DATA_SIZE];
+	u8 buf[SC_MAX_EXT_APDU_DATA_SIZE] = {0};
 
 	if (argc > 3)
 		return usage(do_asn1);
@@ -2138,14 +2171,15 @@ static int do_asn1(int argc, char **argv)
 		r = sc_lock(card);
 		if (r == SC_SUCCESS)
 			r = sc_read_binary(card, 0, buf, MIN(size, sizeof(buf)), 0);
+		else
+			r = SC_ERROR_READER_LOCKED;
 		sc_unlock(card);
 		if (r < 0) {
 			check_ret(r, SC_AC_OP_READ, "read failed", file);
 			goto err;
 		}
 		if ((size_t) r != file->size) {
-			fprintf(stderr, "WARNING: expecting %"SC_FORMAT_LEN_SIZE_T"u, got %d bytes.\n",
-				 file->size, r);
+			fprintf(stderr, "WARNING: expecting %zu, got %d bytes.\n", file->size, r);
 			/* some cards return a bogus value for file length.
 			 * As long as the actual length is not higher
 			 * than the expected length, continue */
@@ -2174,7 +2208,7 @@ static int do_asn1(int argc, char **argv)
 
 		r = sc_lock(card);
 		if (r == SC_SUCCESS)
-			r = sc_read_record(card, rec, buf, sizeof(buf), SC_RECORD_BY_REC_NR);
+			r = sc_read_record(card, rec, 0, buf, sizeof(buf), SC_RECORD_BY_REC_NR);
 		else
 			r = SC_ERROR_READER_LOCKED;
 		sc_unlock(card);
@@ -2256,11 +2290,11 @@ static int do_help(int argc, char **argv)
 				match++;
 		}
 		if (match || !argc) {
-			int len = strlen(cmd->name) + strlen(cmd->args);
+			size_t len = strlen(cmd->name) + strlen(cmd->args);
 
 			printf("  %s %s%*s  %s\n",
 				cmd->name, cmd->args,
-				(len > 40) ? 0 : (40 - len), "",
+				(len > 40) ? 0 : (int)(40 - len), "",
 				cmd->help);
 		}
 	}
@@ -2382,6 +2416,9 @@ int main(int argc, char *argv[])
 	memset(&ctx_param, 0, sizeof(ctx_param));
 	ctx_param.ver      = 0;
 	ctx_param.app_name = app_name;
+	ctx_param.debug    = verbose;
+	if (verbose)
+		ctx_param.debug_file = stderr;
 
 	r = sc_context_create(&ctx, &ctx_param);
 	if (r) {
@@ -2411,7 +2448,7 @@ int main(int argc, char *argv[])
 		}
 	}
 
-	err = util_connect_card_ex(ctx, &card, opt_reader, opt_wait, 0, 0);
+	err = util_connect_card_ex(ctx, &card, opt_reader, opt_wait, 0);
 	if (err)
 		goto end;
 
@@ -2469,6 +2506,7 @@ int main(int argc, char *argv[])
 		}
 		break;
 	}
+	script_file = script;
 
 	while (!feof(script)) {
 		char *line;
@@ -2478,14 +2516,19 @@ int main(int argc, char *argv[])
 		struct command *cmd;
 		char prompt[3*SC_MAX_PATH_STRING_SIZE];
 
-		sprintf(prompt, "OpenSC [%s]> ", path_to_filename(&current_path, '/', 0));
+		snprintf(prompt, sizeof(prompt), "OpenSC [%s]> ", path_to_filename(&current_path, '/', 0));
 		line = read_cmdline(script, prompt);
 		if (line == NULL)
 			break;
 
 		cargc = parse_cmdline(line, cargv, DIM(cargv));
-		if ((cargc < 1) || (*cargv[0] == '#'))
+		if ((cargc < 1) || (*cargv[0] == '#')) {
+#if defined(ENABLE_READLINE)
+			if (interactive)
+				free(line);
+#endif
 			continue;
+		}
 
 		cmd = ambiguous_match(cmds, cargv[0], &multiple);
 		if (cmd == NULL) {
@@ -2497,6 +2540,10 @@ int main(int argc, char *argv[])
 		} else {
 			err = cmd->func(cargc-1, cargv+1);
 		}
+#if defined(ENABLE_READLINE)
+		if (interactive)
+			free(line);
+#endif
 	}
 end:
 	die(err);

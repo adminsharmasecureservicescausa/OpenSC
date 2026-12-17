@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -40,8 +40,7 @@ main (int argc, char **argv)
 		if (!fread_to_eof(cmdline.inputs[i], &buf, &buflen))
 			continue;
 
-		printf("Parsing '%s' (%"SC_FORMAT_LEN_SIZE_T"u byte%s)\n",
-				cmdline.inputs[i], buflen, buflen == 1 ? "" : "s");
+		printf("Parsing '%s' (%zu byte%s)\n", cmdline.inputs[i], buflen, buflen == 1 ? "" : "s");
 		sc_asn1_print_tags(buf, buflen);
 	}
 

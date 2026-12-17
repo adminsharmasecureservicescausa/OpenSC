@@ -74,6 +74,9 @@ app <replaceable>application</replaceable> {
 			specifies one of:
 			<itemizedlist>
 				<listitem><para>
+						<literal><replaceable>filename</replaceable></literal>: Configuration block for the application with specified file path.
+				</para></listitem>
+				<listitem><para>
 						<literal>default</literal>: The fall-back configuration block for all applications
 				</para></listitem>
 				<listitem><para>
@@ -84,9 +87,6 @@ app <replaceable>application</replaceable> {
 				</para></listitem>
 				<listitem><para>
 						<literal>cardmod</literal>: Configuration block for Windows' minidriver (<filename>opensc-minidriver.dll</filename>)
-				</para></listitem>
-				<listitem><para>
-						<literal>tokend</literal>: Configuration block for macOS' tokend (<application>OpenSC.tokend</application>)
 				</para></listitem>
 				<listitem><para>
 						<literal>cardos-tool</literal>,
@@ -151,7 +151,7 @@ app <replaceable>application</replaceable> {
 				</term>
 				<listitem><para>
 						PKCS#15 initialization/personalization profiles
-						directory for 
+						directory for
 						<citerefentry>
 							<refentrytitle>pkcs15-init</refentrytitle>
 							<manvolnum>1</manvolnum>.
@@ -297,7 +297,13 @@ app <replaceable>application</replaceable> {
 									<literal>edo</literal>: See <xref linkend="edo"/>
 							</para></listitem>
 							<listitem><para>
+									<literal>eoi</literal>: See <xref linkend="eoi"/>
+							</para></listitem>
+							<listitem><para>
 									<literal>myeid</literal>: See <xref linkend="myeid"/>
+							</para></listitem>
+							<listitem><para>
+									<literal>dtrust</literal>: See <xref linkend="dtrust"/>
 							</para></listitem>
 							<listitem><para>
 									Any other value: Configuration block for an externally loaded card driver
@@ -323,6 +329,56 @@ app <replaceable>application</replaceable> {
 						For details see <xref linkend="card_atr"/>.
 					</para>
 				</listitem>
+			</varlistentry>
+			<varlistentry>
+				<term>
+					<option>disable_hw_pkcs1_padding = <replaceable>value</replaceable>;</option>
+				</term>
+				<listitem><para>
+						Disabling PKCS#1 v1.5 padding in HW when card supports doing raw RSA operations.
+						Known parameters:
+						<itemizedlist>
+							<listitem><para>
+									<literal>no</literal>: PKCS#1 v1.5 padding is enabled in HW when card supports it.
+							</para></listitem>
+							<listitem><para>
+									<literal>sign</literal>: PKCS#1 v1.5 padding
+								is disabled only for signatures (PKCS#1 v1.5 type 1).
+							</para></listitem>
+							<listitem><para>
+									<literal>decipher</literal>: PKCS#1 v1.5 padding
+								is disabled only for decryption (PKCS#1 v1.5 type 2).
+							</para></listitem>
+							<listitem><para>
+									<literal>both</literal>: PKCS#1 v1.5 padding
+								is disabled both for signatures and decryption (PKCS#1 v1.5 type 1 and 2).
+							</para></listitem>
+						</itemizedlist>
+						(Default: <literal>decipher</literal>).
+				</para></listitem>
+			</varlistentry>
+			<varlistentry>
+				<term>
+					<option>openssl_config = <replaceable>path</replaceable>;</option>
+				</term>
+				<listitem><para>
+						Specify a OpenSSL configuration file to be loaded into the
+						OpenSC's library context. This should not be needed for general
+						operation, but is needed if you need to configure some
+						specifics of OpenSSL, without the need to rebuild OpenSC (for
+						example configure and load a FIPS provider).
+						For more information about configuring OpenSSL, see
+						<citerefentry>
+							<refentrytitle>config</refentrytitle>
+							<manvolnum>5</manvolnum>.
+						</citerefentry>
+						and
+						<citerefentry>
+							<refentrytitle>fips_config</refentrytitle>
+							<manvolnum>5</manvolnum>.
+						</citerefentry>.
+						(Default: <literal>empty</literal>).
+				</para></listitem>
 			</varlistentry>
 			<varlistentry>
 				<term>
@@ -447,9 +503,6 @@ app <replaceable>application</replaceable> {
 						<itemizedlist>
 							<listitem><para>
 									<literal>pkcs15</literal>: See <xref linkend="framework pkcs15"/>
-							</para></listitem>
-							<listitem><para>
-									<literal>tokend</literal>: See <xref linkend="framework tokend"/>
 							</para></listitem>
 						</itemizedlist>
 					</para>
@@ -667,6 +720,9 @@ app <replaceable>application</replaceable> {
 							card driver will do everything
 							necessary before sending the data
 							(hash code) to the card.
+					</para><para>
+							PKCS#1 v1.5 padding in HW can be globally disabled by option <literal>disable_hw_pkcs1_padding</literal>.
+							When the global option is used to disable padding, the padding will be disabled even though the MyEID-specific option does not turn it off.
 					</para></listitem>
 				</varlistentry>
 
@@ -767,6 +823,129 @@ app <replaceable>application</replaceable> {
 							It might be overwritten by <literal>EDO_CAN</literal>
 							environment variable. Currently, it is not
 							possible to set it in any other way.
+					</para></listitem>
+				</varlistentry>
+			</variablelist>
+		</refsect2>
+
+		<refsect2 id="eoi">
+			<title>Configuration Options for Slovenian eID Card</title>
+			<variablelist>
+				<varlistentry>
+					<term>
+						<option>can = <replaceable>value</replaceable>;</option>
+					</term>
+					<listitem><para>
+							CAN (Card Access Number – 6 digit number
+							printed on the right bottom corner of the
+							front side of the document) is required
+							to establish connection with the card.
+							It might be overwritten by <literal>EOI_CAN</literal>
+							environment variable. As CAN is also stored on the card
+							(in encrypted form) it can be used to automatically establish
+							secure connection, but only if the card is accessed over the
+							contact interface.
+					</para></listitem>
+				</varlistentry>
+			</variablelist>
+		</refsect2>
+
+		<refsect2 id="dtrust">
+			<title>Configuration Options for D-Trust Signature Cards</title>
+			<variablelist>
+				<varlistentry>
+					<term>
+						<option>can = <replaceable>value</replaceable>;</option>
+					</term>
+					<listitem>
+						<para>
+						CAN (Card Access Number – 6 digit number printed on the front side of
+						the card) is required to establish connection with the card. It might
+						be overwritten by <literal>DTRUST_CAN</literal> environment variable.
+						If not specified here, the CAN will be read from a card specific cache,
+						prompted on the card readers PIN pad or prompted interactively in the
+						following order.
+						</para>
+						<orderedlist>
+							 <listitem><para>Environment variable <literal>DTRUST_CAN</literal></para></listitem>
+							 <listitem><para>This configuration file option</para></listitem>
+							 <listitem><para>PKCS#15 card-specific cache</para></listitem>
+							 <listitem><para>Pin pad of a PACE-capable card reader</para></listitem>
+						</orderedlist>
+					</listitem>
+				</varlistentry>
+				<varlistentry>
+					<term>
+						<option>can_use_cache = <replaceable>bool</replaceable>;</option>
+					</term>
+					<listitem>
+						<para>
+						Cache the CAN number of a card once it was provided by the user in the
+						directory <literal>file_cache_dir</literal>. The cached CAN is used
+						later to avoid interactively prompting for the CAN. This feature is
+						enabled by default.
+						</para>
+					</listitem>
+				</varlistentry>
+			</variablelist>
+		</refsect2>
+
+		<refsect2 id="piv">
+			<title>Configuration Options for PIV Card</title>
+			<variablelist>
+				<!-- Commented out until PIV SM is built be default
+				<varlistentry>
+					<term><option>piv_use_sm = <replaceable>name</replaceable>;</option>
+					</term>
+					<listitem><para>
+						Use optional secure messaging as define by NIST SP 800-73-4
+					<replaceable>name</replaceable> is one of:
+					<itemizedlist>
+						<listitem><para><literal>always</literal>
+							- Use secure messaging for commands.
+						</para></listitem>
+						<listitem><para><literal>never</literal>
+							- Used for debugging.  Card may still require use of secure messaging.
+						</para></listitem>
+					</itemizedlist>
+						Ignored if card does not support secure messaging.
+						Default is use secure messaging as required by card issuer
+						policies which are different for contact and contactless.
+						It might be overwritten by <literal>PIV_USE_SM</literal>
+						environment variable.
+					</para></listitem>
+				</varlistentry>
+				<varlistentry>
+					<term><option>piv_pairing_code = <replaceable>num</replaceable>;</option>
+					</term>
+					<listitem><para>
+						Ignored if card does not support piv_pairing_code.
+						Card issuer may require a pairing code be used especially over contactless
+						reader. Not normally used in conf file because pairing code is card specific.
+						Use <literal>PIV_PAIRING_CODE</literal> environment variable.
+					</para></listitem>
+				</varlistentry>
+				-->
+			</variablelist>
+		</refsect2>
+
+		<refsect2 id="lteid">
+			<title>Configuration Options for Lithuanian ID Card</title>
+			<variablelist>
+				<varlistentry>
+					<term>
+						<option>can = <replaceable>value</replaceable>;</option>
+					</term>
+					<listitem><para>
+							Lithuanian ID card requires the card access
+							number (CAN) to be verified before reading it or
+							performing any operation. It is printed on the
+							front side bottom right corner of the card.
+					</para><para>
+							Note that alternatively it can also be set by
+							<application>lteid-tool</application>. For command
+							line tools it can also be provided via
+							<literal>LTEID_CAN</literal> environment variable.
 					</para></listitem>
 				</varlistentry>
 			</variablelist>
@@ -1123,13 +1302,47 @@ app <replaceable>application</replaceable> {
 			<variablelist>
 				<varlistentry>
 					<term>
-						<option>use_file_caching = <replaceable>bool</replaceable>;</option>
+						<option>use_file_caching = <replaceable>value</replaceable>;</option>
 					</term>
 					<listitem><para>
 							Whether to cache the card's files (e.g.
 							certificates) on disk in
-							<option>file_cache_dir</option> (Default:
-							<literal>false</literal>).
+							<option>file_cache_dir</option>.
+							Possible parameters:
+							<itemizedlist>
+								<listitem><para>
+									<literal>yes</literal>: Cache all files (public and private).
+								</para></listitem>
+								<listitem><para>
+									<literal>public</literal>: Cache only public files.
+								</para></listitem>
+								<listitem><para>
+									<literal>no</literal>: File caching disabled.
+								</para></listitem>
+							</itemizedlist>
+							(Default: <literal>public</literal>
+							for the following card drivers
+							<literal>atrust-acos</literal> (deactivated driver),
+							<literal>belpic</literal>,
+							<literal>cac1</literal>,
+							<literal>cac</literal>,
+							<literal>coolkey</literal>,
+							<literal>dnie</literal>,
+							<literal>edo</literal>,
+							<literal>esteid2018</literal>,
+							<literal>esteid2025</literal>,
+							<literal>flex</literal> (deactivated driver),
+							<literal>cyberflex</literal> (deactivated driver),
+							<literal>gemsafeV1</literal>,
+							<literal>idprime</literal>,
+							<literal>itacns</literal>,
+							<literal>jpki</literal>,
+							<literal>MaskTech</literal>,
+							<literal>mcrd</literal> (deactivated driver),
+							<literal>npa</literal>,
+							<literal>nqapplet</literal>,
+							<literal>tcos</literal>,
+							<literal>dtrust</literal> and otherwise <literal>no</literal>).
 						</para>
 						<para>
 							If caching is done by a system process, the
@@ -1139,6 +1352,13 @@ app <replaceable>application</replaceable> {
 							cached information. Note that the cached files
 							may contain personal data such as name and mail
 							address.
+						</para>
+						<para>
+                            The file cache may need to be wiped in order to
+                            detect changes, e.g. after renewal of an on-card
+                            certificate. This is the reason why caching is only
+                            activated for tokens which are known to have a
+                            static profile.
 					</para></listitem>
 				</varlistentry>
 				<varlistentry>
@@ -1173,6 +1393,16 @@ app <replaceable>application</replaceable> {
 							cached information. Note that the cached files
 							may contain personal data such as name and mail
 							address.
+						</para>
+						<para>
+                            The PIV-II card driver supports the history object's
+                            list of retired keys and certificates if they are
+							readable in the file cache directory.
+							If the specified object's URL is
+							<literal>"http://"</literal><replaceable>DNS name</replaceable><literal>"/"</literal><replaceable>ASCII-HEX OffCardKeyHistoryFile</replaceable>,
+							then the searches for the file name
+							<replaceable>OffCardKeyHistoryFile</replaceable>
+							in the cache directory.
 					</para></listitem>
 				</varlistentry>
 				<varlistentry>
@@ -1211,7 +1441,7 @@ app <replaceable>application</replaceable> {
 				</varlistentry>
 				<varlistentry>
 					<term>
-						<option>private_certificate = <replaceable>value</replaceable>;</option>
+						<option>pin_protected_certificate = <replaceable>value</replaceable>;</option>
 					</term>
 					<listitem><para>
 							How to handle a PIN-protected certificate. Known
@@ -1229,8 +1459,7 @@ app <replaceable>application</replaceable> {
 										<literal>ignore</literal>: Ignore PIN-protected certificates.
 								</para></listitem>
 							</itemizedlist>
-							(Default: <literal>ignore</literal> in Tokend,
-							<literal>protect</literal> otherwise).
+							(Default: <literal>protect</literal>.
 					</para></listitem>
 				</varlistentry>
 				<varlistentry>
@@ -1384,24 +1613,24 @@ app <replaceable>application</replaceable> {
 										<literal>false</literal>)
 								</para></listitem>
 							</varlistentry>
+							<varlistentry>
+								<term>
+									<option>user_pin = <replaceable>name</replaceable>;</option>
+								</term>
+								<listitem><para>
+									Name of the User PIN object that will be used as the main PIN.
+								</para></listitem>
+							</varlistentry>
+							<varlistentry>
+								<term>
+									<option>sign_pin = <replaceable>name</replaceable>;</option>
+								</term>
+								<listitem><para>
+									Name of the PIN object that will be used for signing.
+								</para></listitem>
+							</varlistentry>
 						</variablelist>
 					</listitem>
-				</varlistentry>
-			</variablelist>
-		</refsect2>
-
-		<refsect2 id="framework tokend">
-			<title>Configuration of Tokend</title>
-			<variablelist>
-				<varlistentry>
-					<term>
-						<option>score = <replaceable>num</replaceable>;</option>
-					</term>
-					<listitem><para>
-							Score for <application>OpenSC.tokend</application>
-							(Default: <literal>300</literal>).  The tokend with
-							the highest score shall be used.
-					</para></listitem>
 				</varlistentry>
 			</variablelist>
 		</refsect2>
@@ -1425,10 +1654,13 @@ app <replaceable>application</replaceable> {
 						<option>slots_per_card = <replaceable>num</replaceable>;</option>
 					</term>
 					<listitem><para>
-							Maximum number of slots per smart card (Default:
-							<literal>4</literal>).  If the card has fewer keys
+							Maximum number of PIN slots per smart card (Default:
+							<literal>4</literal>).  If the card has fewer PINs
 							than defined here, the remaining number of slots
-							will be empty.
+                            will be empty. For Firefox, Chrome and Chromium, the
+							<option>slots_per_card</option> is set to <literal>1</literal>,
+							to avoid prompting for unrelated PINs.  Typically, this
+							effectively disables signature PINs and keys.
 					</para></listitem>
 				</varlistentry>
 				<varlistentry>
@@ -1661,6 +1893,38 @@ app <replaceable>application</replaceable> {
 			</varlistentry>
 			<varlistentry>
 				<term>
+					<envar>OPENSC_DEEPBIND</envar>
+				</term>
+				<listitem><para>
+						The OpenSC and its tools are dynamically loading various
+						libraries (pcsclite, dynamic drivers and other pkcs11
+						modules) using
+						<citerefentry>
+							<refentrytitle>dlopen</refentrytitle>
+							<manvolnum>3</manvolnum>
+						</citerefentry>.
+					</para>
+					<para>
+						When this environment variable is set to
+						<literal>1</literal>
+						for the process running OpenSC, the calls will include
+						<literal>RTLD_DEEPBIND</literal> flag, which should
+						cause better symbol isolation between OpenSC and
+						loaded libraries. On the other hand, this is incompatible
+						with various static analysis tools as well as some
+						browser builds.
+					</para>
+					<para>
+						This option may be useful, if OpenSC needs to load a library
+						that pollutes the processes' global namespace and thereby
+						causes the unintended use of a different function with the
+						same name. In particular, this may happen when
+						<literal>pkcs11-spy</literal>
+						is used for logging between application and PKCS#11 library.
+				</para></listitem>
+			</varlistentry>
+			<varlistentry>
+				<term>
 					<envar>CARDMOD_LOW_LEVEL_DEBUG</envar>
 				</term>
 				<listitem><para>
@@ -1689,6 +1953,17 @@ app <replaceable>application</replaceable> {
 						<application>piv-tool</application>.
 				</para></listitem>
 			</varlistentry>
+			<varlistentry>
+				<term>
+					<envar>PIV_USE_SM</envar>,
+					<envar>PIV_PAIRING_CODE</envar>
+				</term>
+				<listitem><para>
+						PIV configuration during initialization
+						See Configuration Options for PIV Card.
+				</para></listitem>
+			</varlistentry>
+
 		</variablelist>
 	</refsect1>
 

@@ -16,10 +16,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -93,8 +93,10 @@ static const struct sc_atr_table rutoken_atrs[] = {
 static int rutoken_finish(sc_card_t *card)
 {
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	assert(card->drv_data);
+	if (!card->drv_data)
+		return SC_ERROR_INTERNAL;
 	free(card->drv_data);
+	card->drv_data = NULL;
 	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 }
 
@@ -141,56 +143,56 @@ static int rutoken_init(sc_card_t *card)
 
 static const struct sc_card_error rutoken_errors[] = {
 
-	{ 0x6300, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C1, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed. One tries left"}, 
-	{ 0x63C2, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed. Two tries left"}, 
-	{ 0x63C3, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C4, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C5, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C6, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C7, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C8, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C9, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63CA, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63CB, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63CC, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63CD, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63CE, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63CF, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
+	{ 0x6300, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C1, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed. One tries left"},
+	{ 0x63C2, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed. Two tries left"},
+	{ 0x63C3, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C4, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C5, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C6, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C7, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C8, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C9, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63CA, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63CB, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63CC, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63CD, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63CE, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63CF, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
 
-	{ 0x6400, SC_ERROR_CARD_CMD_FAILED,     "Aborting"}, 
+	{ 0x6400, SC_ERROR_CARD_CMD_FAILED,     "Aborting"},
 
-	{ 0x6500, SC_ERROR_MEMORY_FAILURE,      "Memory failure"}, 
-	{ 0x6581, SC_ERROR_MEMORY_FAILURE,      "Memory failure"}, 
+	{ 0x6500, SC_ERROR_MEMORY_FAILURE,      "Memory failure"},
+	{ 0x6581, SC_ERROR_MEMORY_FAILURE,      "Memory failure"},
 
-	{ 0x6700, SC_ERROR_WRONG_LENGTH,        "Lc or Le invalid"}, 
+	{ 0x6700, SC_ERROR_WRONG_LENGTH,        "Lc or Le invalid"},
 
-	{ 0x6883, SC_ERROR_CARD_CMD_FAILED,     "The finishing command of a chain is expected"}, 
+	{ 0x6883, SC_ERROR_CARD_CMD_FAILED,     "The finishing command of a chain is expected"},
 
-	{ 0x6982, SC_ERROR_SECURITY_STATUS_NOT_SATISFIED, "Required access right not granted"}, 
-	{ 0x6983, SC_ERROR_AUTH_METHOD_BLOCKED, "DO blocked"}, 
-	{ 0x6985, SC_ERROR_CARD_CMD_FAILED,     "Command not allowed (unsuitable conditions)"}, 
-	{ 0x6986, SC_ERROR_INCORRECT_PARAMETERS,"No current EF selected"}, 
+	{ 0x6982, SC_ERROR_SECURITY_STATUS_NOT_SATISFIED, "Required access right not granted"},
+	{ 0x6983, SC_ERROR_AUTH_METHOD_BLOCKED, "DO blocked"},
+	{ 0x6985, SC_ERROR_CARD_CMD_FAILED,     "Command not allowed (unsuitable conditions)"},
+	{ 0x6986, SC_ERROR_INCORRECT_PARAMETERS,"No current EF selected"},
 
-	{ 0x6A80, SC_ERROR_INCORRECT_PARAMETERS,"Invalid parameters in data field"}, 
-	{ 0x6A81, SC_ERROR_NOT_SUPPORTED,       "Function/mode not supported"}, 
-	{ 0x6A82, SC_ERROR_FILE_NOT_FOUND,      "File (DO) not found"}, 
-	{ 0x6A84, SC_ERROR_CARD_CMD_FAILED,     "Not enough memory space in the token"}, 
-	{ 0x6A86, SC_ERROR_INCORRECT_PARAMETERS,"P1 or P2 invalid"}, 
-	{ 0x6A89, SC_ERROR_FILE_ALREADY_EXISTS, "File (DO) already exists"}, 
+	{ 0x6A80, SC_ERROR_INCORRECT_PARAMETERS,"Invalid parameters in data field"},
+	{ 0x6A81, SC_ERROR_NOT_SUPPORTED,       "Function/mode not supported"},
+	{ 0x6A82, SC_ERROR_FILE_NOT_FOUND,      "File (DO) not found"},
+	{ 0x6A84, SC_ERROR_CARD_CMD_FAILED,     "Not enough memory space in the token"},
+	{ 0x6A86, SC_ERROR_INCORRECT_PARAMETERS,"P1 or P2 invalid"},
+	{ 0x6A89, SC_ERROR_FILE_ALREADY_EXISTS, "File (DO) already exists"},
 
-	{ 0x6B00, SC_ERROR_INCORRECT_PARAMETERS,"Out of maximum file length"}, 
+	{ 0x6B00, SC_ERROR_INCORRECT_PARAMETERS,"Out of maximum file length"},
 
-	{ 0x6C00, SC_ERROR_WRONG_LENGTH,        "Le does not fit the data to be sent"}, 
+	{ 0x6C00, SC_ERROR_WRONG_LENGTH,        "Le does not fit the data to be sent"},
 
-	{ 0x6D00, SC_ERROR_INS_NOT_SUPPORTED,   "Ins invalid (not supported)"}, 
+	{ 0x6D00, SC_ERROR_INS_NOT_SUPPORTED,   "Ins invalid (not supported)"},
 
 	/* Own class of an error*/
-	{ 0x6F01, SC_ERROR_CARD_CMD_FAILED,     "Rutoken has the exchange protocol which is not supported by the USB-driver (newer, than in the driver)"}, 
-	{ 0x6F83, SC_ERROR_CARD_CMD_FAILED,     "Infringement of the exchange protocol with Rutoken is revealed"}, 
-	{ 0x6F84, SC_ERROR_CARD_CMD_FAILED,     "Rutoken is busy by processing of other command"}, 
-	{ 0x6F85, SC_ERROR_CARD_CMD_FAILED,     "In the current folder the maximum quantity of file system objects is already created"}, 
-	{ 0x6F86, SC_ERROR_CARD_CMD_FAILED,     "Invalid access right. Already login"}, 
+	{ 0x6F01, SC_ERROR_CARD_CMD_FAILED,     "Rutoken has the exchange protocol which is not supported by the USB-driver (newer, than in the driver)"},
+	{ 0x6F83, SC_ERROR_CARD_CMD_FAILED,     "Infringement of the exchange protocol with Rutoken is revealed"},
+	{ 0x6F84, SC_ERROR_CARD_CMD_FAILED,     "Rutoken is busy by processing of other command"},
+	{ 0x6F85, SC_ERROR_CARD_CMD_FAILED,     "In the current folder the maximum quantity of file system objects is already created"},
+	{ 0x6F86, SC_ERROR_CARD_CMD_FAILED,     "Invalid access right. Already login"},
 
 	{ 0x9000, SC_SUCCESS,                  NULL}
 };
@@ -246,9 +248,11 @@ static int rutoken_list_files(sc_card_t *card, u8 *buf, size_t buflen)
 	size_t taglen, len = 0;
 	int ret;
 
-	assert(card && card->ctx);
+	if (!card || !card->ctx)
+		return SC_ERROR_INTERNAL;
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	assert(buf);
+	if (!buf)
+		return SC_ERROR_INTERNAL;
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_2_SHORT, 0xA4, 0, 0);
 	for (;;)
@@ -301,7 +305,7 @@ static int rutoken_list_files(sc_card_t *card, u8 *buf, size_t buflen)
 		apdu.data = previd;
 		apdu.datalen = sizeof(previd);
 	}
-	LOG_FUNC_RETURN(card->ctx, len);
+	LOG_FUNC_RETURN(card->ctx, (int)len);
 }
 
 static void set_acl_from_sec_attr(sc_card_t *card, sc_file_t *file)
@@ -364,10 +368,12 @@ static int rutoken_select_file(sc_card_t *card,
 	size_t pathlen;
 	int ret;
 
-	assert(card && card->ctx);
+	if (!card || !card->ctx)
+		return SC_ERROR_INTERNAL;
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
-	assert(in_path && sizeof(pathbuf) >= in_path->len);
+	if (in_path == NULL || sizeof(pathbuf) < in_path->len)
+		return SC_ERROR_INTERNAL;
 	memcpy(path, in_path->value, in_path->len);
 	pathlen = in_path->len;
 
@@ -440,7 +446,6 @@ static int rutoken_select_file(sc_card_t *card,
 		sc_file_free(file);
 	else
 	{
-		assert(file_out);
 		*file_out = file;
 	}
 	LOG_FUNC_RETURN(card->ctx, ret);
@@ -467,7 +472,7 @@ static int rutoken_process_fci(struct sc_card *card, sc_file_t *file,
 		if (tag != NULL && taglen == 2)
 		{
 			file->size = (tag[1] << 8) | tag[0];
-			sc_log(card->ctx,  "  bytes in file: %"SC_FORMAT_LEN_SIZE_T"u", file->size);
+			sc_log(card->ctx, "  bytes in file: %zu", file->size);
 		}
 	}
 	LOG_FUNC_RETURN(card->ctx, ret);
@@ -478,11 +483,14 @@ static int rutoken_construct_fci(sc_card_t *card, const sc_file_t *file,
 {
 	u8 buf[64], *p = out;
 
-	assert(card && card->ctx);
+	if (!card || !card->ctx)
+		return SC_ERROR_INTERNAL;
 	LOG_FUNC_CALLED(card->ctx);
 
-	assert(file && out && outlen);
-	assert(*outlen  >=  (size_t)(p - out) + 2);
+	if (!file || !out || !outlen)
+		return SC_ERROR_INTERNAL;
+	if (*outlen < (size_t)(p - out) + 2)
+		return SC_ERROR_INTERNAL;
 	*p++ = 0x62; /* FCP template */
 	p++; /* for length */
 
@@ -494,7 +502,8 @@ static int rutoken_construct_fci(sc_card_t *card, const sc_file_t *file,
 	/* 0x82 - File descriptor byte */
 	if (file->type_attr_len)
 	{
-		assert(sizeof(buf) >= file->type_attr_len);
+		if (sizeof(buf) < file->type_attr_len)
+			return SC_ERROR_INTERNAL;
 		memcpy(buf, file->type_attr, file->type_attr_len);
 		sc_asn1_put_tag(0x82, buf, file->type_attr_len,
 				p, *outlen - (p - out), &p);
@@ -523,14 +532,16 @@ static int rutoken_construct_fci(sc_card_t *card, const sc_file_t *file,
 
 	if (file->prop_attr_len)
 	{
-		assert(sizeof(buf) >= file->prop_attr_len);
+		if (sizeof(buf) < file->prop_attr_len)
+			return SC_ERROR_INTERNAL;
 		memcpy(buf, file->prop_attr, file->prop_attr_len);
 		sc_asn1_put_tag(0x85, buf, file->prop_attr_len,
 				p, *outlen - (p - out), &p);
 	}
 	if (file->sec_attr_len)
 	{
-		assert(sizeof(buf) >= file->sec_attr_len);
+		if (sizeof(buf) < file->sec_attr_len)
+			return SC_ERROR_INTERNAL;
 		memcpy(buf, file->sec_attr, file->sec_attr_len);
 		sc_asn1_put_tag(0x86, buf, file->sec_attr_len,
 				p, *outlen - (p - out), &p);
@@ -571,9 +582,7 @@ static int set_sec_attr_from_acl(sc_card_t *card, sc_file_t *file)
 		{
 			/* AccessMode.[conv_attr[i].sec_attr_pos] */
 			attr[0] |= 1 << conv_attr[i].sec_attr_pos;
-			sc_log(card->ctx, 
-				 "AccessMode.%"SC_FORMAT_LEN_SIZE_T"u, attr[0]=0x%x",
-				 conv_attr[i].sec_attr_pos, attr[0]);
+			sc_log(card->ctx, "AccessMode.%zu, attr[0]=0x%x", conv_attr[i].sec_attr_pos, attr[0]);
 			attr[1 + conv_attr[i].sec_attr_pos] = (u8)entry->method;
 			sc_log(card->ctx,  "method %u", (u8)entry->method);
 			if (entry->method == SC_AC_CHV)
@@ -598,16 +607,19 @@ static int rutoken_create_file(sc_card_t *card, sc_file_t *file)
 {
 	int ret;
 
-	assert(card && card->ctx);
+	if (!card || !card->ctx)
+		return SC_ERROR_INTERNAL;
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
-	assert(file);
+	if (!file)
+		return SC_ERROR_INTERNAL;
 	if (file->sec_attr_len == 0)
 	{
 		ret = set_sec_attr_from_acl(card, file);
 		LOG_TEST_RET(card->ctx, ret, "Set sec_attr from ACL failed");
 	}
-	assert(iso_ops && iso_ops->create_file);
+	if (!iso_ops || !iso_ops->create_file)
+		return SC_ERROR_INTERNAL;
 	ret = iso_ops->create_file(card, file);
 	LOG_FUNC_RETURN(card->ctx, ret);
 }
@@ -618,12 +630,12 @@ static int rutoken_delete_file(sc_card_t *card, const sc_path_t *path)
 	sc_apdu_t apdu;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	if (!path || path->type != SC_PATH_TYPE_FILE_ID || (path->len != 0 && path->len != 2)) 
+	if (!path || path->type != SC_PATH_TYPE_FILE_ID || (path->len != 0 && path->len != 2))
 	{
 		sc_log(card->ctx,  "File type has to be SC_PATH_TYPE_FILE_ID\n");
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 	}
-	if (path->len == sizeof(sbuf)) 
+	if (path->len == sizeof(sbuf))
 	{
 		sbuf[1] = path->value[0];
 		sbuf[0] = path->value[1];
@@ -763,8 +775,8 @@ static int rutoken_restore_security_env(sc_card_t *card, int se_num)
 	LOG_FUNC_RETURN(card->ctx, ret);
 }
 
-static int rutoken_set_security_env(sc_card_t *card, 
-			const sc_security_env_t *env, 
+static int rutoken_set_security_env(sc_card_t *card,
+			const sc_security_env_t *env,
 			int se_num)
 {
 	sc_apdu_t apdu;
@@ -817,7 +829,8 @@ static void rutoken_set_do_hdr(u8 *data, size_t *data_len, sc_DOHdrV2_t *hdr)
 {
 	u8 buf[64], *p = data;
 
-	assert(hdr && data && data_len);
+	if (!hdr || !data || !data_len)
+		return;
 
 	/* 0x80 - Number of data bytes in the file, excluding structural information */
 	buf[1] = (hdr->wDOBodyLen >> 8) & 0xFF;
@@ -835,11 +848,12 @@ static void rutoken_set_do_hdr(u8 *data, size_t *data_len, sc_DOHdrV2_t *hdr)
 	buf[2] = hdr->OP.byObjectTry;
 	sc_asn1_put_tag(0x85, buf, 3, p, *data_len - (p - data), &p);
 
-	assert(sizeof(buf) >= sizeof(hdr->SA_V2));
+	static_assert(sizeof(buf) >= sizeof(hdr->SA_V2), "internal error");
 	memcpy(buf, hdr->SA_V2, sizeof(hdr->SA_V2));
 	sc_asn1_put_tag(0x86, buf, sizeof(hdr->SA_V2), p, *data_len - (p - data), &p);
 
-	assert(*data_len >= (size_t)(p - data));
+	if (*data_len < (size_t)(p - data))
+		return;
 	*data_len = p - data;
 }
 
@@ -856,7 +870,7 @@ static int rutoken_key_gen(sc_card_t *card, sc_DOHdrV2_t *pHdr)
 	     (pHdr->OTID.byObjectType != SC_RUTOKEN_TYPE_KEY) ||
 	     (pHdr->OP.byObjectFlags & SC_RUTOKEN_FLAGS_COMPACT_DO) ||
 	     (pHdr->OP.byObjectFlags & SC_RUTOKEN_FLAGS_FULL_OPEN_DO) ||
-	     (pHdr->OTID.byObjectID < SC_RUTOKEN_DO_ALL_MIN_ID) || 
+	     (pHdr->OTID.byObjectID < SC_RUTOKEN_DO_ALL_MIN_ID) ||
 	     (pHdr->OTID.byObjectID > SC_RUTOKEN_DO_NOCHV_MAX_ID_V2)
 	)
 	{
@@ -888,11 +902,11 @@ static int rutoken_create_do(sc_card_t *card, sc_DO_V2_t * pDO)
 	     ((pDO->HDR.OTID.byObjectType & SC_RUTOKEN_TYPE_CHV) &&
 	      (pDO->HDR.OTID.byObjectID != SC_RUTOKEN_DEF_ID_GCHV_USER) &&
 	      (pDO->HDR.OTID.byObjectID != SC_RUTOKEN_DEF_ID_GCHV_ADMIN)) ||
-	     ((pDO->HDR.OTID.byObjectType == SC_RUTOKEN_ALLTYPE_GOST) && 
+	     ((pDO->HDR.OTID.byObjectType == SC_RUTOKEN_ALLTYPE_GOST) &&
 	      (pDO->HDR.wDOBodyLen != SC_RUTOKEN_DEF_LEN_DO_GOST)) ||
 	     ((pDO->HDR.OTID.byObjectType == SC_RUTOKEN_ALLTYPE_SE) &&
 	      (pDO->HDR.wDOBodyLen != SC_RUTOKEN_DEF_LEN_DO_SE)) ||
-	     (pDO->HDR.OTID.byObjectID < SC_RUTOKEN_DO_ALL_MIN_ID) || 
+	     (pDO->HDR.OTID.byObjectID < SC_RUTOKEN_DO_ALL_MIN_ID) ||
 	     (pDO->HDR.OTID.byObjectID > SC_RUTOKEN_DO_NOCHV_MAX_ID_V2) ||
 	     ((pDO->HDR.OP.byObjectFlags & SC_RUTOKEN_FLAGS_COMPACT_DO) &&
 	      (pDO->HDR.wDOBodyLen > SC_RUTOKEN_COMPACT_DO_MAX_LEN)) ||
@@ -904,7 +918,8 @@ static int rutoken_create_do(sc_card_t *card, sc_DO_V2_t * pDO)
 	else
 	{
 		rutoken_set_do_hdr(data, &data_len, &pDO->HDR);
-		assert(sizeof(data) >= data_len + pDO->HDR.wDOBodyLen + 2);
+		if (sizeof(data) < data_len + pDO->HDR.wDOBodyLen + 2)
+			return SC_ERROR_INTERNAL;
 		ret = sc_asn1_put_tag(0xA5, pDO->abyDOBody, pDO->HDR.wDOBodyLen,
 				data + data_len, sizeof(data) - data_len, NULL);
 		if (ret == SC_SUCCESS)
@@ -927,7 +942,7 @@ static int rutoken_get_do_info(sc_card_t *card, sc_DO_INFO_t * pInfo)
 
 	LOG_FUNC_CALLED(card->ctx);
 	if ((pInfo->SelType != select_first) &&
-	    ((pInfo->DoId < SC_RUTOKEN_DO_ALL_MIN_ID) || 
+	    ((pInfo->DoId < SC_RUTOKEN_DO_ALL_MIN_ID) ||
 	     (pInfo->DoId > SC_RUTOKEN_DO_NOCHV_MAX_ID_V2)))
 	{
 		ret = SC_ERROR_INVALID_ARGUMENTS;
@@ -972,7 +987,7 @@ static int rutoken_delete_do(sc_card_t *card, u8 *pId)
 	int ret;
 
 	LOG_FUNC_CALLED(card->ctx);
-	if ((*pId < SC_RUTOKEN_DO_ALL_MIN_ID) || 
+	if ((*pId < SC_RUTOKEN_DO_ALL_MIN_ID) ||
 	    (*pId > SC_RUTOKEN_DO_NOCHV_MAX_ID_V2))
 	{
 		ret = SC_ERROR_INVALID_ARGUMENTS;
@@ -1002,9 +1017,7 @@ static int rutoken_cipher_p(sc_card_t *card, const u8 * crgram, size_t crgram_le
 	sc_apdu_t apdu;
 
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx, 
-		 ": crgram_len %"SC_FORMAT_LEN_SIZE_T"u; outlen %"SC_FORMAT_LEN_SIZE_T"u",
-		 crgram_len, outlen);
+	sc_log(card->ctx, ": crgram_len %zu; outlen %zu", crgram_len, outlen);
 
 	if (!out)
 		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_INVALID_ARGUMENTS);
@@ -1027,12 +1040,17 @@ static int rutoken_cipher_p(sc_card_t *card, const u8 * crgram, size_t crgram_le
 		apdu.resp = buf;
 
 		ret = sc_transmit_apdu(card, &apdu);
-		LOG_TEST_RET(card->ctx, ret, "APDU transmit failed");
+		if (ret < 0)
+			break;
 		ret = sc_check_sw(card, apdu.sw1, apdu.sw2);
 		if (ret == SC_SUCCESS)
 		{
 			if (isIV)
 			{
+				if (apdu.resplen < 8) {
+					ret = SC_ERROR_WRONG_LENGTH;
+					break;
+				}
 				apdu.resp += 8;
 				apdu.resplen -= 8;
 				isIV = 0;
@@ -1047,9 +1065,8 @@ static int rutoken_cipher_p(sc_card_t *card, const u8 * crgram, size_t crgram_le
 			}
 		}
 	} while (ret == SC_SUCCESS  &&  crgram_len != 0);
-	sc_log(card->ctx, 
-		 "len out cipher %"SC_FORMAT_LEN_SIZE_T"u\n",
-		 outlen - outlen_tail);
+	sc_mem_clear(buf, sizeof(buf));
+	sc_log(card->ctx, "len out cipher %zu\n", outlen - outlen_tail);
 	if (ret == SC_SUCCESS)
 		ret = (outlen_tail == 0) ? (int)outlen : SC_ERROR_WRONG_LENGTH;
 	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, ret);
@@ -1057,16 +1074,16 @@ static int rutoken_cipher_p(sc_card_t *card, const u8 * crgram, size_t crgram_le
 
 /*  Launcher for cipher  */
 
-static int rutoken_cipher_gost(sc_card_t *card, 
+static int rutoken_cipher_gost(sc_card_t *card,
 			struct sc_rutoken_decipherinfo *ptr, char is_encipher)
 {
 	int ret;
 
 	if (is_encipher)
-		ret = rutoken_cipher_p(card, ptr->inbuf, ptr->inlen, 
+		ret = rutoken_cipher_p(card, ptr->inbuf, ptr->inlen,
 				ptr->outbuf, ptr->outlen, 0x86, 0x80, 0);
 	else
-		ret = rutoken_cipher_p(card, ptr->inbuf, ptr->inlen, 
+		ret = rutoken_cipher_p(card, ptr->inbuf, ptr->inlen,
 				ptr->outbuf, ptr->outlen, 0x80, 0x86, 1);
 	if (ret > 0)
 	{
@@ -1079,8 +1096,8 @@ static int rutoken_cipher_gost(sc_card_t *card,
 
 }
 
-static int rutoken_compute_mac_gost(sc_card_t *card, 
-			const u8 *in, size_t ilen, 
+static int rutoken_compute_mac_gost(sc_card_t *card,
+			const u8 *in, size_t ilen,
 			u8 *out, size_t olen)
 {
 	const size_t signing_chunk = 248;
@@ -1119,8 +1136,8 @@ static int rutoken_compute_mac_gost(sc_card_t *card,
 	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, ret);
 }
 
-static int rutoken_compute_signature(struct sc_card *card, 
-			const u8 * data, size_t datalen, 
+static int rutoken_compute_signature(struct sc_card *card,
+			const u8 * data, size_t datalen,
 			u8 * out, size_t outlen)
 {
 	int ret;
@@ -1155,7 +1172,7 @@ static int rutoken_get_challenge(sc_card_t *card, u8 *rnd, size_t len)
 	}
 	memcpy(rnd, rbuf, out_len);
 
-	LOG_FUNC_RETURN(card->ctx, out_len);
+	LOG_FUNC_RETURN(card->ctx, (int)out_len);
 }
 
 static int rutoken_get_serial(sc_card_t *card, sc_serial_number_t *serial)
@@ -1221,7 +1238,7 @@ static int rutoken_card_ctl(sc_card_t *card, unsigned long cmd, void *ptr)
 
 	if (ret == SC_SUCCESS)
 	{
-		switch (cmd) 
+		switch (cmd)
 		{
 		case SC_CARDCTL_RUTOKEN_CREATE_DO:
 			ret = rutoken_create_do(card, ptr);

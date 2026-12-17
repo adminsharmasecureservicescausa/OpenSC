@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #ifndef _CARD_OPENPGP_H
@@ -66,7 +66,9 @@ typedef enum _pgp_access {		/* access flags for the respective DO/file */
 	WRITE_MASK	= 0x1F00
 } pgp_access_t;
 
+// clang-format off
 typedef enum _pgp_ext_caps {	/* extended capabilities/features: bit flags */
+	EXT_CAP_KDF_DO			= 0x0001,
 	EXT_CAP_ALG_ATTR_CHANGEABLE	= 0x0004,
 	EXT_CAP_PRIVATE_DO		= 0x0008,
 	EXT_CAP_C4_CHANGEABLE		= 0x0010,
@@ -78,6 +80,7 @@ typedef enum _pgp_ext_caps {	/* extended capabilities/features: bit flags */
 	EXT_CAP_APDU_EXT		= 0x2000,
 	EXT_CAP_MSE			= 0x4000
 } pgp_ext_caps_t;
+// clang-format on
 
 typedef enum _pgp_card_state {
 	CARD_STATE_UNKNOWN		= 0x00,
@@ -122,7 +125,26 @@ typedef struct pgp_blob {
 	struct pgp_blob *files;		/* pointer to 1st child */
 } pgp_blob_t;
 
+typedef struct _pgp_pin_kdf_info {
+	const char *hash_algo;
+	uint32_t iterations;
+	pgp_blob_t *userpw_salt;
+	pgp_blob_t *adminpw_salt;
+} pgp_pin_kdf_info_t;
 
+// clang-format off
+/* OpenPGP Data Objects (DOs) according to OpenPGP card spec */
+#define DO_AID                   0x004f
+#define DO_EXT_HEADER_LIST       0x004d
+#define DO_HIST_BYTES            0x5f52
+#define DO_EXT_CAPABILITIES      0x00c0
+#define DO_ALGO_ATTR_SIG         0x00c1
+#define DO_ALGO_ATTR_DEC         0x00c2
+#define DO_ALGO_ATTR_AUT         0x00c3
+#define DO_CHV_STATUS            0x00c4
+#define DO_FINGERPRINTS          0x00c5
+#define DO_FP_BASE               0x00c6 /* DO 00C7 (SIG), 00C8 (DEC), 00C9 (AUT) */
+#define DO_CREATIONTIME_BASE     0x00cd /* DO 00CE (SIG), 00CF (DEC), 00D0 (AUT) */
 /* The DO holding X.509 certificate is constructed but does not contain a child DO.
  * We should notice this when building fake file system later. */
 #define DO_CERT                  0x7f21
@@ -145,6 +167,32 @@ typedef struct pgp_blob {
 #define DO_NAME                  0x5b
 #define DO_LANG_PREF             0x5f2d
 #define DO_SEX                   0x5f35
+/* KDF-DO */
+#define DO_KDF                   0xf9
+/* Algorithm Information DO (v3.4+) */
+#define DO_ALGO_INFO             0x00fa
+
+/* OpenPGP Public Key packet and fingerprint format (RFC 4880, RFC 6637) */
+#define OPENPGP_FINGERPRINT_V4_TAG       0x99 /* Old-format packet tag 6 with 2-octet length */
+#define OPENPGP_KEY_VERSION_4            4
+
+/* OpenPGP EC point format */
+#define OPENPGP_POINT_FORMAT_UNCOMPRESSED 0x04
+#define OPENPGP_POINT_FORMAT_25519        0x40
+
+/* OpenPGP ECDH KDF parameters (RFC 6637, section 8) */
+#define OPENPGP_ECDH_KDF_PARAMS_LEN      0x03 /* 3 bytes follow: version, hash algo, sym algo */
+#define OPENPGP_ECDH_KDF_VERSION_1       0x01
+
+/* OpenPGP Hash Algorithm IDs (RFC 4880, section 9.4) */
+#define OPENPGP_HASH_ALGO_SHA256         0x08
+#define OPENPGP_HASH_ALGO_SHA384         0x09
+#define OPENPGP_HASH_ALGO_SHA512         0x0A
+
+/* OpenPGP Symmetric Key Algorithm IDs (RFC 4880, section 9.2) */
+#define OPENPGP_SYM_ALGO_AES128          0x07
+#define OPENPGP_SYM_ALGO_AES192          0x08
+#define OPENPGP_SYM_ALGO_AES256          0x09
 
 
 /* Maximum length for response buffer when reading pubkey.
@@ -158,16 +206,25 @@ typedef struct pgp_blob {
  * v3.0+: max. special DO size is at bytes 7-8 of Extended Capabilities DO 00C0
  * Theoretically we should have the 64k, but we currently limit to 8k. */
 #define	MAX_OPENPGP_DO_SIZE	8192
-
+// clang-format on
 
 typedef struct _pgp_ec_curves {
 	struct sc_object_id oid;
 	size_t size;
+	unsigned int key_type;
 } pgp_ec_curves_t;
 
+#ifdef ENABLE_OPENSSL
+typedef struct _pgp_ec_curves_alt {
+	struct sc_object_id oid;
+	struct sc_object_id oid_alt; /* RFC8410 OIDs to be mapped to oid */
+	size_t size;
+} pgp_ec_curves_alt_t;
+#endif /* ENABLE_OPENSSL */
 
 #define DRVDATA(card)        ((struct pgp_priv_data *) ((card)->drv_data))
 
+// clang-format off
 struct pgp_priv_data {
 	pgp_blob_t		*mf;
 	pgp_blob_t		*current;	/* currently selected file */
@@ -180,6 +237,8 @@ struct pgp_priv_data {
 
 	pgp_sm_algo_t		sm_algo;	/* Secure Messaging algorithm */
 
+	pgp_pin_kdf_info_t	*pin_kdf_info;	/* KDF-DO */
+
 	size_t			max_challenge_size;
 	size_t			max_cert_size;
 	size_t			max_specialDO_size;
@@ -188,7 +247,10 @@ struct pgp_priv_data {
 
 	sc_security_env_t	sec_env;
 };
+// clang-format on
 
 #define BCD2UCHAR(x) (((((x) & 0xF0) >> 4) * 10) + ((x) & 0x0F))
+
+int pgp_mpi_encode(const u8 *be_bin, size_t be_bin_len, u8 **out, size_t *outsize);
 
 #endif

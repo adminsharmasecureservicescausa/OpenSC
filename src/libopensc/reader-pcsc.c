@@ -16,16 +16,15 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
 #ifdef ENABLE_PCSC	/* empty file without pcsc */
 
-#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -41,7 +40,10 @@
 #include "internal-winscard.h"
 #include "card-sc-hsm.h"
 
-#include "pace.h"
+
+#ifndef MAXDWORD
+#define MAXDWORD UINT32_MAX
+#endif
 
 #ifdef HAVE_PCSCLITE_H
 #if !defined (__MAC_OS_X_VERSION_MIN_REQUIRED) || __MAC_OS_X_VERSION_MIN_REQUIRED < 101000
@@ -74,6 +76,14 @@
 #define SCARD_ATTR_VENDOR_IFD_VERSION SCARD_ATTR_VALUE(SCARD_CLASS_VENDOR_INFO, 0x0102) /**< Vendor-supplied interface device version (DWORD in the form 0xMMmmbbbb where MM = major version, mm = minor version, and bbbb = build number). */
 #endif
 
+/* Initial buffer size for SCardListReaders(), so that the reader list is
+ * fetched with a single call. The list holds the NUL terminated reader names
+ * and a final NUL. pcsc-lite supports at most PCSCLITE_MAX_READERS_CONTEXTS
+ * (16) readers with names of up to MAX_READERNAME (128) bytes, so this size
+ * always suffices there. The full names are needed (e.g. for SCardConnect),
+ * even though PKCS#11 shows only 64 bytes of them in the slot description. */
+#define PCSC_READER_BUF_SIZE (16 * 128 + 1)
+
 /* Logging */
 #define PCSC_TRACE(reader, desc, rv) do { sc_log(reader->ctx, "%s:" desc ": 0x%08lx\n", reader->name, (unsigned long)((ULONG)rv)); } while (0)
 #define PCSC_LOG(ctx, desc, rv) do { sc_log(ctx, desc ": 0x%08lx\n", (unsigned long)((ULONG)rv)); } while (0)
@@ -97,10 +107,21 @@ void APDU_LOG(u8 *rbuf, uint16_t rsize)
 #define APDU_LOG(rbuf, rsize)
 #endif
 
+#define MAX_PCSC_EVENT_LISTENERS
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof(x[0]))
+
 struct pcsc_global_private_data {
 	int cardmod;
 	SCARDCONTEXT pcsc_ctx;
-	SCARDCONTEXT pcsc_wait_ctx;
+	/** `SCARDCONTEXT`s dedicated for detecting reader events. Each calling
+	 * thread will get one free slot assigned. We use global tracking of all
+	 * slots to allow pcsc_cancel to abort each blocking operation. PC/SC
+	 * events are tied to the SCARDCONTEXT, which is why we cannot reuse
+	 * pcsc_ctx for watching events as that may interfere with its usage of
+	 * in `refresh_attributes()`, that may swallow events from a different
+	 * waiting thread. For PKCS#11 we need at least 16 contexts for each
+	 * virtual slot. */
+	SCARDCONTEXT pcsc_wait_ctx[32];
 	int enable_pinpad;
 	int fixed_pinlength;
 	int enable_pace;
@@ -238,12 +259,18 @@ static int pcsc_internal_transmit(sc_reader_t *reader,
 	struct pcsc_private_data *priv = reader->drv_data;
 	SCARD_IO_REQUEST sSendPci, sRecvPci;
 	DWORD dwSendLength, dwRecvLength;
-	LONG rv;
+	LONG rv = SCARD_E_INVALID_VALUE;
+	int r;
 	SCARDHANDLE card;
 
 	LOG_FUNC_CALLED(reader->ctx);
 	card = priv->pcsc_card;
 
+	// Ensure send buffer fits into a DWORD
+	if (sendsize > MAXDWORD)
+		return SC_ERROR_INVALID_ARGUMENTS;
+	if (*recvsize > MAXDWORD)
+		return SC_ERROR_INVALID_ARGUMENTS;
 	if (reader->ctx->flags & SC_CTX_FLAG_TERMINATE)
 		return SC_ERROR_NOT_ALLOWED;
 
@@ -252,20 +279,19 @@ static int pcsc_internal_transmit(sc_reader_t *reader,
 	sRecvPci.dwProtocol = opensc_proto_to_pcsc(reader->active_protocol);
 	sRecvPci.cbPciLength = sizeof(sRecvPci);
 
-	dwSendLength = sendsize;
-	dwRecvLength = *recvsize;
+	dwSendLength = (DWORD)sendsize;
+	dwRecvLength = (DWORD)*recvsize;
 
 	if (!control) {
 		rv = priv->gpriv->SCardTransmit(card, &sSendPci, sendbuf, dwSendLength,
 				   &sRecvPci, recvbuf, &dwRecvLength);
 	} else {
-		if (priv->gpriv->SCardControlOLD != NULL) {
+		if (priv->gpriv->SCardControlOLD) {
 			rv = priv->gpriv->SCardControlOLD(card, sendbuf, dwSendLength,
 				  recvbuf, &dwRecvLength);
-		}
-		else {
-			rv = priv->gpriv->SCardControl(card, (DWORD) control, sendbuf, dwSendLength,
-				  recvbuf, dwRecvLength, &dwRecvLength);
+		} else if (priv->gpriv->SCardControl) {
+			rv = priv->gpriv->SCardControl(card, (DWORD)control, sendbuf, dwSendLength,
+					recvbuf, dwRecvLength, &dwRecvLength);
 		}
 	}
 
@@ -277,11 +303,13 @@ static int pcsc_internal_transmit(sc_reader_t *reader,
 		case SCARD_E_INVALID_HANDLE:
 		case SCARD_E_INVALID_VALUE:
 		case SCARD_E_READER_UNAVAILABLE:
-			pcsc_connect(reader);
+			r = pcsc_connect(reader);
+			LOG_TEST_RET(reader->ctx, r, "Could not connect to card after reattached reader.");
 			/* return failure so that upper layers will be notified */
 			return SC_ERROR_READER_REATTACHED;
 		case SCARD_W_RESET_CARD:
-			pcsc_reconnect(reader, SCARD_LEAVE_CARD);
+			r = pcsc_reconnect(reader, SCARD_LEAVE_CARD);
+			LOG_TEST_RET(reader->ctx, r, "Could not reconnect to card after reattached reader.");
 			/* return failure so that upper layers will be notified */
 			return SC_ERROR_CARD_RESET;
 		default:
@@ -311,7 +339,7 @@ static int pcsc_transmit(sc_reader_t *reader, sc_apdu_t *apdu)
 	 * The buffer for the returned data needs to be at least 2 bytes
 	 * larger than the expected data length to store SW1 and SW2. */
 	rsize = rbuflen = apdu->resplen <= 256 ? 258 : apdu->resplen + 2;
-	rbuf     = malloc(rbuflen);
+	rbuf = malloc(rbuflen);
 	if (rbuf == NULL) {
 		r = SC_ERROR_OUT_OF_MEMORY;
 		goto out;
@@ -355,7 +383,7 @@ out:
 static int refresh_attributes(sc_reader_t *reader)
 {
 	struct pcsc_private_data *priv = reader->drv_data;
-	int old_flags = reader->flags;
+	unsigned long old_flags = reader->flags;
 	DWORD state, prev_state;
 	LONG rv;
 
@@ -364,7 +392,7 @@ static int refresh_attributes(sc_reader_t *reader)
 	if (reader->ctx->flags & SC_CTX_FLAG_TERMINATE)
 		return SC_ERROR_NOT_ALLOWED;
 
-	if (priv->reader_state.szReader == NULL || reader->ctx->flags & SC_READER_REMOVED) {
+	if (priv->reader_state.szReader == NULL || reader->flags & SC_READER_REMOVED) {
 		priv->reader_state.szReader = reader->name;
 		priv->reader_state.dwCurrentState = SCARD_STATE_UNAWARE;
 		priv->reader_state.dwEventState = SCARD_STATE_UNAWARE;
@@ -376,24 +404,46 @@ static int refresh_attributes(sc_reader_t *reader)
 
 	if (rv != SCARD_S_SUCCESS) {
 		if (rv == (LONG)SCARD_E_TIMEOUT) {
-			/* Timeout, no change from previous recorded state. Make sure that
-			 * changed flag is not set. */
-			reader->flags &= ~SC_READER_CARD_CHANGED;
+			unsigned char atr[SC_MAX_ATR_SIZE];
+
 			/* Make sure to preserve the CARD_PRESENT flag if the reader was
 			 * reattached and we called the refresh_attributes too recently */
 			if (priv->reader_state.dwEventState & SCARD_STATE_PRESENT) {
 				reader->flags |= SC_READER_CARD_PRESENT;
 			}
+
+			/* Timeout should denote no change from previous recorded state,
+			 * but check if the card handle is valid */
+			reader->flags &= ~SC_READER_CARD_CHANGED;
+			if (priv->pcsc_card != 0) {
+				DWORD readers_len = 0, cstate = 0, prot, atr_len = SC_MAX_ATR_SIZE;
+				/* When reader is removed between two subsequent calls to refresh_attributes,
+				 * SCardGetStatusChange does not notice the change, test the card handle with SCardStatus */
+				rv = priv->gpriv->SCardStatus(priv->pcsc_card, NULL, &readers_len, &cstate, &prot, atr, &atr_len);
+				if (rv != (LONG)SCARD_S_SUCCESS)
+					reader->flags |= SC_READER_CARD_CHANGED;
+				/* If this happens, card must be reconnected, otherwise SCardGetStatusChange() will still return timeout
+				 * and card handle will be invalid. */
+			}
+
 			LOG_FUNC_RETURN(reader->ctx, SC_SUCCESS);
 		}
-		
-		/* the system could not detect the reader. It means, the prevoiusly attached reader is disconnected. */
+
+		/* the system could not detect the reader. It means, the previously attached reader is disconnected. */
 		if (rv == (LONG)SCARD_E_UNKNOWN_READER
 #ifdef SCARD_E_NO_READERS_AVAILABLE
 				|| rv == (LONG)SCARD_E_NO_READERS_AVAILABLE
 #endif
 				|| rv == (LONG)SCARD_E_SERVICE_STOPPED) {
- 			reader->flags &= ~(SC_READER_CARD_PRESENT);
+			/* Set flag when state changes */
+			if (reader->flags & SC_READER_REMOVED) {
+				reader->flags &= ~SC_READER_CARD_CHANGED;
+			} else {
+				reader->flags |= SC_READER_CARD_CHANGED;
+			}
+			reader->flags &= ~SC_READER_CARD_PRESENT;
+			reader->flags |= SC_READER_REMOVED;
+			priv->gpriv->removed_reader = reader;
  			SC_FUNC_RETURN(reader->ctx, SC_LOG_DEBUG_VERBOSE, SC_SUCCESS);
  		}
 
@@ -416,7 +466,7 @@ static int refresh_attributes(sc_reader_t *reader)
 		SC_FUNC_RETURN(reader->ctx, SC_LOG_DEBUG_VERBOSE, SC_SUCCESS);
 	}
 
-	reader->flags &= ~(SC_READER_CARD_CHANGED|SC_READER_CARD_INUSE|SC_READER_CARD_EXCLUSIVE);
+	reader->flags &= ~(SC_READER_CARD_CHANGED | SC_READER_CARD_INUSE | SC_READER_CARD_EXCLUSIVE);
 
 	if (state & SCARD_STATE_PRESENT) {
 		reader->flags |= SC_READER_CARD_PRESENT;
@@ -424,7 +474,7 @@ static int refresh_attributes(sc_reader_t *reader)
 		if (priv->reader_state.cbAtr > SC_MAX_ATR_SIZE)
 			return SC_ERROR_INTERNAL;
 
-		/* Some cards have a different cold (after a powerup) and warm (after a reset) ATR  */
+		/* Some cards have a different cold (after a powerup) and warm (after a reset) ATR */
 		if (memcmp(priv->reader_state.rgbAtr, reader->atr.value, priv->reader_state.cbAtr) != 0) {
 			reader->atr.len = priv->reader_state.cbAtr;
 			memcpy(reader->atr.value, priv->reader_state.rgbAtr, reader->atr.len);
@@ -475,7 +525,7 @@ static int pcsc_detect_card_presence(sc_reader_t *reader)
 
 	// Return 0 if the card is not present
 	if (reader->flags & SC_READER_CARD_PRESENT)
-		LOG_FUNC_RETURN(reader->ctx, reader->flags);
+		LOG_FUNC_RETURN(reader->ctx, (int)reader->flags);
 	else
 		LOG_FUNC_RETURN(reader->ctx, 0);
 }
@@ -556,7 +606,7 @@ static int pcsc_reconnect(sc_reader_t * reader, DWORD action)
 			priv->gpriv->connect_exclusive ? SCARD_SHARE_EXCLUSIVE : SCARD_SHARE_SHARED,
 			protocol, action, &active_proto);
 
-	
+
 	PCSC_TRACE(reader, "SCardReconnect returned", rv);
 	if (rv != SCARD_S_SUCCESS) {
 		PCSC_TRACE(reader, "SCardReconnect failed", rv);
@@ -593,7 +643,7 @@ static void initialize_uid(sc_reader_t *reader)
 			sc_log_hex(reader->ctx, "UID",
 					reader->uid.value, reader->uid.len);
 		} else {
-			sc_log(reader->ctx,  "unable to get UID");
+			sc_log(reader->ctx, "unable to get UID");
 		}
 	}
 }
@@ -620,14 +670,6 @@ static int pcsc_connect(sc_reader_t *reader)
 		rv = priv->gpriv->SCardConnect(priv->gpriv->pcsc_ctx, reader->name,
 				priv->gpriv->connect_exclusive ? SCARD_SHARE_EXCLUSIVE : SCARD_SHARE_SHARED,
 				protocol, &card_handle, &active_proto);
-#ifdef __APPLE__
-		if (rv == (LONG)SCARD_E_SHARING_VIOLATION) {
-			sleep(1); /* Try again to compete with Tokend probes */
-			rv = priv->gpriv->SCardConnect(priv->gpriv->pcsc_ctx, reader->name,
-					priv->gpriv->connect_exclusive ? SCARD_SHARE_EXCLUSIVE : SCARD_SHARE_SHARED,
-					protocol, &card_handle, &active_proto);
-		}
-#endif
 		if (rv != SCARD_S_SUCCESS) {
 			PCSC_TRACE(reader, "SCardConnect failed", rv);
 			return pcsc_to_opensc_error(rv);
@@ -671,8 +713,12 @@ static int pcsc_disconnect(sc_reader_t * reader)
 	if (!priv->gpriv->cardmod && !(reader->ctx->flags & SC_CTX_FLAG_TERMINATE)) {
 		LONG rv = priv->gpriv->SCardDisconnect(priv->pcsc_card, priv->gpriv->disconnect_action);
 		PCSC_TRACE(reader, "SCardDisconnect returned", rv);
+		if (rv == SCARD_S_SUCCESS) {
+			// Card was successfully disconnected, reset the card handle
+			priv->pcsc_card = 0;
+		}
 	}
-	reader->flags = 0;
+	reader->flags &= SC_READER_REMOVED;
 	return SC_SUCCESS;
 }
 
@@ -702,22 +748,12 @@ static int pcsc_lock(sc_reader_t *reader)
 		case SCARD_E_INVALID_HANDLE:
 		case SCARD_E_READER_UNAVAILABLE:
 			r = pcsc_connect(reader);
-			if (r != SC_SUCCESS) {
-				sc_log(reader->ctx, "pcsc_connect failed (%d)",
-						r);
-				return r;
-			}
+			LOG_TEST_RET(reader->ctx, r, "Could not connect to card after reattached reader.");
 			/* return failure so that upper layers will be notified and try to lock again */
 			return SC_ERROR_READER_REATTACHED;
 		case SCARD_W_RESET_CARD:
-			/* try to reconnect if the card was reset by some other application */
-			PCSC_TRACE(reader, "SCardBeginTransaction calling pcsc_reconnect", rv);
 			r = pcsc_reconnect(reader, SCARD_LEAVE_CARD);
-			if (r != SC_SUCCESS) {
-				sc_log(reader->ctx,
-						"pcsc_reconnect failed (%d)", r);
-				return r;
-			}
+			LOG_TEST_RET(reader->ctx, r, "Could not reconnect to card after reattached reader.");
 			/* return failure so that upper layers will be notified and try to lock again */
 			return SC_ERROR_CARD_RESET;
 		case SCARD_S_SUCCESS:
@@ -781,9 +817,9 @@ static int pcsc_reset(sc_reader_t *reader, int do_cold_reset)
 	return r;
 }
 
-
 static int pcsc_cancel(sc_context_t *ctx)
 {
+	size_t i;
 	LONG rv = SCARD_S_SUCCESS;
 	struct pcsc_global_private_data *gpriv = (struct pcsc_global_private_data *)ctx->reader_drv_data;
 
@@ -792,18 +828,16 @@ static int pcsc_cancel(sc_context_t *ctx)
 	if (ctx->flags & SC_CTX_FLAG_TERMINATE)
 		return SC_ERROR_NOT_ALLOWED;
 
-#ifndef _WIN32
-	if (gpriv->pcsc_wait_ctx != (SCARDCONTEXT)-1) {
-		rv = gpriv->SCardCancel(gpriv->pcsc_wait_ctx);
-		if (rv == SCARD_S_SUCCESS) {
-			 /* Also close and clear the waiting context */
-			 rv = gpriv->SCardReleaseContext(gpriv->pcsc_wait_ctx);
-			 gpriv->pcsc_wait_ctx = -1;
+	for (i = 0; i < ARRAY_SIZE(gpriv->pcsc_wait_ctx); i++) {
+		if (gpriv->pcsc_wait_ctx[i] != (SCARDCONTEXT)-1) {
+			rv = gpriv->SCardCancel(gpriv->pcsc_wait_ctx[i]);
+			if (rv == SCARD_S_SUCCESS) {
+				/* Also close and clear the waiting context */
+				rv = gpriv->SCardReleaseContext(gpriv->pcsc_wait_ctx[i]);
+				gpriv->pcsc_wait_ctx[i] = -1;
+			}
 		}
 	}
-#else
-	rv = gpriv->SCardCancel(gpriv->pcsc_ctx);
-#endif
 	if (rv != SCARD_S_SUCCESS) {
 		PCSC_LOG(ctx, "SCardCancel/SCardReleaseContext failed", rv);
 		return pcsc_to_opensc_error(rv);
@@ -825,7 +859,7 @@ static int pcsc_init(sc_context_t *ctx)
 	struct pcsc_global_private_data *gpriv;
 	scconf_block *conf_block = NULL;
 	int ret = SC_ERROR_INTERNAL;
-
+	size_t i;
 
 	gpriv = calloc(1, sizeof(struct pcsc_global_private_data));
 	if (gpriv == NULL) {
@@ -847,7 +881,9 @@ static int pcsc_init(sc_context_t *ctx)
 	gpriv->fixed_pinlength = 0;
 	gpriv->enable_pace = 1;
 	gpriv->pcsc_ctx = -1;
-	gpriv->pcsc_wait_ctx = -1;
+	for (i = 0; i < ARRAY_SIZE(gpriv->pcsc_wait_ctx); i++) {
+		gpriv->pcsc_wait_ctx[i] = -1;
+	}
 	/* max send/receive sizes: if exist in configuration these options overwrite
 	 *			   the values by default and values declared by reader */
 	gpriv->force_max_send_size = 0;
@@ -872,9 +908,9 @@ static int pcsc_init(sc_context_t *ctx)
 		gpriv->enable_pace = scconf_get_bool(conf_block, "enable_pace",
 				gpriv->enable_pace);
 		gpriv->force_max_send_size = scconf_get_int(conf_block,
-				"max_send_size", gpriv->force_max_send_size);
+				"max_send_size", (int)gpriv->force_max_send_size);
 		gpriv->force_max_recv_size = scconf_get_int(conf_block,
-				"max_recv_size", gpriv->force_max_recv_size);
+				"max_recv_size", (int)gpriv->force_max_recv_size);
 	}
 
 	if (gpriv->cardmod) {
@@ -1014,7 +1050,7 @@ static unsigned long part10_detect_pace_capabilities(sc_reader_t *reader, SCARDH
 	if (!priv)
 		goto err;
 
-	if (priv->pace_ioctl && priv->gpriv) {
+	if (priv->pace_ioctl && priv->gpriv && priv->gpriv->SCardControl) {
 		if (SCARD_S_SUCCESS != priv->gpriv->SCardControl(card_handle,
 					priv->pace_ioctl, pace_capabilities_buf,
 					sizeof pace_capabilities_buf, rbuf, sizeof(rbuf),
@@ -1049,7 +1085,7 @@ err:
 }
 
 static int
-part10_find_property_by_tag(unsigned char buffer[], int length,
+part10_find_property_by_tag(unsigned char buffer[], DWORD length,
 	int tag_searched);
 /**
  * @brief Detects reader's maximum data size
@@ -1073,7 +1109,7 @@ static size_t part10_detect_max_data(sc_reader_t *reader, SCARDHANDLE card_handl
 	if (!priv)
 		goto err;
 
-	if (priv->get_tlv_properties && priv->gpriv) {
+	if (priv->get_tlv_properties && priv->gpriv && priv->gpriv->SCardControl) {
 		if (SCARD_S_SUCCESS != priv->gpriv->SCardControl(card_handle,
 				priv->get_tlv_properties, NULL, 0, rbuf, sizeof(rbuf), &rcount)) {
 			sc_log(reader->ctx, "PC/SC v2 part 10: Get TLV properties failed!");
@@ -1106,7 +1142,7 @@ static int part10_get_vendor_product(struct sc_reader *reader,
 	if (!priv)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
-	if (priv->get_tlv_properties && priv->gpriv) {
+	if (priv->get_tlv_properties && priv->gpriv && priv->gpriv->SCardControl) {
 		if (SCARD_S_SUCCESS != priv->gpriv->SCardControl(card_handle,
 					priv->get_tlv_properties, NULL, 0, rbuf, sizeof(rbuf),
 					&rcount)) {
@@ -1135,7 +1171,7 @@ static void detect_reader_features(sc_reader_t *reader, SCARDHANDLE card_handle)
 	sc_context_t *ctx = reader->ctx;
 	struct pcsc_global_private_data *gpriv = (struct pcsc_global_private_data *) ctx->reader_drv_data;
 	struct pcsc_private_data *priv = reader->drv_data;
-	DWORD rcount, i;
+	DWORD rcount = 0, i;
 	u8 buf[256];
 	LONG rv;
 	const char *log_disabled = "but it's disabled in configuration file";
@@ -1145,13 +1181,12 @@ static void detect_reader_features(sc_reader_t *reader, SCARDHANDLE card_handle)
 
 	sc_log(ctx, "Requesting reader features ... ");
 
-	if (gpriv->SCardControl == NULL)
-		return;
-
-	rv = gpriv->SCardControl(card_handle, CM_IOCTL_GET_FEATURE_REQUEST, NULL, 0, buf, sizeof(buf), &rcount);
-	if (rv != SCARD_S_SUCCESS) {
-		PCSC_TRACE(reader, "SCardControl failed", rv);
-		return;
+	if (gpriv->SCardControl) {
+		rv = gpriv->SCardControl(card_handle, CM_IOCTL_GET_FEATURE_REQUEST, NULL, 0, buf, sizeof(buf), &rcount);
+		if (rv != SCARD_S_SUCCESS) {
+			PCSC_TRACE(reader, "SCardControl failed", rv);
+			return;
+		}
 	}
 
 	if ((rcount % sizeof(PCSC_TLV_STRUCTURE)) != 0
@@ -1177,7 +1212,7 @@ static void detect_reader_features(sc_reader_t *reader, SCARDHANDLE card_handle)
 			priv->modify_ioctl_finish = ntohl(pcsc_tlv->value);
 		} else if (pcsc_tlv->tag == FEATURE_IFD_PIN_PROPERTIES) {
 			priv->pin_properties_ioctl = ntohl(pcsc_tlv->value);
-		} else if (pcsc_tlv->tag == FEATURE_GET_TLV_PROPERTIES)  {
+		} else if (pcsc_tlv->tag == FEATURE_GET_TLV_PROPERTIES) {
 			priv->get_tlv_properties = ntohl(pcsc_tlv->value);
 		} else if (pcsc_tlv->tag == FEATURE_EXECUTE_PACE) {
 			priv->pace_ioctl = ntohl(pcsc_tlv->value);
@@ -1219,7 +1254,7 @@ static void detect_reader_features(sc_reader_t *reader, SCARDHANDLE card_handle)
 	}
 
 	/* Detect display */
-	if (priv->pin_properties_ioctl) {
+	if (priv->pin_properties_ioctl && gpriv->SCardControl) {
 		rcount = sizeof(buf);
 		rv = gpriv->SCardControl(card_handle, priv->pin_properties_ioctl,
 			NULL, 0, buf, sizeof(buf), &rcount);
@@ -1240,13 +1275,12 @@ static void detect_reader_features(sc_reader_t *reader, SCARDHANDLE card_handle)
 					sc_log(ctx, "Reader has a display: %04X", caps->wLcdLayout);
 					reader->capabilities |= SC_READER_CAP_DISPLAY;
 				}
-				else   {
+				else {
 					sc_log(ctx, "Reader does not have a display.");
 				}
 			}
-			else   {
-				sc_log(ctx,
-						"Returned PIN properties structure has bad length (%lu/%"SC_FORMAT_LEN_SIZE_T"u)",
+			else {
+				sc_log(ctx, "Returned PIN properties structure has bad length (%lu/%zu)",
 						(unsigned long)rcount,
 						sizeof(PIN_PROPERTIES_STRUCTURE));
 			}
@@ -1266,34 +1300,53 @@ static void detect_reader_features(sc_reader_t *reader, SCARDHANDLE card_handle)
 		}
 	}
 
+	size_t max_send_size = 0;
+	size_t max_recv_size = 0;
 	if (priv->get_tlv_properties) {
 		/* Try to set reader max_send_size and max_recv_size based on
 		 * detected max_data */
-		int max_data = part10_detect_max_data(reader, card_handle);
-
-		if (max_data > 0) {
-			sc_log(ctx, "Reader supports transceiving %d bytes of data",
-					max_data);
-			if (!priv->gpriv->force_max_send_size)
-				reader->max_send_size = max_data;
-			else
-				sc_log(ctx, "Sending is limited to %"SC_FORMAT_LEN_SIZE_T"u bytes of data"
-						" in configuration file", reader->max_send_size);
-			if (!priv->gpriv->force_max_recv_size)
-				reader->max_recv_size = max_data;
-			else
-				sc_log(ctx, "Receiving is limited to %"SC_FORMAT_LEN_SIZE_T"u bytes of data"
-						" in configuration file", reader->max_recv_size);
-		} else {
-			sc_log(ctx, "Assuming that the reader supports transceiving "
-					"short length APDUs only");
-		}
+		max_send_size = max_recv_size = part10_detect_max_data(reader, card_handle);
 
 		/* debug the product and vendor ID of the reader */
 		part10_get_vendor_product(reader, card_handle, NULL, NULL);
 	}
+	else {
+		/* Try to set default limits based on device name */
+		if (!strncmp("REINER SCT cyberJack", reader->name, 20)) {
+			max_send_size = 1014;
+			max_recv_size = 1014;
+		}
+		else if (!strncmp("Secure Flash Card", reader->name, 17)) {
+			max_send_size = 478;
+			max_recv_size = 506;
+		}
+	}
 
-	if(gpriv->SCardGetAttrib != NULL) {
+	if (max_send_size > 0) {
+		sc_log(ctx, "Reader supports sending %zu bytes of data", max_send_size);
+		if (!priv->gpriv->force_max_send_size)
+			reader->max_send_size = max_send_size;
+		else
+			sc_log(ctx, "Sending is limited to %zu bytes of data  in configuration file",
+					reader->max_send_size);
+	} else {
+		sc_log(ctx, "Assuming that the reader supports sending "
+				"short length APDUs only");
+	}
+
+	if (max_recv_size > 0) {
+		sc_log(ctx, "Reader supports receiving %zu bytes of data", max_recv_size);
+		if (!priv->gpriv->force_max_recv_size)
+			reader->max_recv_size = max_recv_size;
+		else
+			sc_log(ctx, "Receiving is limited to %zu bytes of data in configuration file",
+					reader->max_recv_size);
+	} else {
+		sc_log(ctx, "Assuming that the reader supports receiving "
+				"short length APDUs only");
+	}
+
+	if (gpriv->SCardGetAttrib != NULL) {
 		rcount = sizeof(buf);
 		if (gpriv->SCardGetAttrib(card_handle, SCARD_ATTR_VENDOR_NAME,
 					buf, &rcount) == SCARD_S_SUCCESS
@@ -1304,7 +1357,7 @@ static void detect_reader_features(sc_reader_t *reader, SCARDHANDLE card_handle)
 		}
 
 		rcount = sizeof i;
-		if(gpriv->SCardGetAttrib(card_handle, SCARD_ATTR_VENDOR_IFD_VERSION,
+		if (gpriv->SCardGetAttrib(card_handle, SCARD_ATTR_VENDOR_IFD_VERSION,
 					(u8 *) &i, &rcount) == SCARD_S_SUCCESS
 				&& rcount == sizeof i) {
 			reader->version_major = (i >> 24) & 0xFF;
@@ -1314,7 +1367,7 @@ static void detect_reader_features(sc_reader_t *reader, SCARDHANDLE card_handle)
 }
 
 int pcsc_add_reader(sc_context_t *ctx,
-	   	char *reader_name, size_t reader_name_len,
+		char *reader_name, size_t reader_name_len,
 		sc_reader_t **out_reader)
 {
 	int ret = SC_ERROR_INTERNAL;
@@ -1365,13 +1418,13 @@ err1:
 static int pcsc_detect_readers(sc_context_t *ctx)
 {
 	struct pcsc_global_private_data *gpriv = (struct pcsc_global_private_data *) ctx->reader_drv_data;
-	DWORD active_proto, reader_buf_size = 0;
+	DWORD active_proto, reader_buf_size = 0, reader_buf_cap = PCSC_READER_BUF_SIZE;
 	SCARDHANDLE card_handle;
 	LONG rv;
 	char *reader_buf = NULL, *reader_name;
 	const char *mszGroups = NULL;
 	int ret = SC_ERROR_INTERNAL;
-	size_t i;
+	unsigned int i;
 
 	LOG_FUNC_CALLED(ctx);
 
@@ -1390,6 +1443,13 @@ static int pcsc_detect_readers(sc_context_t *ctx)
 	gpriv->attached_reader = NULL;
 	gpriv->removed_reader = NULL;
 
+	/* The +2 below is to make sure we have zero terminators, in case we get invalid data */
+	reader_buf = calloc(reader_buf_cap + 2, sizeof(char));
+	if (!reader_buf) {
+		ret = SC_ERROR_OUT_OF_MEMORY;
+		goto out;
+	}
+
 	do {
 		if (gpriv->pcsc_ctx == (SCARDCONTEXT)-1) {
 			/*
@@ -1399,8 +1459,33 @@ static int pcsc_detect_readers(sc_context_t *ctx)
 			 */
 			rv = SCARD_E_INVALID_HANDLE;
 		} else {
-			rv = gpriv->SCardListReaders(gpriv->pcsc_ctx, NULL,
-					NULL, (LPDWORD) &reader_buf_size);
+			/* The initial buffer is big enough to fetch the reader list
+			 * with a single call in almost all cases. Only if it is too
+			 * small, one extra cycle of two calls (size query and fetch
+			 * into a grown buffer) is needed. */
+			reader_buf_size = reader_buf_cap;
+			rv = gpriv->SCardListReaders(gpriv->pcsc_ctx, mszGroups,
+					reader_buf, (LPDWORD)&reader_buf_size);
+			if (rv == (LONG)SCARD_E_INSUFFICIENT_BUFFER) {
+				/* The required size is only specified for a NULL buffer, so
+				 * query it explicitly, then grow the buffer and try again. */
+				rv = gpriv->SCardListReaders(gpriv->pcsc_ctx, mszGroups,
+						NULL, (LPDWORD)&reader_buf_size);
+				if (rv == SCARD_S_SUCCESS && reader_buf_size > reader_buf_cap) {
+					free(reader_buf);
+					reader_buf_cap = reader_buf_size;
+					reader_buf = calloc(reader_buf_cap + 2, sizeof(char));
+					if (!reader_buf) {
+						ret = SC_ERROR_OUT_OF_MEMORY;
+						goto out;
+					}
+					rv = SCARD_E_INSUFFICIENT_BUFFER;
+					continue;
+				}
+				/* the list did not grow, handled as an error below */
+				if (rv == SCARD_S_SUCCESS)
+					rv = SCARD_E_INSUFFICIENT_BUFFER;
+			}
 
 			/*
 			 * All readers have disappeared, so mark them as
@@ -1427,7 +1512,9 @@ static int pcsc_detect_readers(sc_context_t *ctx)
 			if ((rv == (LONG)SCARD_E_NO_SERVICE) || (rv == (LONG)SCARD_E_SERVICE_STOPPED)) {
 				gpriv->SCardReleaseContext(gpriv->pcsc_ctx);
 				gpriv->pcsc_ctx = -1;
-				gpriv->pcsc_wait_ctx = -1;
+				for (i = 0; i < ARRAY_SIZE(gpriv->pcsc_wait_ctx); i++) {
+					gpriv->pcsc_wait_ctx[i] = -1;
+				}
 				/* reconnecting below may may restart PC/SC service */
 				rv = SCARD_E_INVALID_HANDLE;
 			}
@@ -1453,20 +1540,6 @@ static int pcsc_detect_readers(sc_context_t *ctx)
 			rv = SCARD_E_INVALID_HANDLE;
 		}
 	} while (rv != SCARD_S_SUCCESS);
-
-	/* The +2 below is to make sure we have zero terminators, in case we get invalid data */
-	reader_buf = calloc(reader_buf_size+2, sizeof(char));
-	if (!reader_buf) {
-		ret = SC_ERROR_OUT_OF_MEMORY;
-		goto out;
-	}
-	rv = gpriv->SCardListReaders(gpriv->pcsc_ctx, mszGroups, reader_buf,
-			(LPDWORD) &reader_buf_size);
-	if (rv != SCARD_S_SUCCESS) {
-		PCSC_LOG(ctx, "SCardListReaders failed", rv);
-		ret = pcsc_to_opensc_error(rv);
-		goto out;
-	}
 
 	/* check if existing readers were returned in the list */
 	for (i = 0; i < sc_ctx_get_reader_count(ctx); i++) {
@@ -1558,49 +1631,106 @@ out:
 	LOG_FUNC_RETURN(ctx, ret);
 }
 
+struct pcsc_reader_states {
+	size_t pcsc_wait_ctx_index;
+	SCARD_READERSTATE *reader_states;
+};
+
+static void
+pcsc_reader_states_free(sc_context_t *ctx, struct pcsc_reader_states *states)
+{
+	if (states) {
+		if (ctx) {
+			struct pcsc_global_private_data *gpriv = (struct pcsc_global_private_data *)ctx->reader_drv_data;
+			if (states->pcsc_wait_ctx_index < ARRAY_SIZE(gpriv->pcsc_wait_ctx)) {
+				gpriv->SCardReleaseContext(gpriv->pcsc_wait_ctx[states->pcsc_wait_ctx_index]);
+				gpriv->pcsc_wait_ctx[states->pcsc_wait_ctx_index] = -1;
+			}
+		}
+		free(states->reader_states);
+		free(states);
+	}
+}
 
 /* Wait for an event to occur.
+ */
+/** Summary Table
+
+| PC/SC State Change           | Condition                 | Returned Event                                                   | Return Code                 |
+|------------------------------|----------------------------|-----------------------------------------------------------------|-----------------------------|
+| Card inserted                | `PRESENT ↑`               | `SC_EVENT_CARD_INSERTED`                                         | `SC_SUCCESS`                |
+| Card removed                 | `PRESENT ↓`               | `SC_EVENT_CARD_REMOVED`                                          | `SC_SUCCESS`                |
+| Reader attached              | `UNKNOWN ↓`               | `SC_EVENT_READER_ATTACHED`                                       | `SC_SUCCESS`                |
+| Reader detached              | `UNKNOWN ↑` or `IGNORE ↑` | `SC_EVENT_READER_DETACHED`                                       | `SC_SUCCESS`                |
+| PnP hotplug attach           | via pseudo-reader         | `SC_EVENT_READER_ATTACHED` (+ optional `SC_EVENT_CARD_INSERTED`) | `SC_SUCCESS`                |
+| PnP hotplug detach (Windows) | via pseudo-reader         | `SC_EVENT_READER_DETACHED`                                       | `SC_SUCCESS`                |
+| Timeout | `SCARD_E_TIMEOUT`  | none                      | `SC_ERROR_EVENT_TIMEOUT`                                         |
+| Cancel | `SCARD_E_CANCELLED` | none                      | `SC_ERROR_EVENT_TIMEOUT`                                         |
+| PC/SC error                  | `rv != SCARD_S_SUCCESS`   | none                                                             | `pcsc_to_opensc_error(rv)`  |
+| No readers                   | `num_watch == 0`          | none                                                             | `SC_ERROR_NO_READERS_FOUND` |
  */
 static int pcsc_wait_for_event(sc_context_t *ctx, unsigned int event_mask, sc_reader_t **event_reader, unsigned int *event,
 		int timeout, void **reader_states)
 {
 	struct pcsc_global_private_data *gpriv = (struct pcsc_global_private_data *)ctx->reader_drv_data;
 	LONG rv;
-	SCARD_READERSTATE *rgReaderStates;
-	size_t i;
-	unsigned int num_watch, count;
+	unsigned int num_watch, count, i;
 	int r = SC_ERROR_INTERNAL, detect_readers = 0, detected_hotplug = 0;
 	DWORD dwtimeout;
+	struct pcsc_reader_states *states;
 
 	LOG_FUNC_CALLED(ctx);
 
-	if (!event_reader && !event && reader_states)   {
+	if (!event_reader && !event && reader_states) {
+		/* delete reader states and release all associated resources */
 		sc_log(ctx, "free allocated reader states");
-		free(*reader_states);
+		pcsc_reader_states_free(ctx, *reader_states);
 		*reader_states = NULL;
 		LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 	}
 
 	if (reader_states == NULL || *reader_states == NULL) {
-		rgReaderStates = calloc(sc_ctx_get_reader_count(ctx) + 2, sizeof(SCARD_READERSTATE));
-		if (!rgReaderStates)
+		/* initialize new reader states */
+		states = calloc(1, sizeof *states);
+		if (!states)
 			LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
+
+		/* find an empty slot for the new listener */
+		for (states->pcsc_wait_ctx_index = 0; states->pcsc_wait_ctx_index < ARRAY_SIZE(gpriv->pcsc_wait_ctx); states->pcsc_wait_ctx_index++) {
+			if (gpriv->pcsc_wait_ctx[states->pcsc_wait_ctx_index] == (SCARDCONTEXT)-1)
+				/* empty slot found */
+				break;
+		}
+		if (states->pcsc_wait_ctx_index == ARRAY_SIZE(gpriv->pcsc_wait_ctx)) {
+			sc_log(ctx, "too many listeners active already");
+			r = SC_ERROR_INTERNAL;
+			goto out;
+		} else {
+			sc_log(ctx, "PC/SC event listener %zd", states->pcsc_wait_ctx_index);
+		}
+
+		count = sc_ctx_get_reader_count(ctx);
+
+		states->reader_states = calloc(count + 2, sizeof(SCARD_READERSTATE));
+		if (!states->reader_states) {
+			r = SC_ERROR_NOT_ENOUGH_MEMORY;
+			goto out;
+		}
 
 		/* Find out the current status */
 		num_watch = 0;
-		count = sc_ctx_get_reader_count(ctx);
 		for (i = 0; i < count; i++) {
 			sc_reader_t *reader = sc_ctx_get_reader(ctx, i);
 			if (reader->flags & SC_READER_REMOVED)
 				continue;
 			struct pcsc_private_data *priv = reader->drv_data;
-			rgReaderStates[num_watch].szReader = reader->name;
+			states->reader_states[num_watch].szReader = reader->name;
 			if (priv->reader_state.szReader == NULL) {
-				rgReaderStates[num_watch].dwCurrentState = SCARD_STATE_UNAWARE;
+				states->reader_states[num_watch].dwCurrentState = SCARD_STATE_UNAWARE;
 			} else {
-				rgReaderStates[num_watch].dwCurrentState = priv->reader_state.dwEventState;
+				states->reader_states[num_watch].dwCurrentState = priv->reader_state.dwEventState;
 			}
-			rgReaderStates[num_watch].dwEventState = SCARD_STATE_UNAWARE;
+			states->reader_states[num_watch].dwEventState = SCARD_STATE_UNAWARE;
 			num_watch++;
 		}
 		sc_log(ctx, "Trying to watch %d reader%s", num_watch, num_watch == 1 ? "" : "s");
@@ -1615,35 +1745,43 @@ static int pcsc_wait_for_event(sc_context_t *ctx, unsigned int event_mask, sc_re
 			detect_readers = 1;
 			detected_hotplug = 1;
 #else
-			rgReaderStates[num_watch].szReader = "\\\\?PnP?\\Notification";
-			rgReaderStates[num_watch].dwCurrentState = SCARD_STATE_UNAWARE;
-			rgReaderStates[num_watch].dwEventState = SCARD_STATE_UNAWARE;
+			states->reader_states[num_watch].szReader = "\\\\?PnP?\\Notification";
+			states->reader_states[num_watch].dwCurrentState = SCARD_STATE_UNAWARE;
+#ifdef _WIN32
+			/* Windows expects number of readers in HiWord of dwCurrentState.
+			 * See https://stackoverflow.com/questions/16370909. */
+			states->reader_states[num_watch].dwCurrentState |= (num_watch << 16);
+#endif
+			states->reader_states[num_watch].dwEventState = SCARD_STATE_UNAWARE;
 			num_watch++;
 			sc_log(ctx, "Trying to detect new readers");
 #endif
 		}
+	} else {
+		/* reader states already initialized */
+		states = *reader_states;
+
+		if (states->pcsc_wait_ctx_index >= ARRAY_SIZE(gpriv->pcsc_wait_ctx)) {
+			sc_log(ctx, "PC/SC event listener %zd not available", states->pcsc_wait_ctx_index);
+			r = SC_ERROR_INTERNAL;
+			goto out;
+		}
+
+		for (num_watch = 0; states->reader_states[num_watch].szReader; num_watch++)
+			sc_log(ctx, "reuse reader '%s'", states->reader_states[num_watch].szReader);
 	}
-	else {
-		rgReaderStates = (SCARD_READERSTATE *)(*reader_states);
-		for (num_watch = 0; rgReaderStates[num_watch].szReader; num_watch++)
-			sc_log(ctx, "re-use reader '%s'", rgReaderStates[num_watch].szReader);
-	}
-#ifndef _WIN32
-	/* Establish a new context, assuming that it is called from a different thread with pcsc-lite */
-	if (gpriv->pcsc_wait_ctx == (SCARDCONTEXT)-1) {
-		rv = gpriv->SCardEstablishContext(SCARD_SCOPE_USER, NULL, NULL, &gpriv->pcsc_wait_ctx);
+
+	if (gpriv->pcsc_wait_ctx[states->pcsc_wait_ctx_index] == (SCARDCONTEXT)-1) {
+		rv = gpriv->SCardEstablishContext(SCARD_SCOPE_USER, NULL, NULL, &gpriv->pcsc_wait_ctx[states->pcsc_wait_ctx_index]);
 		if (rv != SCARD_S_SUCCESS) {
-			gpriv->pcsc_wait_ctx = -1;
+			gpriv->pcsc_wait_ctx[states->pcsc_wait_ctx_index] = -1;
 			PCSC_LOG(ctx, "SCardEstablishContext(wait) failed", rv);
 			r = pcsc_to_opensc_error(rv);
 			goto out;
 		}
 	}
-#else
-	gpriv->pcsc_wait_ctx = gpriv->pcsc_ctx;
-#endif
-	if (!event_reader || !event)
-	{
+
+	if (!event_reader || !event) {
 		r = SC_ERROR_INTERNAL;
 		goto out;
 	}
@@ -1657,7 +1795,7 @@ static int pcsc_wait_for_event(sc_context_t *ctx, unsigned int event_mask, sc_re
 		goto out;
 	}
 
-	rv = gpriv->SCardGetStatusChange(gpriv->pcsc_wait_ctx, 0, rgReaderStates, num_watch);
+	rv = gpriv->SCardGetStatusChange(gpriv->pcsc_wait_ctx[states->pcsc_wait_ctx_index], 0, states->reader_states, num_watch);
 	if (rv != SCARD_S_SUCCESS) {
 		if (rv != (LONG)SCARD_E_TIMEOUT) {
 			PCSC_LOG(ctx, "SCardGetStatusChange(1) failed", rv);
@@ -1674,7 +1812,7 @@ static int pcsc_wait_for_event(sc_context_t *ctx, unsigned int event_mask, sc_re
 
 		/* Scan the current state of all readers to see if they
 		 * match any of the events we're polling for */
-		for (i = 0, rsp = rgReaderStates; i < num_watch; i++, rsp++) {
+		for (i = 0, rsp = states->reader_states; i < num_watch; i++, rsp++) {
 			DWORD state, prev_state;
 			sc_log(ctx, "'%s' before=0x%08X now=0x%08X",
 					rsp->szReader,
@@ -1683,8 +1821,15 @@ static int pcsc_wait_for_event(sc_context_t *ctx, unsigned int event_mask, sc_re
 			prev_state = rsp->dwCurrentState;
 			state = rsp->dwEventState;
 			rsp->dwCurrentState = rsp->dwEventState;
+#ifdef _WIN32
+			if (!strcmp(rsp->szReader, "\\\\?PnP?\\Notification")) {
+				/* Windows expects number of readers in HiWord of dwCurrentState.
+				 * See https://stackoverflow.com/questions/16370909. */
+				rsp->dwCurrentState |= ((num_watch - 1) << 16);
+			}
+#endif
 			if (state & SCARD_STATE_CHANGED) {
-				/* check for hotplug events  */
+				/* check for hotplug events */
 				if (!strcmp(rsp->szReader, "\\\\?PnP?\\Notification")) {
 					sc_log(ctx, "detected hotplug event");
 					/* Windows sends hotplug event on both, attaching and
@@ -1696,13 +1841,6 @@ static int pcsc_wait_for_event(sc_context_t *ctx, unsigned int event_mask, sc_re
 
 					/* Windows wants us to manually reset the changed state */
 					rsp->dwEventState &= ~SCARD_STATE_CHANGED;
-
-					/* By default, ignore a hotplug event as if a timeout
-					 * occurred, since it may be an unrequested removal or
-					 * false alarm. Just continue to loop and check at the end
-					 * of this function whether we need to return the attached
-					 * reader or not. */
-					r = SC_ERROR_EVENT_TIMEOUT;
 				} else {
 					sc_reader_t *reader = sc_ctx_get_reader_by_name(ctx, rsp->szReader);
 
@@ -1747,8 +1885,15 @@ static int pcsc_wait_for_event(sc_context_t *ctx, unsigned int event_mask, sc_re
 		}
 
 		/* if a reader was detected, we need to create a new list of readers */
-		if (detected_hotplug)
+		if (detected_hotplug) {
+			/* By default, ignore a hotplug event as if a timeout
+			 * occurred, since it may be an unrequested removal or
+			 * false alarm. Just continue to loop and check at the end
+			 * of this function whether we need to return the attached
+			 * reader or not. */
+			r = SC_ERROR_EVENT_TIMEOUT;
 			goto out;
+		}
 
 		/* Set the timeout if caller wants to time out */
 		if (timeout == -1) {
@@ -1757,10 +1902,10 @@ static int pcsc_wait_for_event(sc_context_t *ctx, unsigned int event_mask, sc_re
 		else
 			dwtimeout = timeout;
 
-		rv = gpriv->SCardGetStatusChange(gpriv->pcsc_wait_ctx, dwtimeout, rgReaderStates, num_watch);
+		rv = gpriv->SCardGetStatusChange(gpriv->pcsc_wait_ctx[states->pcsc_wait_ctx_index], dwtimeout, states->reader_states, num_watch);
 
 		if (rv == (LONG)SCARD_E_CANCELLED) {
-			/* C_Finalize was called, events don't matter */
+			/* pcsc_cancel was called, events don't matter */
 			r = SC_ERROR_EVENT_TIMEOUT;
 			goto out;
 		}
@@ -1776,6 +1921,7 @@ static int pcsc_wait_for_event(sc_context_t *ctx, unsigned int event_mask, sc_re
 			goto out;
 		}
 	}
+
 out:
 	/* in case of an error re-detect all readers */
 	if (r < 0 && r != SC_ERROR_EVENT_TIMEOUT)
@@ -1818,16 +1964,17 @@ out:
 	}
 
 	if (detect_readers) {
-		free(rgReaderStates);
-		if (reader_states && *reader_states)
+		pcsc_cancel(ctx);
+		pcsc_reader_states_free(ctx, states);
+		if (reader_states) {
 			*reader_states = NULL;
+		}
 	} else {
 		if (!reader_states) {
-			free(rgReaderStates);
-		}
-		else if (*reader_states == NULL) {
+			pcsc_reader_states_free(ctx, states);
+		} else if (*reader_states == NULL) {
 			sc_log(ctx, "return allocated reader states");
-			*reader_states = rgReaderStates;
+			*reader_states = states;
 		}
 	}
 
@@ -1857,9 +2004,9 @@ static int part10_build_verify_pin_block(struct sc_reader *reader, u8 * buf, siz
 	int offset = 0, count = 0;
 	sc_apdu_t *apdu = data->apdu;
 	u8 tmp;
-	unsigned int tmp16;
-	unsigned int off;
-	PIN_VERIFY_STRUCTURE *pin_verify  = (PIN_VERIFY_STRUCTURE *)buf;
+	uint16_t tmp16;
+	size_t off;
+	PIN_VERIFY_STRUCTURE *pin_verify = (PIN_VERIFY_STRUCTURE *)buf;
 
 	/* PIN verification control message */
 	pin_verify->bTimerOut = SC_CCID_PIN_TIMEOUT;
@@ -1917,7 +2064,7 @@ static int part10_build_verify_pin_block(struct sc_reader *reader, u8 * buf, siz
 	if (!data->pin1.min_length || !data->pin1.max_length)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
-	tmp16 = (data->pin1.min_length << 8 ) + data->pin1.max_length;
+	tmp16 = (((data->pin1.min_length << 8) & 0xFF00) + (data->pin1.max_length & 0xFF));
 	pin_verify->wPINMaxExtraDigit = HOST_TO_CCID_16(tmp16); /* Min Max */
 
 	pin_verify->bEntryValidationCondition = 0x02; /* Keypress only */
@@ -1957,8 +2104,8 @@ static int part10_build_modify_pin_block(struct sc_reader *reader, u8 * buf, siz
 	int offset = 0, count = 0;
 	sc_apdu_t *apdu = data->apdu;
 	u8 tmp;
-	unsigned int tmp16;
-	PIN_MODIFY_STRUCTURE *pin_modify  = (PIN_MODIFY_STRUCTURE *)buf;
+	uint16_t tmp16;
+	PIN_MODIFY_STRUCTURE *pin_modify = (PIN_MODIFY_STRUCTURE *)buf;
 	struct sc_pin_cmd_pin *pin_ref =
 		data->flags & SC_PIN_CMD_IMPLICIT_CHANGE ?
 		&data->pin2 : &data->pin1;
@@ -2009,7 +2156,7 @@ static int part10_build_modify_pin_block(struct sc_reader *reader, u8 * buf, siz
 	if (!pin_ref->min_length || !pin_ref->max_length)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
-	tmp16 = (pin_ref->min_length << 8 ) + pin_ref->max_length;
+	tmp16 = (uint16_t)(((pin_ref->min_length << 8) & 0xFF00) + (pin_ref->max_length & 0xFF));
 	pin_modify->wPINMaxExtraDigit = HOST_TO_CCID_16(tmp16); /* Min Max */
 
 	/* bConfirmPIN flags
@@ -2055,17 +2202,15 @@ static int part10_build_modify_pin_block(struct sc_reader *reader, u8 * buf, siz
 
 /* Find a given PCSC v2 part 10 property */
 static int
-part10_find_property_by_tag(unsigned char buffer[], int length,
-	int tag_searched)
+part10_find_property_by_tag(unsigned char buffer[], DWORD length,
+		int tag_searched)
 {
 	unsigned char *p;
 	int found = 0, len, value = -1;
 
 	p = buffer;
-	while (p-buffer < length)
-	{
-		if (*p++ == tag_searched)
-		{
+	while (p - buffer < (long)length) {
+		if (*p++ == tag_searched) {
 			found = 1;
 			break;
 		}
@@ -2075,12 +2220,11 @@ part10_find_property_by_tag(unsigned char buffer[], int length,
 		p += len;
 	}
 
-	if (found)
-	{
+	if (found && p - buffer < (long)length) {
 		len = *p++;
 
-		switch(len)
-		{
+		if (p - buffer + len <= (long)length) {
+			switch (len) {
 			case 1:
 				value = *p;
 				break;
@@ -2092,11 +2236,12 @@ part10_find_property_by_tag(unsigned char buffer[], int length,
 				break;
 			default:
 				value = -1;
+			}
 		}
 	}
 
 	return value;
-} /* part10_find_property_by_tag */
+}
 
 /* Make sure the pin min and max are supported by the reader
  * and fix the values if needed */
@@ -2261,7 +2406,7 @@ pcsc_pin_cmd(sc_reader_t *reader, struct sc_pin_cmd_data *data)
 	return SC_SUCCESS;
 }
 
-static int transform_pace_input(struct establish_pace_channel_input *pace_input,
+static int transform_pace_input(struct sc_establish_pace_channel_input *pace_input,
 		u8 *sbuf, size_t *scount)
 {
 	u8 *p = sbuf;
@@ -2317,7 +2462,7 @@ static int transform_pace_input(struct establish_pace_channel_input *pace_input,
 }
 
 static int transform_pace_output(u8 *rbuf, size_t rbuflen,
-		struct establish_pace_channel_output *pace_output)
+		struct sc_establish_pace_channel_output *pace_output)
 {
 	size_t parsed = 0;
 
@@ -2400,6 +2545,8 @@ static int transform_pace_output(u8 *rbuf, size_t rbuflen,
 		parsed += ui8;
 
 		/* length_CARprev */
+		if (parsed + 1 > rbuflen)
+			return SC_ERROR_UNKNOWN_DATA_RECEIVED;
 		ui8 = rbuf[parsed];
 		/* do not just yet copy ui8 to pace_output->previous_car_length */
 		parsed += 1;
@@ -2457,10 +2604,10 @@ static int transform_pace_output(u8 *rbuf, size_t rbuflen,
 
 
 static int
-pcsc_perform_pace(struct sc_reader *reader, void *input_pace, void *output_pace)
+pcsc_perform_pace(struct sc_reader *reader,
+		struct sc_establish_pace_channel_input *pace_input,
+		struct sc_establish_pace_channel_output *pace_output)
 {
-	struct establish_pace_channel_input *pace_input = (struct establish_pace_channel_input *) input_pace;
-	struct establish_pace_channel_output *pace_output = (struct establish_pace_channel_output *) output_pace;
 	struct pcsc_private_data *priv;
 	u8 rbuf[SC_MAX_EXT_APDU_BUFFER_SIZE], sbuf[SC_MAX_EXT_APDU_BUFFER_SIZE];
 	size_t rcount = sizeof rbuf, scount = sizeof sbuf;
@@ -2569,7 +2716,7 @@ int pcsc_use_reader(sc_context_t *ctx, void * pcsc_context_handle, void * pcsc_c
 	gpriv->attached_reader = NULL;
 
 	gpriv->pcsc_ctx = *(SCARDCONTEXT *)pcsc_context_handle;
-	card_handle =  *(SCARDHANDLE *)pcsc_card_handle;
+	card_handle = *(SCARDHANDLE *)pcsc_card_handle;
 
 	if(SCARD_S_SUCCESS == gpriv->SCardGetAttrib(card_handle,
 				SCARD_ATTR_DEVICE_SYSTEM_NAME_A, (LPBYTE)

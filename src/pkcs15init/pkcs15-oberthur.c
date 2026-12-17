@@ -1,7 +1,7 @@
 /*
  * Oberthur specific operation for PKCS #15 initialization
  *
- * Copyright (C) 2002  Juha Yrjölä <juha.yrjola@iki.fi>
+ * Copyright (C) 2002  Juha YrjÃ¶lÃ¤ <juha.yrjola@iki.fi>
  * Copyright (C) 2009  Viktor Tarasov <viktor.tarasov@opentrust.com>,
  *                     OpenTrust <www.opentrust.com>
  *
@@ -17,7 +17,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "pkcs15-oberthur.h"
@@ -134,6 +134,9 @@ cosm_delete_file(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 
 	/* Select the parent DF */
 	path = df->path;
+	if (path.len < 2) {
+		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
+	}
 	path.len -= 2;
 
 	rv = sc_select_file(p15card->card, &path, &parent);
@@ -268,7 +271,7 @@ cosm_create_reference_data(struct sc_profile *profile, struct sc_pkcs15_card *p1
 {
 	struct sc_context *ctx = p15card->card->ctx;
 	struct sc_card *card = p15card->card;
-	struct sc_pkcs15_auth_info profile_auth_pin, profile_auth_puk;
+	struct sc_pkcs15_auth_info profile_auth_pin = {0}, profile_auth_puk = {0};
 	struct sc_cardctl_oberthur_createpin_info args;
 	int rv;
 	unsigned char oberthur_puk[16] = {
@@ -277,9 +280,7 @@ cosm_create_reference_data(struct sc_profile *profile, struct sc_pkcs15_card *p1
 	};
 
 	SC_FUNC_CALLED(ctx, SC_LOG_DEBUG_VERBOSE);
-	sc_log(ctx, 
-		 "pin lens %"SC_FORMAT_LEN_SIZE_T"u/%"SC_FORMAT_LEN_SIZE_T"u",
-		 pin_len, puk_len);
+	sc_log(ctx, "pin lens %zu/%zu", pin_len, puk_len);
 	if (!pin || pin_len>0x40)
 		return SC_ERROR_INVALID_ARGUMENTS;
 	if (puk && !puk_len)
@@ -528,14 +529,15 @@ cosm_new_file(struct sc_profile *profile, struct sc_card *card,
 	}
 
 	file->id |= (num & 0xFF);
-	file->path.value[file->path.len-1] |= (num & 0xFF);
+	if (file->path.len) {
+		file->path.value[file->path.len - 1] |= (num & 0xFF);
+	}
 	if (file->type == SC_FILE_TYPE_INTERNAL_EF)   {
 		file->ef_structure = structure;
 	}
 
-	sc_log(card->ctx, 
-		 "cosm_new_file() file size %"SC_FORMAT_LEN_SIZE_T"u; ef type %i/%i; id %04X",
-		 file->size, file->type, file->ef_structure, file->id);
+	sc_log(card->ctx, "cosm_new_file() file size %zu; ef type %i/%i; id %04X",
+			file->size, file->type, file->ef_structure, file->id);
 	*out = file;
 
 	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
@@ -552,7 +554,7 @@ cosm_get_temporary_public_key_file(struct sc_card *card,
 	int rv;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	if (!pubkey_file || !prvkey_file)
+	if (!pubkey_file || !prvkey_file || prvkey_file->path.len < 2)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
 	file = sc_file_new();
@@ -569,6 +571,10 @@ cosm_get_temporary_public_key_file(struct sc_card *card,
 	file->size = prvkey_file->size;
 
 	entry = sc_file_get_acl_entry(prvkey_file, SC_AC_OP_UPDATE);
+	if (!entry) {
+		sc_file_free(file);
+		LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_FOUND, "Failed to find ACL entry");
+	}
 	rv = sc_file_add_acl_entry(file, SC_AC_OP_UPDATE, entry->method, entry->key_ref);
 	if (!rv)
 		rv = sc_file_add_acl_entry(file, SC_AC_OP_PSO_ENCRYPT, SC_AC_NONE, 0);
@@ -603,6 +609,11 @@ cosm_generate_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
 	if (object->type != SC_PKCS15_TYPE_PRKEY_RSA)
 		LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Generate key failed: RSA only supported");
 
+	if (key_info->path.len < 4) {
+		LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_VALID,
+				"The path needs to be at least four bytes long");
+	}
+
 	path = key_info->path;
 	path.len -= 2;
 
@@ -610,22 +621,32 @@ cosm_generate_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
 	LOG_TEST_RET(ctx, rv, "Cannot generate key: failed to select private object DF");
 
 	rv = sc_pkcs15init_authenticate(profile, p15card, tmpf, SC_AC_OP_CRYPTO);
-	LOG_TEST_RET(ctx, rv, "Cannot generate key: 'CRYPTO' authentication failed");
+	if (rv != SC_SUCCESS) {
+		sc_file_free(tmpf);
+		LOG_TEST_RET(ctx, rv, "Cannot generate key: 'CRYPTO' authentication failed");
+	}
 
 	rv = sc_pkcs15init_authenticate(profile, p15card, tmpf, SC_AC_OP_CREATE);
-	LOG_TEST_RET(ctx, rv, "Cannot generate key: 'CREATE' authentication failed");
-
 	sc_file_free(tmpf);
+	tmpf = NULL;
+	LOG_TEST_RET(ctx, rv, "Cannot generate key: 'CREATE' authentication failed");
 
 	rv = sc_select_file(p15card->card, &key_info->path, &prkf);
 	LOG_TEST_RET(ctx, rv, "Failed to generate key: cannot select private key file");
 
 	/* In the private key DF create the temporary public RSA file. */
 	rv = cosm_get_temporary_public_key_file(p15card->card, prkf, &tmpf);
-	LOG_TEST_RET(ctx, rv, "Error while getting temporary public key file");
+	if (rv != SC_SUCCESS) {
+		sc_file_free(prkf);
+		LOG_TEST_RET(ctx, rv, "Error while getting temporary public key file");
+	}
 
 	rv = sc_pkcs15init_create_file(profile, p15card, tmpf);
-	LOG_TEST_RET(ctx, rv, "cosm_generate_key() failed to create temporary public key EF");
+	if (rv != SC_SUCCESS) {
+		sc_file_free(prkf);
+		sc_file_free(tmpf);
+		LOG_TEST_RET(ctx, rv, "cosm_generate_key() failed to create temporary public key EF");
+	}
 
 	memset(&args, 0, sizeof(args));
 	args.id_prv = prkf->id;
@@ -634,26 +655,48 @@ cosm_generate_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
 	args.key_bits = key_info->modulus_length;
 	args.pubkey_len = key_info->modulus_length / 8;
 	args.pubkey = malloc(key_info->modulus_length / 8);
-	if (!args.pubkey)
+	if (!args.pubkey) {
+		sc_file_free(prkf);
+		sc_file_free(tmpf);
 		LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "cosm_generate_key() cannot allocate pubkey");
+	}
 
 	rv = sc_card_ctl(p15card->card, SC_CARDCTL_OBERTHUR_GENERATE_KEY, &args);
+	if (rv != SC_SUCCESS) {
+		sc_file_free(prkf);
+		sc_file_free(tmpf);
+		free(args.pubkey);
+	}
 	LOG_TEST_RET(ctx, rv, "cosm_generate_key() CARDCTL_OBERTHUR_GENERATE_KEY failed");
 
 	/* extract public key */
-	pubkey->algorithm = SC_ALGORITHM_RSA;
-	pubkey->u.rsa.modulus.len   = key_info->modulus_length / 8;
-	pubkey->u.rsa.modulus.data  = malloc(key_info->modulus_length / 8);
-	if (!pubkey->u.rsa.modulus.data)
-		LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "cosm_generate_key() cannot allocate modulus buf");
+	if (pubkey != NULL) {
+		pubkey->algorithm = SC_ALGORITHM_RSA;
+		pubkey->u.rsa.modulus.len = key_info->modulus_length / 8;
+		pubkey->u.rsa.modulus.data = malloc(key_info->modulus_length / 8);
+		if (!pubkey->u.rsa.modulus.data) {
+			sc_file_free(prkf);
+			sc_file_free(tmpf);
+			free(args.pubkey);
+			LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "cosm_generate_key() cannot allocate modulus buf");
+		}
 
-	/* FIXME and if the exponent length is not 3? */
-	pubkey->u.rsa.exponent.len  = 3;
-	pubkey->u.rsa.exponent.data = malloc(3);
-	if (!pubkey->u.rsa.exponent.data)
-		LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "cosm_generate_key() cannot allocate exponent buf");
-	memcpy(pubkey->u.rsa.exponent.data, "\x01\x00\x01", 3);
-	memcpy(pubkey->u.rsa.modulus.data, args.pubkey, args.pubkey_len);
+		/* FIXME and if the exponent length is not 3? */
+		pubkey->u.rsa.exponent.len = 3;
+		pubkey->u.rsa.exponent.data = malloc(3);
+		if (!pubkey->u.rsa.exponent.data) {
+			sc_file_free(prkf);
+			sc_file_free(tmpf);
+			free(args.pubkey);
+			free(pubkey->u.rsa.modulus.data);
+			pubkey->u.rsa.modulus.data = NULL;
+			pubkey->u.rsa.modulus.len = 0;
+			LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "cosm_generate_key() cannot allocate exponent buf");
+		}
+		memcpy(pubkey->u.rsa.exponent.data, "\x01\x00\x01", 3);
+		memcpy(pubkey->u.rsa.modulus.data, args.pubkey, args.pubkey_len);
+		pubkey->u.rsa.modulus.len = args.pubkey_len;
+	}
 
 	key_info->key_reference = prkf->path.value[prkf->path.len - 1] & 0xFF;
 	key_info->path = prkf->path;
@@ -663,6 +706,7 @@ cosm_generate_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
 
 	sc_file_free(tmpf);
 	sc_file_free(prkf);
+	free(args.pubkey);
 
 	LOG_FUNC_RETURN(ctx, rv);
 }
@@ -683,6 +727,11 @@ cosm_create_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
 	SC_FUNC_CALLED(ctx, SC_LOG_DEBUG_VERBOSE);
 	if (object->type != SC_PKCS15_TYPE_PRKEY_RSA)
 		LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Create key failed: RSA only supported");
+
+	if (key_info->path.len < 2) {
+		LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_VALID,
+				"The path needs to be at least two bytes long");
+	}
 
 	sc_log(ctx,  "create private key ID:%s",  sc_pkcs15_print_id(&key_info->id));
 	/* Here, the path of private key file should be defined.
@@ -736,6 +785,9 @@ cosm_store_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
 	if (object->type != SC_PKCS15_TYPE_PRKEY_RSA || prkey->algorithm != SC_ALGORITHM_RSA)
 		LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Store key failed: RSA only supported");
 
+	if (!prkey->u.rsa.p.data || !prkey->u.rsa.q.data || !prkey->u.rsa.iqmp.data || !prkey->u.rsa.dmp1.data || !prkey->u.rsa.dmq1.data || !prkey->u.rsa.p.len || !prkey->u.rsa.q.len || !prkey->u.rsa.iqmp.len || !prkey->u.rsa.dmp1.len || !prkey->u.rsa.dmq1.len)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	sc_log(ctx,  "store key with ID:%s and path:%s", sc_pkcs15_print_id(&key_info->id),
 		       	sc_print_path(&key_info->path));
 
@@ -743,10 +795,15 @@ cosm_store_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
 	LOG_TEST_RET(ctx, rv, "Cannot store key: select key file failed");
 
 	rv = sc_pkcs15init_authenticate(profile, p15card, file, SC_AC_OP_UPDATE);
-	LOG_TEST_RET(ctx, rv, "No authorisation to store private key");
+	if (rv < 0) {
+		sc_file_free(file);
+		LOG_TEST_RET(ctx, rv, "No authorisation to store private key");
+	}
 
-	if (key_info->id.len > sizeof(update_info.id))
-		 LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
+	if (key_info->id.len > sizeof(update_info.id)) {
+		sc_file_free(file);
+		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
+	}
 
 	memset(&update_info, 0, sizeof(update_info));
 	update_info.type = SC_CARDCTL_OBERTHUR_KEY_RSA_CRT;
@@ -756,9 +813,8 @@ cosm_store_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
 	memcpy(update_info.id, key_info->id.value, update_info.id_len);
 
 	rv = sc_card_ctl(p15card->card, SC_CARDCTL_OBERTHUR_UPDATE_KEY, &update_info);
-	LOG_TEST_RET(ctx, rv, "Cannot update private key");
-
 	sc_file_free(file);
+	LOG_TEST_RET(ctx, rv, "Cannot update private key");
 
 	LOG_FUNC_RETURN(ctx, rv);
 }
@@ -803,7 +859,8 @@ cosm_emu_update_tokeninfo(struct sc_profile *profile, struct sc_pkcs15_card *p15
 {
 	struct sc_context *ctx = p15card->card->ctx;
 	struct sc_file *file = NULL;
-	int rv, flags = 0, label_len;
+	int rv, flags = 0;
+	size_t label_len;
 	unsigned char *buf = NULL;
 
 	SC_FUNC_CALLED(ctx, 1);

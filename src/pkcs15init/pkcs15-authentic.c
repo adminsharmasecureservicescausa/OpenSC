@@ -18,7 +18,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 
@@ -33,16 +33,6 @@
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
-
-#include <openssl/bn.h>
-#include <openssl/evp.h>
-#include <openssl/pem.h>
-#include <openssl/err.h>
-#include <openssl/rand.h>
-#include <openssl/sha.h>
-#include <openssl/rsa.h>
-#include <openssl/x509.h>
-#include <openssl/pkcs12.h>
 
 #include "libopensc/opensc.h"
 #include "libopensc/cardctl.h"
@@ -179,8 +169,10 @@ authentic_pkcs15_erase_card(struct sc_profile *profile, struct sc_pkcs15_card *p
 			rv = sc_pkcs15_get_objects(p15card, obj_type, objs, 32);
 			LOG_TEST_RET(ctx, rv, "Failed to get PKCS#15 objects to remove");
 
-			for (ii=0; ii<rv; ii++)
+			for (ii=0; ii<rv; ii++) {
 				sc_pkcs15_remove_object(p15card, objs[ii]);
+				sc_pkcs15_free_object(objs[ii]);
+			}
 		}
 
 		rv = sc_select_file(p15card->card, &df->path, &file);
@@ -191,13 +183,16 @@ authentic_pkcs15_erase_card(struct sc_profile *profile, struct sc_pkcs15_card *p
 		rv = sc_erase_binary(p15card->card, 0, file->size, 0);
 		if (rv == SC_ERROR_SECURITY_STATUS_NOT_SATISFIED)   {
 			rv = sc_pkcs15init_authenticate(profile, p15card, file, SC_AC_OP_UPDATE);
+			if (rv < 0)
+				sc_file_free(file);
+
 			LOG_TEST_RET(ctx, rv, "'UPDATE' authentication failed");
 
 			rv = sc_erase_binary(p15card->card, 0, file->size, 0);
 		}
-		LOG_TEST_RET(ctx, rv, "Binary erase error");
 
 		sc_file_free(file);
+		LOG_TEST_RET(ctx, rv, "Binary erase error");
 
 		profile->dirty = 1;
 	}
@@ -245,7 +240,7 @@ authentic_pkcs15_new_file(struct sc_profile *profile, struct sc_card *card,
 
 	file->id = (file->id & 0xFF00) | (num & 0xFF);
 	if (file->type != SC_FILE_TYPE_BSO)   {
-		if (file->path.len == 0)   {
+		if (file->path.len < 2) {
 			file->path.type = SC_PATH_TYPE_FILE_ID;
 			file->path.len = 2;
 		}
@@ -254,9 +249,8 @@ authentic_pkcs15_new_file(struct sc_profile *profile, struct sc_card *card,
 		file->path.count = -1;
 	}
 
-	sc_log(ctx, "file(size:%"SC_FORMAT_LEN_SIZE_T"u,type:%i/%i,id:%04X), path(type:%X,'%s')",
-	       file->size, file->type, file->ef_structure, file->id,
-	       file->path.type, sc_print_path(&file->path));
+	sc_log(ctx, "file(size:%zu,type:%i/%i,id:%04X), path(type:%X,'%s')", file->size, file->type,
+			file->ef_structure, file->id, file->path.type, sc_print_path(&file->path));
 	if (out)
 		*out = file;
 	else
@@ -530,10 +524,8 @@ authentic_pkcs15_create_key(struct sc_profile *profile, struct sc_pkcs15_card *p
 	int	 rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "create private key(keybits:%"SC_FORMAT_LEN_SIZE_T"u,usage:%X,access:%X,ref:%X)",
-	       keybits, key_info->usage, key_info->access_flags,
-	       key_info->key_reference);
+	sc_log(ctx, "create private key(keybits:%zu,usage:%X,access:%X,ref:%X)",
+			keybits, key_info->usage, key_info->access_flags, key_info->key_reference);
 	if (keybits < 1024 || keybits > 2048 || (keybits % 256))
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid RSA key size");
 
@@ -543,12 +535,15 @@ authentic_pkcs15_create_key(struct sc_profile *profile, struct sc_pkcs15_card *p
 	key_info->key_reference |= AUTHENTIC_OBJECT_REF_FLAG_LOCAL;
 
 	rv = sc_select_file(card, &file_p_prvkey->path, &parent);
+	if (rv != SC_SUCCESS)
+		sc_file_free(file_p_prvkey);
 	LOG_TEST_RET(ctx, rv, "DF for the private objects not defined");
 
 	rv = sc_pkcs15init_authenticate(profile, p15card, parent, SC_AC_OP_CRYPTO);
-	LOG_TEST_RET(ctx, rv, "SC_AC_OP_CRYPTO authentication failed for parent DF");
-
 	sc_file_free(parent);
+	if (rv != SC_SUCCESS)
+		sc_file_free(file_p_prvkey);
+	LOG_TEST_RET(ctx, rv, "SC_AC_OP_CRYPTO authentication failed for parent DF");
 
 	key_info->access_flags = SC_PKCS15_PRKEY_ACCESS_NEVEREXTRACTABLE
 		| SC_PKCS15_PRKEY_ACCESS_ALWAYSSENSITIVE
@@ -557,6 +552,7 @@ authentic_pkcs15_create_key(struct sc_profile *profile, struct sc_pkcs15_card *p
 	rv = authentic_sdo_allocate_prvkey(profile, card, key_info, &sdo);
 	if (rv != SC_SUCCESS || sdo == NULL) {
 		sc_log(ctx, "IasEcc: init SDO private key failed");
+		sc_file_free(file_p_prvkey);
 		LOG_FUNC_RETURN(ctx, rv);
 	}
 
@@ -592,7 +588,14 @@ authentic_pkcs15_create_key(struct sc_profile *profile, struct sc_pkcs15_card *p
 	rv = sc_pkcs15_allocate_object_content(ctx, object, (unsigned char *)sdo, sizeof(struct sc_authentic_sdo));
 	LOG_TEST_GOTO_ERR(ctx, rv, "Failed to allocate PrvKey SDO as object content");
 
+	sdo->file = NULL;
+
 err:
+	if (rv != SC_SUCCESS) {
+		if (sdo == NULL || sdo->file != file_p_prvkey)
+			sc_file_free(file_p_prvkey);
+		authentic_free_sdo_data(sdo);
+	}
 	free(sdo);
 	LOG_FUNC_RETURN(ctx, rv);
 }
@@ -616,10 +619,8 @@ authentic_pkcs15_generate_key(struct sc_profile *profile, sc_pkcs15_card_t *p15c
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "generate key(bits:%"SC_FORMAT_LEN_SIZE_T"u,path:%s,AuthID:%s\n",
-	       keybits, sc_print_path(&key_info->path),
-	       sc_pkcs15_print_id(&object->auth_id));
+	sc_log(ctx, "generate key(bits:%zu,path:%s,AuthID:%s",
+			keybits, sc_print_path(&key_info->path), sc_pkcs15_print_id(&object->auth_id));
 
 	if (!object->content.value || object->content.len != sizeof(struct sc_authentic_sdo))
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "Invalid PrKey SDO data");
@@ -651,7 +652,7 @@ authentic_pkcs15_generate_key(struct sc_profile *profile, sc_pkcs15_card_t *p15c
 	sdo->data.prvkey = NULL;
 
 	rv = sc_pkcs15_encode_pubkey(ctx, pubkey, &tmp, &tmp_len);
-	LOG_TEST_RET(ctx, rv, "encode public key failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "encode public key failed");
 
 	/*
 	 * Here algorithms supported by key have to be fixed, if it will be implemented
@@ -661,8 +662,9 @@ authentic_pkcs15_generate_key(struct sc_profile *profile, sc_pkcs15_card_t *p15c
 	authentic_free_sdo_data(sdo);
 
 	rv = sc_pkcs15_allocate_object_content(ctx, object, tmp, tmp_len);
-	LOG_TEST_RET(ctx, rv, "Failed to allocate public key as object content");
+	LOG_TEST_GOTO_ERR(ctx, rv, "Failed to allocate public key as object content");
 
+err:
 	free(tmp);
 	LOG_FUNC_RETURN(ctx, rv);
 }
@@ -680,18 +682,27 @@ authentic_pkcs15_store_key(struct sc_profile *profile, struct sc_pkcs15_card *p1
 	struct sc_pkcs15_prkey_info *key_info = (struct sc_pkcs15_prkey_info *) object->data;
 	size_t keybits = key_info->modulus_length;
 	struct sc_authentic_sdo *sdo;
+	struct sc_pkcs15_prkey_rsa *rsa;
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "Store IAS/ECC key(keybits:%"SC_FORMAT_LEN_SIZE_T"u,AuthID:%s,path:%s)",
-	       keybits, sc_pkcs15_print_id(&object->auth_id),
-	       sc_print_path(&key_info->path));
+	sc_log(ctx, "Store IAS/ECC key(keybits:%zu,AuthID:%s,path:%s)",
+			keybits, sc_pkcs15_print_id(&object->auth_id), sc_print_path(&key_info->path));
 
 	if (!object->content.value || object->content.len != sizeof(struct sc_authentic_sdo))
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "Invalid PrKey SDO data");
 	else if (keybits < 1024 || keybits > 2048 || (keybits % 256))
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid RSA key size");
+
+	if (object->type != SC_PKCS15_TYPE_PRKEY_RSA || !prvkey || prvkey->algorithm != SC_ALGORITHM_RSA)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Authentic supports RSA keys only");
+
+	rsa = &prvkey->u.rsa;
+	if (!rsa->p.len || !rsa->p.data || !rsa->q.len || !rsa->q.data ||
+			!rsa->iqmp.len || !rsa->iqmp.data || !rsa->dmp1.len || !rsa->dmp1.data ||
+			!rsa->dmq1.len || !rsa->dmq1.data || !rsa->modulus.len || !rsa->modulus.data ||
+			!rsa->exponent.len || !rsa->exponent.data)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Incomplete RSA key components");
 
 	key_info->access_flags &= ~SC_PKCS15_PRKEY_ACCESS_LOCAL;
 
@@ -709,11 +720,11 @@ authentic_pkcs15_store_key(struct sc_profile *profile, struct sc_pkcs15_card *p1
 
 	card->caps &= ~SC_CARD_CAP_USE_FCI_AC;
 	rv = sc_pkcs15init_authenticate(profile, p15card, sdo->file, SC_AC_OP_UPDATE);
-	LOG_TEST_RET(ctx, rv, "SC_AC_OP_GENERATE authentication failed");
+	if (rv == SC_SUCCESS) {
+		rv = sc_card_ctl(card, SC_CARDCTL_AUTHENTIC_SDO_STORE, sdo);
+	}
 
-	rv = sc_card_ctl(card, SC_CARDCTL_AUTHENTIC_SDO_STORE, sdo);
-	LOG_TEST_RET(ctx, rv, "store IAS SDO PRIVATE KEY failed");
-
+	sdo->data.prvkey = NULL;
 	authentic_free_sdo_data(sdo);
 	sc_pkcs15_free_object_content(object);
 
@@ -732,8 +743,7 @@ authentic_pkcs15_delete_rsa_sdo (struct sc_profile *profile, struct sc_pkcs15_ca
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "delete SDO RSA key (ref:%i,size:%"SC_FORMAT_LEN_SIZE_T"u)",
-	       key_info->key_reference, key_info->modulus_length);
+	sc_log(ctx, "delete SDO RSA key (ref:%i,size:%zu)", key_info->key_reference, key_info->modulus_length);
 
 	rv = authentic_pkcs15_new_file(profile, p15card->card, SC_PKCS15_TYPE_PRKEY_RSA, key_info->key_reference, &file);
 	LOG_TEST_GOTO_ERR(ctx, rv, "PRKEY_RSA instantiation file error");
@@ -852,19 +862,22 @@ authentic_emu_update_tokeninfo(struct sc_profile *profile, struct sc_pkcs15_card
 	struct sc_file *file = NULL;
 	struct sc_path path;
 	unsigned char buffer[8];
-	int rv,len;
+	int rv;
+	size_t len;
 
-        sc_format_path(AUTHENTIC_CACHE_TIMESTAMP_PATH, &path);
-        rv = sc_select_file(p15card->card, &path, &file);
-        if (!rv)   {
+	sc_format_path(AUTHENTIC_CACHE_TIMESTAMP_PATH, &path);
+	rv = sc_select_file(p15card->card, &path, &file);
+	if (!rv) {
 		rv = sc_get_challenge(p15card->card, buffer, sizeof(buffer));
-		LOG_TEST_RET(ctx, rv, "Get challenge error");
+		if (rv < 0) {
+			sc_file_free(file);
+			LOG_TEST_RET(ctx, rv, "Get challenge error");
+		}
 
 		len = file->size > sizeof(buffer) ? sizeof(buffer) : file->size;
-	        rv = sc_update_binary(p15card->card, 0, buffer, len, 0);
-		LOG_TEST_RET(ctx, rv, "Update binary error");
-
+		rv = sc_update_binary(p15card->card, 0, buffer, len, 0);
 		sc_file_free(file);
+		LOG_TEST_RET(ctx, rv, "Update binary error");
 	}
 
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);

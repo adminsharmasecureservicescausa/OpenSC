@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -33,12 +33,18 @@
 #include "ui/notify.h"
 #include "common/compat_strlcat.h"
 
+/* util.h wraps these in compile-time checking macros */
+#undef util_print_usage
+#undef util_print_usage_and_die
+
 int
 is_string_valid_atr(const char *atr_str)
 {
 	unsigned char atr[SC_MAX_ATR_SIZE];
 	size_t atr_len = sizeof(atr);
 
+	if (!atr_str)
+		return 0;
 	if (sc_hex_to_bin(atr_str, atr, &atr_len))
 		return 0;
 	if (atr_len < 2)
@@ -49,20 +55,18 @@ is_string_valid_atr(const char *atr_str)
 }
 
 int util_connect_reader (sc_context_t *ctx, sc_reader_t **reader,
-	const char *reader_id, int do_wait, int verbose)
+	const char *reader_id, int do_wait)
 {
 	struct sc_reader *found = NULL;
 	int r;
+
+	if (!reader)
+		return SC_ERROR_INVALID_ARGUMENTS;
 
 	setbuf(stderr, NULL);
 	setbuf(stdout, NULL);
 
 	sc_notify_init();
-
-	if (verbose) {
-		ctx->debug = verbose;
-		sc_ctx_log_to_file(ctx, "stderr");
-	}
 
 	if (do_wait) {
 		unsigned int event = 0;
@@ -137,17 +141,17 @@ int util_connect_reader (sc_context_t *ctx, sc_reader_t **reader,
 			}
 			else   {
 				char *endptr = NULL;
-				unsigned int num;
+				long num;
 
 				errno = 0;
 				num = strtol(reader_id, &endptr, 0);
 				if (!errno && endptr && *endptr == '\0')
-					*reader = sc_ctx_get_reader(ctx, num);
+					*reader = sc_ctx_get_reader(ctx, (unsigned)num);
 				else
 					*reader = sc_ctx_get_reader_by_name(ctx, reader_id);
 			}
 		}
-autofound:
+	autofound:
 		if (!(*reader)) {
 			fprintf(stderr, "Reader \"%s\" not found (%d reader(s) detected)\n",
 					reader_id, sc_ctx_get_reader_count(ctx));
@@ -163,16 +167,19 @@ autofound:
 }
 int
 util_connect_card_ex(sc_context_t *ctx, sc_card_t **cardp,
-		 const char *reader_id, int do_wait, int do_lock, int verbose)
+		 const char *reader_id, int do_wait, int do_lock)
 {
 	struct sc_reader *reader = NULL;
 	struct sc_card *card = NULL;
 	int r;
 
-	r = util_connect_reader(ctx, &reader, reader_id, do_wait, verbose);
+	if (!cardp)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
+	r = util_connect_reader(ctx, &reader, reader_id, do_wait);
 	if(r)
 		return r;
-	if (verbose)
+	if (ctx->debug)
 		printf("Connecting to card in reader %s...\n", reader->name);
 	r = sc_connect_card(reader, &card);
 	if (r < 0) {
@@ -180,7 +187,7 @@ util_connect_card_ex(sc_context_t *ctx, sc_card_t **cardp,
 		return r;
 	}
 
-	if (verbose)
+	if (ctx->debug)
 		printf("Using card driver %s.\n", card->driver->name);
 
 	if (do_lock) {
@@ -198,14 +205,17 @@ util_connect_card_ex(sc_context_t *ctx, sc_card_t **cardp,
 
 int
 util_connect_card(sc_context_t *ctx, sc_card_t **cardp,
-		 const char *reader_id, int do_wait, int verbose)
+		 const char *reader_id, int do_wait)
 {
-	return util_connect_card_ex(ctx, cardp, reader_id, do_wait, 1, verbose);
+	return util_connect_card_ex(ctx, cardp, reader_id, do_wait, 1);
 }
 
-void util_print_binary(FILE *f, const u8 *buf, int count)
+void util_print_binary(FILE *f, const u8 *buf, size_t count)
 {
-	int i;
+	size_t i;
+
+	if (!f || (!buf && count > 0))
+		return;
 
 	for (i = 0; i < count; i++) {
 		unsigned char c = buf[i];
@@ -219,9 +229,12 @@ void util_print_binary(FILE *f, const u8 *buf, int count)
 	(void) fflush(f);
 }
 
-void util_hex_dump(FILE *f, const u8 *in, int len, const char *sep)
+void util_hex_dump(FILE *f, const u8 *in, size_t len, const char *sep)
 {
-	int i;
+	size_t i;
+
+	if (!f || (!in && len > 0))
+		return;
 
 	for (i = 0; i < len; i++) {
 		if (sep != NULL && i)
@@ -234,7 +247,10 @@ void util_hex_dump_asc(FILE *f, const u8 *in, size_t count, int addr)
 {
 	int lines = 0;
 
- 	while (count) {
+	if (!f || (!in && count > 0))
+		return;
+
+	while (count) {
 		char ascbuf[17];
 		size_t i;
 
@@ -260,11 +276,14 @@ void util_hex_dump_asc(FILE *f, const u8 *in, size_t count, int addr)
 }
 
 void
-util_print_usage(const char *app_name, const struct option options[],
-	const char *option_help[], const char *args)
+util_print_usage_internal(const char *app_name, const struct option options[],
+		const char *option_help[], const char *args)
 {
 	int i;
 	int header_shown = 0;
+
+	if (!app_name || !options || !option_help)
+		return;
 
 	if (args)
 		printf("Usage: %s [OPTIONS] %s\n", app_name, args);
@@ -272,7 +291,7 @@ util_print_usage(const char *app_name, const struct option options[],
 		printf("Usage: %s [OPTIONS]\n", app_name);
 
 	for (i = 0; options[i].name; i++) {
-		char buf[40];
+		char buf[128];
 		const char *arg_str;
 
 		/* Skip "hidden" options */
@@ -295,9 +314,9 @@ util_print_usage(const char *app_name, const struct option options[],
 		}
 		if (isascii(options[i].val) &&
 		    isprint(options[i].val) && !isspace(options[i].val))
-			sprintf(buf, "-%c, --%s%s", options[i].val, options[i].name, arg_str);
+			snprintf(buf, sizeof(buf), "-%c, --%s%s", options[i].val, options[i].name, arg_str);
 		else
-			sprintf(buf, "    --%s%s", options[i].name, arg_str);
+			snprintf(buf, sizeof(buf), "    --%s%s", options[i].name, arg_str);
 
 		/* print the line - wrap if necessary */
 		if (strlen(buf) > 28) {
@@ -309,10 +328,10 @@ util_print_usage(const char *app_name, const struct option options[],
 }
 
 NORETURN void
-util_print_usage_and_die(const char *app_name, const struct option options[],
-	const char *option_help[], const char *args)
+util_print_usage_and_die_internal(const char *app_name, const struct option options[],
+		const char *option_help[], const char *args)
 {
-	util_print_usage(app_name, options, option_help, args);
+	util_print_usage_internal(app_name, options, option_help, args);
 	exit(2);
 }
 
@@ -338,8 +357,9 @@ int util_list_card_drivers(const sc_context_t *ctx)
 
 const char * util_acl_to_str(const sc_acl_entry_t *e)
 {
-	static char line[80], buf[20];
+	static char line[80], buf[64];
 	unsigned int acl;
+	size_t linelen;
 
 	if (e == NULL)
 		return "N/A";
@@ -351,13 +371,16 @@ const char * util_acl_to_str(const sc_acl_entry_t *e)
 		case SC_AC_UNKNOWN:
 			return "N/A";
 		case SC_AC_NEVER:
-			return "NEVR";
+			strcpy(buf, "NEVR");
+			break;
 		case SC_AC_NONE:
-			return "NONE";
+			strcpy(buf, "NONE");
+			break;
 		case SC_AC_CHV:
-			strcpy(buf, "CHV");
 			if (e->key_ref != SC_AC_KEY_REF_NONE)
-				sprintf(buf + 3, "%d", e->key_ref);
+				snprintf(buf, sizeof(buf), "CHV%d", e->key_ref);
+			else
+				strcpy(buf, "CHV");
 			break;
 		case SC_AC_TERM:
 			strcpy(buf, "TERM");
@@ -366,24 +389,28 @@ const char * util_acl_to_str(const sc_acl_entry_t *e)
 			strcpy(buf, "PROT");
 			break;
 		case SC_AC_AUT:
-			strcpy(buf, "AUTH");
 			if (e->key_ref != SC_AC_KEY_REF_NONE)
-				sprintf(buf + 4, "%d", e->key_ref);
+				snprintf(buf, sizeof(buf), "AUTH%d", e->key_ref);
+			else
+				strcpy(buf, "AUTH");
 			break;
 		case SC_AC_SEN:
-			strcpy(buf, "Sec.Env. ");
 			if (e->key_ref != SC_AC_KEY_REF_NONE)
-				sprintf(buf + 3, "#%d", e->key_ref);
+				snprintf(buf, sizeof(buf), "Sec.Env. #%d", e->key_ref);
+			else
+				strcpy(buf, "Sec.Env. ");
 			break;
 		case SC_AC_SCB:
-			strcpy(buf, "Sec.ControlByte ");
 			if (e->key_ref != SC_AC_KEY_REF_NONE)
-				sprintf(buf + 3, "Ox%X", e->key_ref);
+				snprintf(buf, sizeof(buf), "Sec.ControlByte 0x%X", e->key_ref);
+			else
+				strcpy(buf, "Sec.ControlByte ");
 			break;
 		case SC_AC_IDA:
-			strcpy(buf, "PKCS#15 AuthID ");
 			if (e->key_ref != SC_AC_KEY_REF_NONE)
-				sprintf(buf + 3, "#%d", e->key_ref);
+				snprintf(buf, sizeof(buf), "PKCS#15 AuthID #%d", e->key_ref);
+			else
+				strcpy(buf, "PKCS#15 AuthID ");
 			break;
 		default:
 			strcpy(buf, "????");
@@ -394,7 +421,9 @@ const char * util_acl_to_str(const sc_acl_entry_t *e)
 		e = e->next;
 	}
 	line[(sizeof line)-1] = '\0'; /* make sure it's NUL terminated */
-	line[strlen(line)-1] = 0; /* get rid of trailing space */
+	linelen = strlen(line);
+	if (linelen > 0 && line[linelen - 1] == ' ')
+		line[linelen - 1] = 0; /* get rid of trailing space */
 	return line;
 }
 
@@ -447,14 +476,23 @@ util_getpass (char **lineptr, size_t *len, FILE *stream)
 	int ch = 0;
 #ifndef _WIN32
 	struct termios old, new;
+#endif
 
-	fflush(stdout);
-	if (tcgetattr (fileno (stdout), &old) != 0)
+	if (!lineptr)
 		return -1;
+
+#ifndef _WIN32
+	fflush(stdout);
+	if (tcgetattr (fileno (stdout), &old) != 0) {
+		fprintf(stderr, "\nWARNING: not prompting for input, because stdout is not a TTY\n");
+		return -1;
+	}
 	new = old;
 	new.c_lflag &= ~ECHO;
-	if (tcsetattr (fileno (stdout), TCSAFLUSH, &new) != 0)
+	if (tcsetattr (fileno (stdout), TCSAFLUSH, &new) != 0) {
+		fprintf(stderr, "\nWARNING: not prompting for input, because echo cannot be disabled\n");
 		return -1;
+	}
 #endif
 
 	buf = calloc(1, MAX_PASS_SIZE);
@@ -497,19 +535,26 @@ util_getpass (char **lineptr, size_t *len, FILE *stream)
 		if (len)
 			*len = MAX_PASS_SIZE;
 	}
-	return i;
+	return (int)i;
 }
 
 size_t
 util_get_pin(const char *input, const char **pin)
 {
-	size_t inputlen = strlen(input);
+	size_t inputlen;
 	size_t pinlen = 0;
 
-	if(inputlen > 4 && strncasecmp(input, "env:", 4) == 0) {
+	if (!input || !pin) {
+		return 0;
+	}
+	inputlen = strlen(input);
+
+	if (inputlen > 4 && strncasecmp(input, "env:", 4) == 0) {
 		// Get a PIN from a environment variable
 		*pin = getenv(input + 4);
 		pinlen = *pin ? strlen(*pin) : 0;
+	} else if (inputlen > 5 && strncasecmp(input, "file:", 5) == 0) {
+		fprintf(stderr, "Reading PIN from file not supported!\n");
 	} else {
 		//Just use the input
 		*pin = input;

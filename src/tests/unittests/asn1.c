@@ -23,6 +23,28 @@
 #include "libopensc/log.c"
 #include "libopensc/asn1.c"
 
+static void
+torture_asn1_read_tag_eoc(void **state)
+{
+	const u8 inputs[] = {0x00, 0xff};
+	size_t i;
+
+	for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+		const u8 *p = &inputs[i];
+		unsigned int cla = 0xdeadbeefU;
+		unsigned int tag = 0xdeadbeefU;
+		size_t taglen = (size_t)-1;
+		int rv;
+
+		rv = sc_asn1_read_tag(&p, 1, &cla, &tag, &taglen);
+		assert_int_equal(rv, SC_SUCCESS);
+		assert_null(p);
+		assert_int_equal(cla, SC_ASN1_TAG_UNIVERSAL);
+		assert_int_equal(tag, SC_ASN1_TAG_EOC);
+		assert_int_equal(taglen, 0);
+	}
+}
+
 /* The last argument is an OID value */
 #define TORTURE_OID(name, asn1_data, ...) \
 	static void torture_asn1_oid_## name (void **state) \
@@ -103,6 +125,72 @@ TORTURE_OID_ERROR(last_32b_overflow, "\x55\x04\x88\x80\x80\x80\x00", SC_ERROR_NO
 TORTURE_OID_ERROR(first_32b_overflow, "\x88\x80\x80\x80\x50\x04\x03", SC_ERROR_NOT_SUPPORTED)
 /* TODO SC_MAX_OBJECT_ID_OCTETS */
 
+/* sc_format_oid() reads an OID written as dotted decimal text */
+#define TORTURE_FORMAT_OID(name, text, ...) \
+	static void torture_format_oid_##name(void **state) \
+	{ \
+		struct sc_object_id ref_oid = {{__VA_ARGS__}}; \
+		struct sc_object_id oid, decoded; \
+		u8 *buf = NULL; \
+		size_t buflen = 0; \
+\
+		assert_int_equal(sc_format_oid(&oid, text), SC_SUCCESS); \
+		assert_int_equal(sc_compare_oid(&ref_oid, &oid), 1); \
+		/* What is read from text can be written as DER and read again */ \
+		assert_int_equal(sc_asn1_encode_object_id(&buf, &buflen, &oid), SC_SUCCESS); \
+		assert_int_equal(sc_asn1_decode_object_id(buf, buflen, &decoded), SC_SUCCESS); \
+		assert_int_equal(sc_compare_oid(&oid, &decoded), 1); \
+		free(buf); \
+	}
+#define TORTURE_FORMAT_OID_ERROR(name, text) \
+	static void torture_format_oid_##name(void **state) \
+	{ \
+		struct sc_object_id oid; \
+\
+		assert_int_equal(sc_format_oid(&oid, text), SC_ERROR_INVALID_ARGUMENTS); \
+		assert_int_equal(sc_valid_oid(&oid), 0); \
+	}
+
+TORTURE_FORMAT_OID(ecpubkey, "1.2.840.10045.2.1", 1, 2, 840, 10045, 2, 1, -1)
+/* An arc of 0 is one digit: first, in the middle and last */
+TORTURE_FORMAT_OID(zero_arcs, "0.1.0.2.0", 0, 1, 0, 2, 0, -1)
+/* As many arcs as sc_asn1_decode_object_id() takes */
+TORTURE_FORMAT_OID(max_arcs, "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15",
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, -1)
+#if INT_MAX == 2147483647
+TORTURE_FORMAT_OID(int_max, "2.5.4.2147483647", 2, 5, 4, 2147483647, -1)
+#endif
+
+/* Negative tests */
+/* More arcs than sc_asn1_decode_object_id() takes */
+TORTURE_FORMAT_OID_ERROR(too_many_arcs, "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15.16")
+TORTURE_FORMAT_OID_ERROR(too_many_arcs_dot, "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15.16.")
+TORTURE_FORMAT_OID_ERROR(far_too_many_arcs, "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15.16.17")
+/* Arcs that do not fit an int */
+TORTURE_FORMAT_OID_ERROR(int_overflow, "2.5.4.2147483648")
+TORTURE_FORMAT_OID_ERROR(uint_overflow, "2.5.4.4294967297")
+TORTURE_FORMAT_OID_ERROR(long_overflow, "2.5.4.99999999999999999999")
+/* Arcs that are not decimal numbers */
+TORTURE_FORMAT_OID_ERROR(empty_first, ".1.2")
+TORTURE_FORMAT_OID_ERROR(empty_middle, "1..2")
+TORTURE_FORMAT_OID_ERROR(empty_last, "1.2.")
+TORTURE_FORMAT_OID_ERROR(max_arcs_dot, "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15.")
+TORTURE_FORMAT_OID_ERROR(sign_first, "+1.2.3")
+TORTURE_FORMAT_OID_ERROR(minus_first, "-2.5")
+TORTURE_FORMAT_OID_ERROR(space_first, " 1.2.3")
+TORTURE_FORMAT_OID_ERROR(sign_later, "1.+2")
+TORTURE_FORMAT_OID_ERROR(minus_later, "1.-2")
+TORTURE_FORMAT_OID_ERROR(space_later, "1. 2")
+TORTURE_FORMAT_OID_ERROR(empty, "")
+/* Text after the last arc */
+TORTURE_FORMAT_OID_ERROR(letter_last, "1.2.3x")
+TORTURE_FORMAT_OID_ERROR(space_last, "1.2.3 ")
+/* Arcs with leading zeros */
+TORTURE_FORMAT_OID_ERROR(zero_led_first, "01.2.3")
+TORTURE_FORMAT_OID_ERROR(zero_led_middle, "1.02.3")
+TORTURE_FORMAT_OID_ERROR(zero_led_last, "1.2.03")
+TORTURE_FORMAT_OID_ERROR(zeros_arc, "1.00.3")
+
 #define TORTURE_INTEGER(name, asn1_data, int_value) \
 	static void torture_asn1_integer_## name (void **state) \
 	{ \
@@ -160,7 +248,7 @@ TORTURE_INTEGER(min2, "\x80\x00", -32768)
 
 #if INT_MAX == 2147483647
 TORTURE_INTEGER(max4, "\x7F\xFF\xFF\xFF", 2147483647)
-TORTURE_INTEGER(min4, "\x80\x00\x00\x00", -2147483648)
+TORTURE_INTEGER(min4, "\x80\x00\x00\x00", INT_MIN)
 #else
 TORTURE_INTEGER_ERROR(max4, "\x7F\xFF\xFF\xFF", SC_ERROR_NOT_SUPPORTED)
 TORTURE_INTEGER_ERROR(min4, "\x80\x00\x00\x00", SC_ERROR_NOT_SUPPORTED)
@@ -267,7 +355,7 @@ static void torture_asn1_decode_entry_octet_string_empty(void **state)
 {
 	sc_context_t *ctx = *state;
 	/* Skipped the Tag and Length (0x04, 0x00) */
-	const u8 octet_string[0] = {};
+	const u8 octet_string[1] = {0};
 	struct sc_asn1_entry asn1_struct[2] = {
 		{ "direct",     SC_ASN1_OCTET_STRING, SC_ASN1_CTX | SC_ASN1_CONS, SC_ASN1_ALLOC, NULL, NULL },
 		{ NULL, 0, 0, 0, NULL, NULL }
@@ -304,6 +392,7 @@ static void torture_asn1_decode_entry_octet_string_short(void **state)
 	assert_int_equal(rv, SC_SUCCESS);
 	assert_int_equal(resultlen, sizeof(octet_string));
 	assert_memory_equal(result, octet_string, resultlen);
+	free(result);
 }
 
 /* In case of we expect UNSIGNED value from this, the parser already takes
@@ -329,6 +418,7 @@ static void torture_asn1_decode_entry_octet_string_unsigned(void **state)
 	assert_int_equal(rv, SC_SUCCESS);
 	assert_int_equal(resultlen, sizeof(octet_string) -1);
 	assert_memory_equal(result, octet_string + 1, resultlen);
+	free(result);
 }
 
 static void torture_asn1_decode_entry_octet_string_pre_allocated(void **state)
@@ -415,6 +505,7 @@ static void torture_asn1_decode_entry_bit_string_short(void **state)
 	assert_int_equal(rv, SC_SUCCESS);
 	assert_int_equal(resultlen, 8);
 	assert_memory_equal(exp_result, result, resultlen/8);
+	free(result);
 }
 
 /* This modification does not invert the bit order */
@@ -437,6 +528,7 @@ static void torture_asn1_decode_entry_bit_string_ni(void **state)
 	assert_int_equal(rv, SC_SUCCESS);
 	assert_int_equal(resultlen, 8);
 	assert_memory_equal(bit_string + 1, result, resultlen/8);
+	free(result);
 }
 
 static void torture_asn1_put_tag_short(void **state)
@@ -592,12 +684,205 @@ static void torture_asn1_encode_simple(void **state)
 	/* Context is not needed */
 	rv = sc_asn1_encode(NULL, asn1, &outptr, &outlen);
 	assert_int_equal(rv, SC_SUCCESS);
+	free(outptr);
+}
+
+/*
+ * Tests for SC_ASN1_OPTIONAL on SC_ASN1_CHOICE entries.
+ *
+ * Schema used in the first four tests (outer has three entries):
+ *   before  INTEGER          mandatory
+ *   choice  CHOICE(NULL|OID) optional in tests 1,2,4; mandatory in test 3
+ *   after   INTEGER          mandatory
+ *
+ * The end-of-stream test (test 5) omits the "after" field.
+ */
+static void
+torture_asn1_decode_optional_choice_absent(void **state)
+{
+	sc_context_t *ctx = *state;
+	// clang-format off
+	struct sc_asn1_entry choice_alts[3] = {
+		{ "null_alt",   SC_ASN1_NULL,   SC_ASN1_TAG_NULL,   0, NULL, NULL },
+		{ "object_alt", SC_ASN1_OBJECT, SC_ASN1_TAG_OBJECT, 0, NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	struct sc_asn1_entry outer[4] = {
+		{ "before", SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, 0,                NULL, NULL },
+		{ "choice", SC_ASN1_CHOICE,  0,                   SC_ASN1_OPTIONAL, NULL, NULL },
+		{ "after",  SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, 0,                NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	// clang-format on
+	/* INTEGER(1), no CHOICE tag, INTEGER(2) */
+	const u8 data[] = {0x02, 0x01, 0x01, 0x02, 0x01, 0x02};
+	int before = 0, after = 0;
+	int rv;
+
+	sc_format_asn1_entry(&outer[0], &before, NULL, 0);
+	sc_format_asn1_entry(&outer[1], choice_alts, NULL, 0);
+	sc_format_asn1_entry(&outer[2], &after, NULL, 0);
+
+	rv = sc_asn1_decode(ctx, outer, data, sizeof(data), NULL, NULL);
+	assert_int_equal(rv, SC_SUCCESS);
+	assert_int_equal(before, 1);
+	assert_int_equal(after, 2);
+	assert_false(choice_alts[0].flags & SC_ASN1_PRESENT);
+	assert_false(choice_alts[1].flags & SC_ASN1_PRESENT);
+}
+
+static void
+torture_asn1_decode_optional_choice_present(void **state)
+{
+	sc_context_t *ctx = *state;
+	struct sc_object_id oid_val;
+	// clang-format off
+	struct sc_asn1_entry choice_alts[3] = {
+		{ "null_alt",   SC_ASN1_NULL,   SC_ASN1_TAG_NULL,   0, NULL, NULL },
+		{ "object_alt", SC_ASN1_OBJECT, SC_ASN1_TAG_OBJECT, 0, NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	struct sc_asn1_entry outer[4] = {
+		{ "before", SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, 0,                NULL, NULL },
+		{ "choice", SC_ASN1_CHOICE,  0,                   SC_ASN1_OPTIONAL, NULL, NULL },
+		{ "after",  SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, 0,                NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	// clang-format on
+	/* INTEGER(1), OID {1.2} (0x06 0x01 0x2a — matches second CHOICE alternative), INTEGER(2) */
+	const u8 data[] = {0x02, 0x01, 0x01, 0x06, 0x01, 0x2a, 0x02, 0x01, 0x02};
+	int before = 0, after = 0;
+	int rv;
+
+	sc_format_asn1_entry(&choice_alts[1], &oid_val, NULL, 0);
+	sc_format_asn1_entry(&outer[0], &before, NULL, 0);
+	sc_format_asn1_entry(&outer[1], choice_alts, NULL, 0);
+	sc_format_asn1_entry(&outer[2], &after, NULL, 0);
+
+	rv = sc_asn1_decode(ctx, outer, data, sizeof(data), NULL, NULL);
+	assert_int_equal(rv, SC_SUCCESS);
+	assert_int_equal(before, 1);
+	assert_int_equal(after, 2);
+	assert_false(choice_alts[0].flags & SC_ASN1_PRESENT);
+	assert_true(choice_alts[1].flags & SC_ASN1_PRESENT);
+	assert_int_equal(oid_val.value[0], 1);
+	assert_int_equal(oid_val.value[1], 2);
+}
+
+static void
+torture_asn1_decode_mandatory_choice_absent(void **state)
+{
+	sc_context_t *ctx = *state;
+	// clang-format off
+	struct sc_asn1_entry choice_alts[3] = {
+		{ "null_alt",   SC_ASN1_NULL,   SC_ASN1_TAG_NULL,   0, NULL, NULL },
+		{ "object_alt", SC_ASN1_OBJECT, SC_ASN1_TAG_OBJECT, 0, NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	struct sc_asn1_entry outer[4] = {
+		{ "before", SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, 0, NULL, NULL },
+		{ "choice", SC_ASN1_CHOICE,  0,                   0, NULL, NULL }, /* NOT optional */
+		{ "after",  SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, 0, NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	// clang-format on
+	/* INTEGER(1), no CHOICE tag, INTEGER(2) — CHOICE is mandatory so this must fail */
+	const u8 data[] = {0x02, 0x01, 0x01, 0x02, 0x01, 0x02};
+	int before = 0, after = 0;
+	int rv;
+
+	sc_format_asn1_entry(&outer[0], &before, NULL, 0);
+	sc_format_asn1_entry(&outer[1], choice_alts, NULL, 0);
+	sc_format_asn1_entry(&outer[2], &after, NULL, 0);
+
+	rv = sc_asn1_decode(ctx, outer, data, sizeof(data), NULL, NULL);
+	assert_int_equal(rv, SC_ERROR_ASN1_OBJECT_NOT_FOUND);
+	assert_int_equal(before, 1);
+	assert_int_equal(after, 0);
+	assert_false(choice_alts[0].flags & SC_ASN1_PRESENT);
+	assert_false(choice_alts[1].flags & SC_ASN1_PRESENT);
+}
+
+static void
+torture_asn1_decode_optional_choice_malformed(void **state)
+{
+	sc_context_t *ctx = *state;
+	struct sc_object_id oid_val;
+	// clang-format off
+	struct sc_asn1_entry choice_alts[3] = {
+		{ "null_alt",   SC_ASN1_NULL,   SC_ASN1_TAG_NULL,   0, NULL, NULL },
+		{ "object_alt", SC_ASN1_OBJECT, SC_ASN1_TAG_OBJECT, 0, NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	struct sc_asn1_entry outer[4] = {
+		{ "before", SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, 0,                NULL, NULL },
+		{ "choice", SC_ASN1_CHOICE,  0,                   SC_ASN1_OPTIONAL, NULL, NULL },
+		{ "after",  SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, 0,                NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	// clang-format on
+	/* INTEGER(1), OID tag with malformed content (0x81 has the multi-byte continuation
+	 * bit set but no following byte), INTEGER(2).  A real storage pointer is required on
+	 * the OID alternative: with parm=NULL asn1_decode_entry skips content validation and
+	 * the TLV is silently consumed.  With parm set, sc_asn1_decode_object_id returns an
+	 * error; the inner decoder exits before writing back p/left, so the optional CHOICE
+	 * swallows the error and the position is unchanged.  "after" then sees 0x06 (OID tag)
+	 * where INTEGER (0x02) was expected → SC_ERROR_ASN1_OBJECT_NOT_FOUND. */
+	const u8 data[] = {0x02, 0x01, 0x01, 0x06, 0x01, 0x81, 0x02, 0x01, 0x02};
+	int before = 0, after = 0;
+	int rv;
+
+	sc_format_asn1_entry(&choice_alts[1], &oid_val, NULL, 0);
+	sc_format_asn1_entry(&outer[0], &before, NULL, 0);
+	sc_format_asn1_entry(&outer[1], choice_alts, NULL, 0);
+	sc_format_asn1_entry(&outer[2], &after, NULL, 0);
+
+	rv = sc_asn1_decode(ctx, outer, data, sizeof(data), NULL, NULL);
+	assert_int_equal(rv, SC_ERROR_ASN1_OBJECT_NOT_FOUND);
+	assert_int_equal(before, 1);
+	assert_int_equal(after, 0);
+	assert_false(choice_alts[0].flags & SC_ASN1_PRESENT);
+	assert_false(choice_alts[1].flags & SC_ASN1_PRESENT);
+}
+
+static void
+torture_asn1_decode_optional_choice_end_of_stream(void **state)
+{
+	sc_context_t *ctx = *state;
+	// clang-format off
+	struct sc_asn1_entry choice_alts[3] = {
+		{ "null_alt",   SC_ASN1_NULL,   SC_ASN1_TAG_NULL,   0, NULL, NULL },
+		{ "object_alt", SC_ASN1_OBJECT, SC_ASN1_TAG_OBJECT, 0, NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	struct sc_asn1_entry outer[3] = {
+		{ "before", SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, 0,                NULL, NULL },
+		{ "choice", SC_ASN1_CHOICE,  0,                   SC_ASN1_OPTIONAL, NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	// clang-format on
+	/* INTEGER(1) only — stream ends before the optional CHOICE */
+	const u8 data[] = {0x02, 0x01, 0x01};
+	int before = 0;
+	int rv;
+
+	sc_format_asn1_entry(&outer[0], &before, NULL, 0);
+	sc_format_asn1_entry(&outer[1], choice_alts, NULL, 0);
+
+	rv = sc_asn1_decode(ctx, outer, data, sizeof(data), NULL, NULL);
+	assert_int_equal(rv, SC_SUCCESS);
+	assert_int_equal(before, 1);
+	assert_false(choice_alts[0].flags & SC_ASN1_PRESENT);
+	assert_false(choice_alts[1].flags & SC_ASN1_PRESENT);
 }
 
 int main(void)
 {
 	int rc;
+	// clang-format off
 	struct CMUnitTest tests[] = {
+		/* read_tag() */
+		cmocka_unit_test(torture_asn1_read_tag_eoc),
 		/* INTEGER */
 		cmocka_unit_test(torture_asn1_integer_zero),
 		cmocka_unit_test(torture_asn1_integer_one),
@@ -627,6 +912,36 @@ int main(void)
 		cmocka_unit_test(torture_asn1_oid_first_32b_overflow),
 		cmocka_unit_test(torture_asn1_oid_non_minimal),
 		cmocka_unit_test(torture_asn1_oid_non_minimal_second),
+		/* OBJECT ID from text */
+		cmocka_unit_test(torture_format_oid_ecpubkey),
+		cmocka_unit_test(torture_format_oid_zero_arcs),
+		cmocka_unit_test(torture_format_oid_max_arcs),
+#if INT_MAX == 2147483647
+		cmocka_unit_test(torture_format_oid_int_max),
+#endif
+		cmocka_unit_test(torture_format_oid_too_many_arcs),
+		cmocka_unit_test(torture_format_oid_too_many_arcs_dot),
+		cmocka_unit_test(torture_format_oid_far_too_many_arcs),
+		cmocka_unit_test(torture_format_oid_int_overflow),
+		cmocka_unit_test(torture_format_oid_uint_overflow),
+		cmocka_unit_test(torture_format_oid_long_overflow),
+		cmocka_unit_test(torture_format_oid_empty_first),
+		cmocka_unit_test(torture_format_oid_empty_middle),
+		cmocka_unit_test(torture_format_oid_empty_last),
+		cmocka_unit_test(torture_format_oid_max_arcs_dot),
+		cmocka_unit_test(torture_format_oid_sign_first),
+		cmocka_unit_test(torture_format_oid_minus_first),
+		cmocka_unit_test(torture_format_oid_space_first),
+		cmocka_unit_test(torture_format_oid_sign_later),
+		cmocka_unit_test(torture_format_oid_minus_later),
+		cmocka_unit_test(torture_format_oid_space_later),
+		cmocka_unit_test(torture_format_oid_empty),
+		cmocka_unit_test(torture_format_oid_letter_last),
+		cmocka_unit_test(torture_format_oid_space_last),
+		cmocka_unit_test(torture_format_oid_zero_led_first),
+		cmocka_unit_test(torture_format_oid_zero_led_middle),
+		cmocka_unit_test(torture_format_oid_zero_led_last),
+		cmocka_unit_test(torture_format_oid_zeros_arc),
 		/* BIT FIELD */
 		cmocka_unit_test(torture_asn1_bit_field_zero),
 		cmocka_unit_test(torture_asn1_bit_field_one),
@@ -664,7 +979,19 @@ int main(void)
 		/* encode() */
 		cmocka_unit_test_setup_teardown(torture_asn1_encode_simple,
 			setup_sc_context, teardown_sc_context),
+		/* decode(): optional CHOICE */
+		cmocka_unit_test_setup_teardown(torture_asn1_decode_optional_choice_absent,
+			setup_sc_context, teardown_sc_context),
+		cmocka_unit_test_setup_teardown(torture_asn1_decode_optional_choice_present,
+			setup_sc_context, teardown_sc_context),
+		cmocka_unit_test_setup_teardown(torture_asn1_decode_mandatory_choice_absent,
+			setup_sc_context, teardown_sc_context),
+		cmocka_unit_test_setup_teardown(torture_asn1_decode_optional_choice_malformed,
+			setup_sc_context, teardown_sc_context),
+		cmocka_unit_test_setup_teardown(torture_asn1_decode_optional_choice_end_of_stream,
+			setup_sc_context, teardown_sc_context),
 	};
+	// clang-format on
 
 	rc = cmocka_run_group_tests(tests, NULL, NULL);
 	return rc;

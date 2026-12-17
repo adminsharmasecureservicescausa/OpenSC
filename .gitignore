@@ -26,6 +26,7 @@ tags
 test-driver
 .deps
 .libs
+.dirstamp
 .#*#
 .*.bak
 .*.orig
@@ -40,11 +41,11 @@ test-driver
 *.la
 *.lib
 *.lo
+*.manifest
 *.orig
 *.pdb
 *.rej
 *.u
-*.rc
 *.pc
 *~
 *.o
@@ -60,6 +61,10 @@ test-driver
 *.res
 *.ggo
 ChangeLog
+.cache
+compile_commands.json
+.dirstamp
+VERSION.mk.bak
 
 doc/tools/*-tool
 doc/tools/eidenv
@@ -70,6 +75,7 @@ doc/tools/pkcs15-init
 doc/tools/opensc-asn1
 doc/tools/opensc-notify
 doc/files/opensc.conf.5.xml
+doc/files/pkcs15-profile.5.xml
 
 etc/opensc.conf.example
 src/common/compat_getopt_main
@@ -88,31 +94,36 @@ src/tools/pkcs11-register
 src/tools/pkcs11-register.plist
 src/tools/pkcs11-register.desktop
 src/tools/opensc-asn1
+src/tools/org.opensc-project.mac.opensc-notify.plist
+src/tools/org.opensc-project.mac.pkcs11-register.plist
 
 win32/OpenSC.iss
-win32/OpenSC.wxs
-win32/winconfig.h
 win32/OpenSC.msi
 win32/OpenSC.wixobj
 win32/OpenSC.wixpdb
 
-MacOSX/build-package
-MacOSX/Distribution.xml
+MacOSX/Distribution*.xml
+MacOSX/resources/Welcome.html
 
 *.dmg
 *.pkg
-OpenSC.tokend/
 build/
 engine_pkcs11/
 libp11/
+openpace/
+kryoptic/
+softokn/
 target/
+target_startup/
 
 src/scconf/test-conf
+src/pkcs11/opensc.module
 
 src/tests/base64
 src/tests/lottery
 src/tests/p15dump
 src/tests/pintest
+src/tests/pkcs11_uri_dump
 src/tests/prngtest
 src/tests/p11test/p11test
 
@@ -121,11 +132,39 @@ tests/*.trs
 src/tests/unittests/*.log
 src/tests/unittests/*.trs
 src/tests/unittests/asn1
+src/tests/unittests/base64
 src/tests/unittests/cachedir
+src/tests/unittests/chipdocit
 src/tests/unittests/compression
 src/tests/unittests/openpgp-tool
+src/tests/unittests/pkcs11-params
+src/tests/unittests/pkcs11-verify
 src/tests/unittests/pkcs15filter
+src/tests/unittests/pkcs15-tlv-record
+src/tests/unittests/parse_pkcs11_uri
 src/tests/unittests/simpletlv
+src/tests/unittests/strip_pkcs1_2_padding
 src/tests/unittests/sm
+src/tests/unittests/check_macro_reference_loop
+src/tests/unittests/decode_ecdsa_signature
+src/tests/unittests/hextobin
+src/tests/unittests/scconf
 
-version.m4.ci
+
+src/tests/fuzzing/fuzz_asn1_print
+src/tests/fuzzing/fuzz_asn1_sig_value
+src/tests/fuzzing/fuzz_card
+src/tests/fuzzing/fuzz_piv_tool
+src/tests/fuzzing/fuzz_pkcs11
+src/tests/fuzzing/fuzz_pkcs11_uri
+src/tests/fuzzing/fuzz_pkcs15_crypt
+src/tests/fuzzing/fuzz_pkcs15_decode
+src/tests/fuzzing/fuzz_pkcs15_encode
+src/tests/fuzzing/fuzz_pkcs15_reader
+src/tests/fuzzing/fuzz_pkcs15_tool
+src/tests/fuzzing/fuzz_pkcs15init
+src/tests/fuzzing/fuzz_scconf_parse_string
+
+openssl_arm64
+openssl_bin
+openpace_bin

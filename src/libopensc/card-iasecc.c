@@ -16,7 +16,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #ifdef HAVE_CONFIG_H
@@ -38,21 +38,11 @@
 #include <openssl/pkcs12.h>
 #include <openssl/x509v3.h>
 
-/*
- * OpenSSL-3.0.0 does not allow access to the SHA data
- * so this driver can not produces signatures
- * OpenSSL 1.1.1 uses EVP_MD_CTX_md_data
- * LibreSSL
- */
-
-#if defined(LIBRESSL_VERSION_NUMBER)
-# define  EVP_MD_CTX_md_data(x)  (x->md_data)
-#endif
-
 #include "internal.h"
 #include "asn1.h"
 #include "cardctl.h"
 #include "opensc.h"
+#include "sc-ossl-compat.h"
 /* #include "sm.h" */
 #include "pkcs15.h"
 /* #include "hash-strings.h" */
@@ -154,8 +144,8 @@ static int iasecc_process_fci(struct sc_card *card, struct sc_file *file, const 
 static int iasecc_get_serialnr(struct sc_card *card, struct sc_serial_number *serial);
 static int iasecc_sdo_get_data(struct sc_card *card, struct iasecc_sdo *sdo);
 static int iasecc_pin_get_policy (struct sc_card *card, struct sc_pin_cmd_data *data, struct iasecc_pin_policy *pin);
-static int iasecc_pin_get_status(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left);
-static int iasecc_pin_get_info(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left);
+static int iasecc_pin_get_status(struct sc_card *card, struct sc_pin_cmd_data *data);
+static int iasecc_pin_get_info(struct sc_card *card, struct sc_pin_cmd_data *data);
 static int iasecc_check_update_pin(struct sc_pin_cmd_data *data, struct sc_pin_cmd_pin *pin);
 static void iasecc_set_pin_padding(struct sc_pin_cmd_data *data, struct sc_pin_cmd_pin *pin,
 				   size_t pad_len);
@@ -168,6 +158,18 @@ static int iasecc_sdo_put_data(struct sc_card *card, struct iasecc_sdo_update *u
 static int _iasecc_sm_read_binary(struct sc_card *card, unsigned int offs, unsigned char *buf, size_t count);
 static int _iasecc_sm_update_binary(struct sc_card *card, unsigned int offs, const unsigned char *buff, size_t count);
 #endif
+
+void
+sc_invalidate_cache(struct sc_card *card)
+{
+	if (card) {
+		struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
+		sc_file_free(prv->cache.current_ef);
+		sc_file_free(prv->cache.current_df);
+		memset(&prv->cache, 0, sizeof(prv->cache));
+		prv->cache.valid = 0;
+	}
+}
 
 static int
 iasecc_chv_cache_verified(struct sc_card *card, struct sc_pin_cmd_data *pin_cmd)
@@ -182,14 +184,14 @@ iasecc_chv_cache_verified(struct sc_card *card, struct sc_pin_cmd_data *pin_cmd)
 			break;
 
 	if (current)   {
-		sc_log(ctx, "iasecc_chv_cache_verified() current PIN-%i", current->reference);
+		sc_log(ctx, "current PIN-%i", current->reference);
 		pin_status = current;
 	}
 	else   {
 		pin_status = calloc(1, sizeof(struct iasecc_pin_status));
 		if (!pin_status)
 			LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "Cannot callocate PIN status info");
-		sc_log(ctx, "iasecc_chv_cache_verified() allocated %p", pin_status);
+		sc_log(ctx, "allocated %p", pin_status);
 	}
 
 	pin_status->reference = pin_cmd->pin_reference;
@@ -198,7 +200,7 @@ iasecc_chv_cache_verified(struct sc_card *card, struct sc_pin_cmd_data *pin_cmd)
 	else
 		memset(pin_status->sha1, 0, SHA_DIGEST_LENGTH);
 
-	sc_log_hex(ctx, "iasecc_chv_cache_verified() sha1(PIN)", pin_status->sha1, SHA_DIGEST_LENGTH);
+	sc_log_hex(ctx, "sha1(PIN)", pin_status->sha1, SHA_DIGEST_LENGTH);
 
 	if (!current)   {
 		if (!checked_pins)   {
@@ -279,6 +281,7 @@ iasecc_chv_cache_is_verified(struct sc_card *card, struct sc_pin_cmd_data *pin_c
 static int
 iasecc_select_mf(struct sc_card *card, struct sc_file **file_out)
 {
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_context *ctx = card->ctx;
 	struct sc_file *mf_file = NULL;
 	struct sc_path path;
@@ -315,6 +318,8 @@ iasecc_select_mf(struct sc_card *card, struct sc_file **file_out)
 		LOG_TEST_RET(card->ctx, rv, "Cannot select MF");
 	}
 	else   {
+		if (card->ef_atr->aid.len > sizeof(path.value))
+			LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_DATA, "AID length too large");
 		memset(&path, 0, sizeof(path));
 		path.type = SC_PATH_TYPE_DF_NAME;
 		memcpy(path.value, card->ef_atr->aid.value, card->ef_atr->aid.len);
@@ -333,18 +338,9 @@ iasecc_select_mf(struct sc_card *card, struct sc_file **file_out)
 	mf_file->type = SC_FILE_TYPE_DF;
 	mf_file->path = path;
 
-	if (card->cache.valid) {
-		sc_file_free(card->cache.current_df);
-	}
-	card->cache.current_df = NULL;
-
-	if (card->cache.valid) {
-		sc_file_free(card->cache.current_ef);
-	}
-	card->cache.current_ef = NULL;
-
-	sc_file_dup(&card->cache.current_df, mf_file);
-	card->cache.valid = 1;
+	sc_invalidate_cache(card);
+	sc_file_dup(&prv->cache.current_df, mf_file);
+	prv->cache.valid = 1;
 
 	if (file_out && *file_out == NULL)
 		*file_out = mf_file;
@@ -353,37 +349,6 @@ iasecc_select_mf(struct sc_card *card, struct sc_file **file_out)
 
 	LOG_FUNC_RETURN(ctx, rv);
 }
-
-
-static int
-iasecc_select_aid(struct sc_card *card, struct sc_aid *aid, unsigned char *out, size_t *out_len)
-{
-	struct sc_apdu apdu;
-	unsigned char apdu_resp[SC_MAX_APDU_BUFFER_SIZE];
-	int rv;
-
-	LOG_FUNC_CALLED(card->ctx);
-
-	/* Select application (deselect previously selected application) */
-	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0xA4, 0x04, 0x00);
-	apdu.lc = aid->len;
-	apdu.data = aid->value;
-	apdu.datalen = aid->len;
-	apdu.resplen = sizeof(apdu_resp);
-	apdu.resp = apdu_resp;
-
-	rv = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
-	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(card->ctx, rv, "Cannot select AID");
-
-	if (*out_len < apdu.resplen)
-		LOG_TEST_RET(card->ctx, SC_ERROR_BUFFER_TOO_SMALL, "Cannot select AID");
-	memcpy(out, apdu.resp, apdu.resplen);
-
-	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
-}
-
 
 static int
 iasecc_match_card(struct sc_card *card)
@@ -432,10 +397,8 @@ static int iasecc_parse_ef_atr(struct sc_card *card)
 	sizes->recv =	 card->ef_atr->issuer_data[10] * 0x100 + card->ef_atr->issuer_data[11];
 	sizes->recv_sc = card->ef_atr->issuer_data[14] * 0x100 + card->ef_atr->issuer_data[15];
 
-	sc_log(ctx,
-		"EF.ATR: IO Buffer Size send/sc %"SC_FORMAT_LEN_SIZE_T"d/%"SC_FORMAT_LEN_SIZE_T"d "
-		"recv/sc %"SC_FORMAT_LEN_SIZE_T"d/%"SC_FORMAT_LEN_SIZE_T"d",
-		sizes->send, sizes->send_sc, sizes->recv, sizes->recv_sc);
+	sc_log(ctx, "EF.ATR: IO Buffer Size send/sc %zd/%zd recv/sc %zd/%zd",
+			sizes->send, sizes->send_sc, sizes->recv, sizes->recv_sc);
 
 	card->max_send_size = sizes->send;
 	card->max_recv_size = sizes->recv;
@@ -447,9 +410,7 @@ static int iasecc_parse_ef_atr(struct sc_card *card)
 	if (card->max_send_size > 0xFF)
 		card->max_send_size -= 5;
 
-	sc_log(ctx,
-	       "EF.ATR: max send/recv sizes %"SC_FORMAT_LEN_SIZE_T"X/%"SC_FORMAT_LEN_SIZE_T"X",
-	       card->max_send_size, card->max_recv_size);
+	sc_log(ctx, "EF.ATR: max send/recv sizes %zX/%zX", card->max_send_size, card->max_recv_size);
 
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 }
@@ -566,13 +527,12 @@ iasecc_mi_match(struct sc_card *card)
 {
 	struct sc_context *ctx = card->ctx;
 	unsigned char resp[0x100];
-	size_t resp_len;
+	size_t resp_len = sizeof(resp);
 	int rv = 0;
 
 	LOG_FUNC_CALLED(ctx);
 
-	resp_len = sizeof(resp);
-	rv = iasecc_select_aid(card, &MIIASECC_AID, resp, &resp_len);
+	rv = iso7816_select_aid(card, MIIASECC_AID.value, MIIASECC_AID.len, resp, &resp_len);
 	LOG_TEST_RET(ctx, rv, "IASECC: failed to select MI IAS/ECC applet");
 
 	if (!card->ef_atr)
@@ -655,8 +615,6 @@ iasecc_init_cpx(struct sc_card *card)
 	_sc_card_add_rsa_alg(card, 2048, flags, 0);
 
 	rv = iasecc_parse_ef_atr(card);
-	if (rv)
-		sc_invalidate_cache(card); /* avoid memory leakage */
 	LOG_TEST_RET(ctx, rv, "Parse EF.ATR");
 
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
@@ -692,7 +650,8 @@ iasecc_init(struct sc_card *card)
 	else if (iasecc_is_cpx(card))
 		rv = iasecc_init_cpx(card);
 	else {
-		LOG_TEST_GOTO_ERR(ctx, SC_ERROR_INVALID_CARD, "");
+		rv = SC_ERROR_INVALID_CARD;
+		LOG_TEST_GOTO_ERR(ctx, rv, "");
 	}
 
 
@@ -724,6 +683,7 @@ iasecc_init(struct sc_card *card)
 
 err:
 	if (rv < 0) {
+		sc_invalidate_cache(card);
 		free(private_data);
 		card->drv_data = old_drv_data;
 	} else {
@@ -736,16 +696,14 @@ err:
 
 static int
 iasecc_read_binary(struct sc_card *card, unsigned int offs,
-		unsigned char *buf, size_t count, unsigned long flags)
+		unsigned char *buf, size_t count, unsigned long *flags)
 {
 	struct sc_context *ctx = card->ctx;
 	struct sc_apdu apdu;
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "iasecc_read_binary(card:%p) offs %i; count %"SC_FORMAT_LEN_SIZE_T"u",
-	       card, offs, count);
+	sc_log(ctx, "iasecc_read_binary(card:%p) offs %i; count %zu", card, offs, count);
 	if (offs > 0x7fff) {
 		sc_log(ctx, "invalid EF offset: 0x%X > 0x7FFF", offs);
 		return SC_ERROR_OFFSET_TOO_LARGE;
@@ -759,20 +717,18 @@ iasecc_read_binary(struct sc_card *card, unsigned int offs,
 	rv = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(ctx, rv, "APDU transmit failed");
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(ctx, rv, "iasecc_read_binary() failed");
-	sc_log(ctx,
-	       "iasecc_read_binary() apdu.resplen %"SC_FORMAT_LEN_SIZE_T"u",
-	       apdu.resplen);
+	LOG_TEST_RET(ctx, rv, "failed");
+	sc_log(ctx, "apdu.resplen %zu", apdu.resplen);
 
 	if (apdu.resplen == IASECC_READ_BINARY_LENGTH_MAX && apdu.resplen < count)   {
-		rv = iasecc_read_binary(card, offs + apdu.resplen, buf + apdu.resplen, count - apdu.resplen, flags);
+		rv = iasecc_read_binary(card, (int)(offs + apdu.resplen), buf + apdu.resplen, count - apdu.resplen, flags);
 		if (rv != SC_ERROR_WRONG_LENGTH)   {
-			LOG_TEST_RET(ctx, rv, "iasecc_read_binary() read tail failed");
+			LOG_TEST_RET(ctx, rv, "read tail failed");
 			apdu.resplen += rv;
 		}
 	}
 
-	LOG_FUNC_RETURN(ctx, apdu.resplen);
+	LOG_FUNC_RETURN(ctx, (int)apdu.resplen);
 }
 
 
@@ -784,9 +740,7 @@ iasecc_erase_binary(struct sc_card *card, unsigned int offs, size_t count, unsig
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "iasecc_erase_binary(card:%p) count %"SC_FORMAT_LEN_SIZE_T"u",
-	       card, count);
+	sc_log(ctx, "iasecc_erase_binary(card:%p) count %zu", card, count);
 	if (!count)
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "'ERASE BINARY' failed: invalid size to erase");
 
@@ -807,26 +761,23 @@ static int
 _iasecc_sm_read_binary(struct sc_card *card, unsigned int offs,
 		unsigned char *buff, size_t count)
 {
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_context *ctx = card->ctx;
 	const struct sc_acl_entry *entry = NULL;
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "iasecc_sm_read_binary() card:%p offs:%i count:%"SC_FORMAT_LEN_SIZE_T"u ",
-	       card, offs, count);
+	sc_log(ctx, "card:%p offs:%i count:%zu ", card, offs, count);
 	if (offs > 0x7fff)
 		LOG_TEST_RET(ctx, SC_ERROR_OFFSET_TOO_LARGE, "Invalid arguments");
 
 	if (count == 0)
 		return 0;
 
-	sc_print_cache(card);
-
-	if (card->cache.valid && card->cache.current_ef)   {
-		entry = sc_file_get_acl_entry(card->cache.current_ef, SC_AC_OP_READ);
+	if (prv->cache.valid && prv->cache.current_ef) {
+		entry = sc_file_get_acl_entry(prv->cache.current_ef, SC_AC_OP_READ);
 		if (!entry)
-			LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_FOUND, "iasecc_sm_read() 'READ' ACL not present");
+			LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_FOUND, "'READ' ACL not present");
 
 		sc_log(ctx, "READ method/reference %X/%X", entry->method, entry->key_ref);
 		if ((entry->method == SC_AC_SCB) && (entry->key_ref & IASECC_SCB_METHOD_SM))   {
@@ -845,6 +796,7 @@ static int
 _iasecc_sm_update_binary(struct sc_card *card, unsigned int offs,
 		const unsigned char *buff, size_t count)
 {
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_context *ctx = card->ctx;
 	const struct sc_acl_entry *entry = NULL;
 	int rv;
@@ -853,15 +805,12 @@ _iasecc_sm_update_binary(struct sc_card *card, unsigned int offs,
 		return SC_SUCCESS;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "iasecc_sm_read_binary() card:%p offs:%i count:%"SC_FORMAT_LEN_SIZE_T"u ",
-	       card, offs, count);
-	sc_print_cache(card);
+	sc_log(ctx, "card:%p offs:%i count:%zu ", card, offs, count);
 
-	if (card->cache.valid && card->cache.current_ef)   {
-		entry = sc_file_get_acl_entry(card->cache.current_ef, SC_AC_OP_UPDATE);
+	if (prv->cache.valid && prv->cache.current_ef) {
+		entry = sc_file_get_acl_entry(prv->cache.current_ef, SC_AC_OP_UPDATE);
 		if (!entry)
-			LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_FOUND, "iasecc_sm_update() 'UPDATE' ACL not present");
+			LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_FOUND, "'UPDATE' ACL not present");
 
 		sc_log(ctx, "UPDATE method/reference %X/%X", entry->method, entry->key_ref);
 		if (entry->method == SC_AC_SCB && (entry->key_ref & IASECC_SCB_METHOD_SM))   {
@@ -902,7 +851,8 @@ iasecc_emulate_fcp(struct sc_context *ctx, struct sc_apdu *apdu)
 	memcpy(dummy_df_fcp + 16, apdu->data, apdu->datalen);
 	dummy_df_fcp[15] = apdu->datalen;
 	dummy_df_fcp[1] = apdu->datalen + 14;
-	memcpy(apdu->resp, dummy_df_fcp, apdu->datalen + 16);
+	apdu->resplen = apdu->datalen + 16;
+	memcpy(apdu->resp, dummy_df_fcp, apdu->resplen);
 
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 }
@@ -914,9 +864,9 @@ static int
 iasecc_select_file(struct sc_card *card, const struct sc_path *path,
 		 struct sc_file **file_out)
 {
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_context *ctx = card->ctx;
 	struct sc_path lpath;
-	int cache_valid = card->cache.valid, df_from_cache = 0;
 	int rv, ii;
 
 	LOG_FUNC_CALLED(ctx);
@@ -924,12 +874,10 @@ iasecc_select_file(struct sc_card *card, const struct sc_path *path,
 	if (file_out)
 		*file_out = NULL;
 
-	sc_log(ctx,
-	       "iasecc_select_file(card:%p) path.len %"SC_FORMAT_LEN_SIZE_T"u; path.type %i; aid_len %"SC_FORMAT_LEN_SIZE_T"u",
-	       card, path->len, path->type, path->aid.len);
-	sc_log(ctx, "iasecc_select_file() path:%s", sc_print_path(path));
+	sc_log(ctx, "iasecc_select_file(card:%p) path.len %zu; path.type %i; aid_len %zu",
+			card, path->len, path->type, path->aid.len);
+	sc_log(ctx, "path:%s", sc_print_path(path));
 
-	sc_print_cache(card);
 	if ((!iasecc_is_cpx(card)) &&
 	    (card->type != SC_CARD_TYPE_IASECC_GEMALTO) &&
 	    (path->type != SC_PATH_TYPE_DF_NAME
@@ -948,19 +896,17 @@ iasecc_select_file(struct sc_card *card, const struct sc_path *path,
 		struct sc_file *file = NULL;
 		struct sc_path ppath;
 
-		sc_log(ctx,
-		       "iasecc_select_file() select parent AID:%p/%"SC_FORMAT_LEN_SIZE_T"u",
-		       lpath.aid.value, lpath.aid.len);
-		sc_log(ctx, "iasecc_select_file() select parent AID:%s", sc_dump_hex(lpath.aid.value, lpath.aid.len));
+		if (lpath.aid.len > sizeof(ppath.value)) {
+			rv = SC_ERROR_INVALID_ARGUMENTS;
+			LOG_TEST_GOTO_ERR(ctx, rv, "AID length too large");
+		}
+
+		sc_log(ctx, "select parent AID:%p/%zu", lpath.aid.value, lpath.aid.len);
+		sc_log(ctx, "select parent AID:%s", sc_dump_hex(lpath.aid.value, lpath.aid.len));
 		memset(&ppath, 0, sizeof(ppath));
 		memcpy(ppath.value, lpath.aid.value, lpath.aid.len);
 		ppath.len = lpath.aid.len;
 		ppath.type = SC_PATH_TYPE_DF_NAME;
-
-		if (card->cache.valid && card->cache.current_df
-				&& card->cache.current_df->path.len == lpath.aid.len
-				&& !memcmp(card->cache.current_df->path.value, lpath.aid.value, lpath.aid.len))
-			df_from_cache = 1;
 
 		rv = iasecc_select_file(card, &ppath, &file);
 		LOG_TEST_GOTO_ERR(ctx, rv, "select AID path failed");
@@ -987,26 +933,11 @@ iasecc_select_file(struct sc_card *card, const struct sc_path *path,
 		LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 	}
 
-	sc_print_cache(card);
-
-	if (card->cache.valid && card->cache.current_df && lpath.type == SC_PATH_TYPE_DF_NAME
-			&& card->cache.current_df->path.len == lpath.len
-			&& !memcmp(card->cache.current_df->path.value, lpath.value, lpath.len))   {
-		sc_log(ctx, "returns current DF path %s", sc_print_path(&card->cache.current_df->path));
-		if (file_out) {
-			sc_file_free(*file_out);
-			sc_file_dup(file_out, card->cache.current_df);
-		}
-
-		sc_print_cache(card);
-		LOG_FUNC_RETURN(ctx, SC_SUCCESS);
-	}
-
 	do   {
 		struct sc_apdu apdu;
 		struct sc_file *file = NULL;
 		unsigned char rbuf[SC_MAX_APDU_BUFFER_SIZE];
-		int pathlen = lpath.len;
+		size_t pathlen = lpath.len;
 
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0xA4, 0x00, 0x00);
 
@@ -1064,7 +995,7 @@ iasecc_select_file(struct sc_card *card, const struct sc_path *path,
 		else   {
 			sc_log(ctx, "Invalid PATH type: 0x%X", lpath.type);
 			rv = SC_ERROR_NOT_SUPPORTED;
-			LOG_TEST_GOTO_ERR(ctx, rv, "iasecc_select_file() invalid PATH type");
+			LOG_TEST_GOTO_ERR(ctx, rv, "invalid PATH type");
 		}
 
 		for (ii=0; ii<2; ii++)   {
@@ -1096,27 +1027,9 @@ iasecc_select_file(struct sc_card *card, const struct sc_path *path,
 			break;
 		}
 
-		/*
-		 * Using of the cached DF and EF can cause problems in the multi-thread environment.
-		 * FIXME: introduce config. option that invalidates this cache outside the locked card session,
-		 *        (or invent something else)
-		 */
-		if (rv == SC_ERROR_FILE_NOT_FOUND && cache_valid && df_from_cache)   {
-			sc_invalidate_cache(card);
-			sc_log(ctx, "iasecc_select_file() file not found, retry without cached DF");
-			if (file_out) {
-				sc_file_free(*file_out);
-				*file_out = NULL;
-			}
-			rv = iasecc_select_file(card, path, file_out);
-			LOG_FUNC_RETURN(ctx, rv);
-		}
+		LOG_TEST_GOTO_ERR(ctx, rv, "check SW failed");
 
-		LOG_TEST_GOTO_ERR(ctx, rv, "iasecc_select_file() check SW failed");
-
-		sc_log(ctx,
-		       "iasecc_select_file() apdu.resp %"SC_FORMAT_LEN_SIZE_T"u",
-		       apdu.resplen);
+		sc_log(ctx, "apdu.resp %zu", apdu.resplen);
 		if (apdu.resplen)   {
 			sc_log(ctx, "apdu.resp %02X:%02X:%02X...", apdu.resp[0], apdu.resp[1], apdu.resp[2]);
 
@@ -1153,23 +1066,14 @@ iasecc_select_file(struct sc_card *card, const struct sc_path *path,
 
 			sc_log(ctx, "FileType %i", file->type);
 			if (file->type == SC_FILE_TYPE_DF)   {
-				if (card->cache.valid) {
-					sc_file_free(card->cache.current_df);
-				}
-				card->cache.current_df = NULL;
-
-				sc_file_dup(&card->cache.current_df, file);
-				card->cache.valid = 1;
+				sc_invalidate_cache(card);
+				sc_file_dup(&prv->cache.current_df, file);
+				prv->cache.valid = 1;
 			}
 			else   {
-				if (card->cache.valid) {
-					sc_file_free(card->cache.current_ef);
-				}
-
-				card->cache.current_ef = NULL;
-
-				sc_file_dup(&card->cache.current_ef, file);
-				card->cache.valid = 1;
+				sc_file_free(prv->cache.current_ef);
+				sc_file_dup(&prv->cache.current_ef, file);
+				prv->cache.valid = 1;
 			}
 
 			if (file_out)   {
@@ -1181,17 +1085,11 @@ iasecc_select_file(struct sc_card *card, const struct sc_path *path,
 			}
 		}
 		else if (lpath.type == SC_PATH_TYPE_DF_NAME)   {
-			sc_file_free(card->cache.current_df);
-			card->cache.current_df = NULL;
-
-			sc_file_free(card->cache.current_ef);
-			card->cache.current_ef = NULL;
-
-			card->cache.valid = 1;
+			sc_invalidate_cache(card);
+			prv->cache.valid = 1;
 		}
 	} while(0);
 
-	sc_print_cache(card);
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 err:
 	if (file_out) {
@@ -1223,7 +1121,7 @@ iasecc_process_fci(struct sc_card *card, struct sc_file *file,
 	tag = sc_asn1_find_tag(ctx,  buf, buflen, 0x6F, &taglen);
 	sc_log(ctx, "processing FCI: 0x6F tag %p", tag);
 	if (tag != NULL) {
-		sc_log(ctx, "  FCP length %"SC_FORMAT_LEN_SIZE_T"u", taglen);
+		sc_log(ctx, "  FCP length %zu", taglen);
 		buf = tag;
 		buflen = taglen;
 	}
@@ -1231,7 +1129,7 @@ iasecc_process_fci(struct sc_card *card, struct sc_file *file,
 	tag = sc_asn1_find_tag(ctx,  buf, buflen, 0x62, &taglen);
 	sc_log(ctx, "processing FCI: 0x62 tag %p", tag);
 	if (tag != NULL) {
-		sc_log(ctx, "  FCP length %"SC_FORMAT_LEN_SIZE_T"u", taglen);
+		sc_log(ctx, "  FCP length %zu", taglen);
 		buf = tag;
 		buflen = taglen;
 	}
@@ -1244,7 +1142,7 @@ iasecc_process_fci(struct sc_card *card, struct sc_file *file,
 	Oberthur: 62 1B 80 02 05 DC 82 01 01 83 02 B0 01 88 00 A1 09 8C 07 7B 17 FF 17 17 17 00 8A 01 05 90 00
 */
 
-	sc_log(ctx, "iasecc_process_fci() type %i; let's parse file ACLs", file->type);
+	sc_log(ctx, "type %i; let's parse file ACLs", file->type);
 	tag = sc_asn1_find_tag(ctx, buf, buflen, IASECC_DOCP_TAG_ACLS, &taglen);
 	if (tag)
 		acls = sc_asn1_find_tag(ctx, tag, taglen, IASECC_DOCP_TAG_ACLS_CONTACT, &taglen);
@@ -1252,14 +1150,11 @@ iasecc_process_fci(struct sc_card *card, struct sc_file *file,
 		acls = sc_asn1_find_tag(ctx, buf, buflen, IASECC_DOCP_TAG_ACLS_CONTACT, &taglen);
 
 	if (!acls)   {
-		sc_log(ctx,
-		       "ACLs not found in data(%"SC_FORMAT_LEN_SIZE_T"u) %s",
-		       buflen, sc_dump_hex(buf, buflen));
+		sc_log(ctx, "ACLs not found in data(%zu) %s", buflen, sc_dump_hex(buf, buflen));
 		LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_FOUND, "ACLs tag missing");
 	}
 
-	sc_log(ctx, "ACLs(%"SC_FORMAT_LEN_SIZE_T"u) '%s'", taglen,
-	       sc_dump_hex(acls, taglen));
+	sc_log(ctx, "ACLs(%zu) '%s'", taglen, sc_dump_hex(acls, taglen));
 	mask = 0x40, offs = 1;
 	for (ii = 0; ii < 7; ii++, mask /= 2)  {
 		unsigned char op = file->type == SC_FILE_TYPE_DF ? ops_DF[ii] : ops_EF[ii];
@@ -1272,7 +1167,7 @@ iasecc_process_fci(struct sc_card *card, struct sc_file *file,
 		if (!(mask & acls[0]))
 			continue;
 
-		sc_log(ctx, "ACLs mask 0x%X, offs %"SC_FORMAT_LEN_SIZE_T"u, op 0x%X, acls[offs] 0x%X", mask, offs, op, acls[offs]);
+		sc_log(ctx, "ACLs mask 0x%X, offs %zu, op 0x%X, acls[offs] 0x%X", mask, offs, op, acls[offs]);
 		if (op == 0xFF)   {
 			;
 		}
@@ -1309,7 +1204,7 @@ iasecc_fcp_encode(struct sc_card *card, struct sc_file *file, unsigned char *out
 		SC_AC_OP_DELETE, 0xFF, SC_AC_OP_ACTIVATE, SC_AC_OP_DEACTIVATE, 0xFF, SC_AC_OP_UPDATE, SC_AC_OP_READ
 	};
 	unsigned char smbs[8];
-	size_t ii, offs = 0, amb, mask, nn_smb;
+	size_t ii, amb, offs = 0, mask, nn_smb;
 
 	LOG_FUNC_CALLED(ctx);
 
@@ -1363,9 +1258,7 @@ iasecc_fcp_encode(struct sc_card *card, struct sc_file *file, unsigned char *out
 			LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Non supported AC method");
 
 		amb |= mask;
-		sc_log(ctx,
-		       "%"SC_FORMAT_LEN_SIZE_T"u: AMB %"SC_FORMAT_LEN_SIZE_T"X; nn_smb %"SC_FORMAT_LEN_SIZE_T"u",
-		       ii, amb, nn_smb);
+		sc_log(ctx, "%zu: AMB %zX; nn_smb %zu", ii, amb, nn_smb);
 	}
 
 	/* TODO: Encode contactless ACLs and life cycle status for all IAS/ECC cards */
@@ -1417,13 +1310,14 @@ iasecc_fcp_encode(struct sc_card *card, struct sc_file *file, unsigned char *out
 		memcpy(out, buf, offs);
 	}
 
-	LOG_FUNC_RETURN(ctx, offs);
+	LOG_FUNC_RETURN(ctx, (int)offs);
 }
 
 
 static int
 iasecc_create_file(struct sc_card *card, struct sc_file *file)
 {
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_context *ctx = card->ctx;
 	struct sc_apdu apdu;
 	const struct sc_acl_entry *entry = NULL;
@@ -1432,27 +1326,27 @@ iasecc_create_file(struct sc_card *card, struct sc_file *file)
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_print_cache(card);
 
 	if (file->type != SC_FILE_TYPE_WORKING_EF)
 		LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Creation of the file with of this type is not supported");
 
-	sbuf_len = iasecc_fcp_encode(card, file, sbuf + 2, sizeof(sbuf)-2);
-	LOG_TEST_RET(ctx, sbuf_len, "FCP encode error");
+	rv = iasecc_fcp_encode(card, file, sbuf + 2, sizeof(sbuf)-2);
+	LOG_TEST_RET(ctx, rv, "FCP encode error");
+	sbuf_len = rv;
 
 	sbuf[0] = IASECC_FCP_TAG;
 	sbuf[1] = sbuf_len;
 
-	if (card->cache.valid && card->cache.current_df)   {
-		entry = sc_file_get_acl_entry(card->cache.current_df, SC_AC_OP_CREATE);
+	if (prv->cache.valid && prv->cache.current_df) {
+		entry = sc_file_get_acl_entry(prv->cache.current_df, SC_AC_OP_CREATE);
 		if (!entry)
-			LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_FOUND, "iasecc_create_file() 'CREATE' ACL not present");
+			LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_FOUND, "'CREATE' ACL not present");
 
-		sc_log(ctx, "iasecc_create_file() 'CREATE' method/reference %X/%X", entry->method, entry->key_ref);
-		sc_log(ctx, "iasecc_create_file() create data: '%s'", sc_dump_hex(sbuf, sbuf_len + 2));
+		sc_log(ctx, "'CREATE' method/reference %X/%X", entry->method, entry->key_ref);
+		sc_log(ctx, "create data: '%s'", sc_dump_hex(sbuf, sbuf_len + 2));
 		if (entry->method == SC_AC_SCB && (entry->key_ref & IASECC_SCB_METHOD_SM))   {
                         rv = iasecc_sm_create_file(card, entry->key_ref & IASECC_SCB_METHOD_MASK_REF, sbuf, sbuf_len + 2);
-                        LOG_TEST_RET(ctx, rv, "iasecc_create_file() SM create file error");
+                        LOG_TEST_RET(ctx, rv, "SM create file error");
 
                         rv = iasecc_select_file(card, &file->path, NULL);
                         LOG_FUNC_RETURN(ctx, rv);
@@ -1468,7 +1362,7 @@ iasecc_create_file(struct sc_card *card, struct sc_file *file)
 	rv = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(ctx, rv, "APDU transmit failed");
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(ctx, rv, "iasecc_create_file() create file error");
+	LOG_TEST_RET(ctx, rv, "create file error");
 
 	rv = iasecc_select_file(card, &file->path, NULL);
 	LOG_TEST_RET(ctx, rv, "Cannot select newly created file");
@@ -1513,6 +1407,8 @@ iasecc_logout(struct sc_card *card)
 
 	memset(&path, 0, sizeof(struct sc_path));
 	path.type = SC_PATH_TYPE_DF_NAME;
+	if (card->ef_atr->aid.len > sizeof(path.value))
+		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_DATA, "AID length too large");
 	memcpy(path.value, card->ef_atr->aid.value, card->ef_atr->aid.len);
 	path.len = card->ef_atr->aid.len;
 
@@ -1528,19 +1424,25 @@ iasecc_finish(struct sc_card *card)
 {
 	struct sc_context *ctx = card->ctx;
 	struct iasecc_private_data *private_data = (struct iasecc_private_data *)card->drv_data;
-	struct iasecc_se_info *se_info = private_data->se_info, *next;
 
 	LOG_FUNC_CALLED(ctx);
 
-	while (se_info)   {
-		sc_file_free(se_info->df);
-		next = se_info->next;
-		free(se_info);
-		se_info = next;
-	}
+	sc_invalidate_cache(card);
 
-	free(card->drv_data);
-	card->drv_data = NULL;
+	if (private_data) {
+		struct iasecc_se_info *se_info = private_data->se_info, *next;
+
+		while (se_info) {
+			sc_file_free(se_info->df);
+			next = se_info->next;
+			iasecc_docp_free_fields(&se_info->docp);
+			free(se_info);
+			se_info = next;
+		}
+
+		free(card->drv_data);
+		card->drv_data = NULL;
+	}
 
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 }
@@ -1556,7 +1458,6 @@ iasecc_delete_file(struct sc_card *card, const struct sc_path *path)
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_print_cache(card);
 
 	rv = iasecc_select_file(card, path, &file);
 	if (rv == SC_ERROR_FILE_NOT_FOUND)
@@ -1564,15 +1465,20 @@ iasecc_delete_file(struct sc_card *card, const struct sc_path *path)
 	LOG_TEST_RET(ctx, rv, "Cannot select file to delete");
 
 	entry = sc_file_get_acl_entry(file, SC_AC_OP_DELETE);
-	if (!entry)
+	if (!entry) {
+		sc_file_free(file);
 		LOG_TEST_RET(ctx, SC_ERROR_OBJECT_NOT_FOUND, "Cannot delete file: no 'DELETE' acl");
+	}
 
 	sc_log(ctx, "DELETE method/reference %X/%X", entry->method, entry->key_ref);
 	if (entry->method == SC_AC_SCB && (entry->key_ref & IASECC_SCB_METHOD_SM))   {
 		unsigned char se_num = entry->key_ref & IASECC_SCB_METHOD_MASK_REF;
 		rv = iasecc_sm_delete_file(card, se_num, file->id);
+		sc_file_free(file);
 	}
 	else   {
+		struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
+		sc_file_free(file);
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_1, 0xE4, 0x00, 0x00);
 
 		rv = sc_transmit_apdu(card, &apdu);
@@ -1580,13 +1486,12 @@ iasecc_delete_file(struct sc_card *card, const struct sc_path *path)
 		rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
 		LOG_TEST_RET(ctx, rv, "Delete file failed");
 
-		if (card->cache.valid) {
-			sc_file_free(card->cache.current_ef);
+		if (prv->cache.valid) {
+			sc_file_free(prv->cache.current_ef);
 		}
-		card->cache.current_ef = NULL;
+		prv->cache.current_ef = NULL;
 	}
 
-	sc_file_free(file);
 	LOG_FUNC_RETURN(ctx, rv);
 }
 
@@ -1632,7 +1537,7 @@ iasecc_get_algorithm(struct sc_context *ctx, const struct sc_security_env *env,
 static int
 iasecc_se_cache_info(struct sc_card *card, struct iasecc_se_info *se)
 {
-	struct iasecc_private_data *prv = (struct iasecc_private_data *) card->drv_data;
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_context *ctx = card->ctx;
 	struct iasecc_se_info *se_info = NULL, *si = NULL;
 	int rv;
@@ -1644,8 +1549,8 @@ iasecc_se_cache_info(struct sc_card *card, struct iasecc_se_info *se)
 		LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "SE info allocation error");
 	memcpy(se_info, se, sizeof(struct iasecc_se_info));
 
-	if (card->cache.valid && card->cache.current_df)   {
-		sc_file_dup(&se_info->df, card->cache.current_df);
+	if (prv->cache.valid && prv->cache.current_df) {
+		sc_file_dup(&se_info->df, prv->cache.current_df);
 		if (se_info->df == NULL)   {
 			free(se_info);
 			LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "Cannot duplicate current DF file");
@@ -1655,6 +1560,7 @@ iasecc_se_cache_info(struct sc_card *card, struct iasecc_se_info *se)
 	rv = iasecc_docp_copy(ctx, &se->docp, &se_info->docp);
 	if (rv < 0)   {
 		free(se_info->df);
+		iasecc_docp_free_fields(&se_info->docp);
 		free(se_info);
 		LOG_TEST_RET(ctx, rv, "Cannot make copy of DOCP");
 	}
@@ -1675,7 +1581,7 @@ iasecc_se_cache_info(struct sc_card *card, struct iasecc_se_info *se)
 static int
 iasecc_se_get_info_from_cache(struct sc_card *card, struct iasecc_se_info *se)
 {
-	struct iasecc_private_data *prv = (struct iasecc_private_data *) card->drv_data;
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_context *ctx = card->ctx;
 	struct iasecc_se_info *si = NULL;
 	int rv;
@@ -1685,12 +1591,12 @@ iasecc_se_get_info_from_cache(struct sc_card *card, struct iasecc_se_info *se)
 	for(si = prv->se_info; si; si = si->next)   {
 		if (si->reference != se->reference)
 			continue;
-		if (!(card->cache.valid && card->cache.current_df) && si->df)
+		if (!(prv->cache.valid && prv->cache.current_df) && si->df)
 			continue;
-		if (card->cache.valid && card->cache.current_df && !si->df)
+		if (prv->cache.valid && prv->cache.current_df && !si->df)
 			continue;
-		if (card->cache.valid && card->cache.current_df && si->df)
-			if (memcmp(&card->cache.current_df->path, &si->df->path, sizeof(struct sc_path)))
+		if (prv->cache.valid && prv->cache.current_df && si->df)
+			if (memcmp(&prv->cache.current_df->path, &si->df->path, sizeof(struct sc_path)))
 				continue;
 		break;
 	}
@@ -1770,11 +1676,12 @@ iasecc_set_security_env(struct sc_card *card,
 		const struct sc_security_env *env, int se_num)
 {
 	struct sc_context *ctx = card->ctx;
-	struct iasecc_sdo sdo;
-	struct iasecc_private_data *prv = (struct iasecc_private_data *) card->drv_data;
+	struct iasecc_sdo sdo = {0};
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	unsigned algo_ref;
 	struct sc_apdu apdu;
-	unsigned sign_meth, sign_ref, auth_meth, auth_ref, aflags;
+	unsigned sign_meth, sign_ref, auth_meth, auth_ref;
+	unsigned long aflags;
 	unsigned char cse_crt_at[] = {
 		0x84, 0x01, 0xFF,
 		0x80, 0x01, IASECC_ALGORITHM_RSA_PKCS
@@ -1794,29 +1701,34 @@ iasecc_set_security_env(struct sc_card *card,
 
 	/* TODO: take algorithm references from 5032, not from header file. */
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "iasecc_set_security_env(card:%p) operation 0x%X; senv.algorithm 0x%X, senv.algorithm_ref 0x%X",
+	sc_log(ctx, "iasecc_set_security_env(card:%p) operation 0x%X; senv.algorithm 0x%lX, senv.algorithm_ref 0x%lX",
 			card, env->operation, env->algorithm, env->algorithm_ref);
 
-	memset(&sdo, 0, sizeof(sdo));
 	sdo.sdo_class = IASECC_SDO_CLASS_RSA_PRIVATE;
 	sdo.sdo_ref  = env->key_ref[0] & ~IASECC_OBJECT_REF_LOCAL;
 	rv = iasecc_sdo_get_data(card, &sdo);
-	LOG_TEST_RET(ctx, rv, "Cannot get RSA PRIVATE SDO data");
+	LOG_TEST_GOTO_ERR(ctx, rv, "Cannot get RSA PRIVATE SDO data");
 
+	if (sdo.docp.size.size < 2) {
+		rv = SC_ERROR_INVALID_DATA;
+		LOG_TEST_GOTO_ERR(ctx, rv, "Invalid RSA PRIVATE SDO data");
+	}
 	/* To made by iasecc_sdo_convert_to_file() */
 	prv->key_size = *(sdo.docp.size.value + 0) * 0x100 + *(sdo.docp.size.value + 1);
-	sc_log(ctx, "prv->key_size 0x%"SC_FORMAT_LEN_SIZE_T"X", prv->key_size);
+	sc_log(ctx, "prv->key_size 0x%zX", prv->key_size);
 
 	rv = iasecc_sdo_convert_acl(card, &sdo, SC_AC_OP_PSO_COMPUTE_SIGNATURE, &sign_meth, &sign_ref);
-	LOG_TEST_RET(ctx, rv, "Cannot convert SC_AC_OP_SIGN acl");
+	LOG_TEST_GOTO_ERR(ctx, rv, "Cannot convert SC_AC_OP_SIGN acl");
 
 	rv = iasecc_sdo_convert_acl(card, &sdo, SC_AC_OP_INTERNAL_AUTHENTICATE, &auth_meth, &auth_ref);
-	LOG_TEST_RET(ctx, rv, "Cannot convert SC_AC_OP_INT_AUTH acl");
+	LOG_TEST_GOTO_ERR(ctx, rv, "Cannot convert SC_AC_OP_INT_AUTH acl");
 
 	aflags = env->algorithm_flags;
 
-	if (!(aflags & SC_ALGORITHM_RSA_PAD_PKCS1))
-		LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Only supported signature with PKCS1 padding");
+	if (!(aflags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01)) {
+		rv = SC_ERROR_NOT_SUPPORTED;
+		LOG_TEST_GOTO_ERR(ctx, rv, "Only supported signature with PKCS1 padding");
+	}
 
 	if (operation == SC_SEC_OPERATION_SIGN)   {
 		if (!(aflags & (SC_ALGORITHM_RSA_HASH_SHA1 | SC_ALGORITHM_RSA_HASH_SHA256)))   {
@@ -1824,7 +1736,8 @@ iasecc_set_security_env(struct sc_card *card,
 			operation = SC_SEC_OPERATION_AUTHENTICATE;
 		}
 		else if (sign_meth == SC_AC_NEVER)   {
-			LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "PSO_DST not allowed for this key");
+			rv = SC_ERROR_NOT_SUPPORTED;
+			LOG_TEST_GOTO_ERR(ctx, rv, "PSO_DST not allowed for this key");
 		}
 	}
 
@@ -1833,53 +1746,64 @@ iasecc_set_security_env(struct sc_card *card,
 		prv->op_ref = sign_ref;
 	}
 	else if (operation == SC_SEC_OPERATION_AUTHENTICATE)   {
-		if (auth_meth == SC_AC_NEVER)
-			LOG_TEST_RET(ctx, SC_ERROR_NOT_ALLOWED, "INTERNAL_AUTHENTICATE is not allowed for this key");
+		if (auth_meth == SC_AC_NEVER) {
+			rv = SC_ERROR_NOT_ALLOWED;
+			LOG_TEST_GOTO_ERR(ctx, rv, "INTERNAL_AUTHENTICATE is not allowed for this key");
+		}
 
 		prv->op_method = auth_meth;
 		prv->op_ref = auth_ref;
 	}
 
-	sc_log(ctx, "senv.algorithm 0x%X, senv.algorithm_ref 0x%X", env->algorithm, env->algorithm_ref);
-	sc_log(ctx,
-	       "se_num %i, operation 0x%X, algorithm 0x%X, algorithm_ref 0x%X, flags 0x%X; key size %"SC_FORMAT_LEN_SIZE_T"u",
-	       se_num, operation, env->algorithm, env->algorithm_ref,
-	       env->algorithm_flags, prv->key_size);
+	sc_log(ctx, "senv.algorithm 0x%lX, senv.algorithm_ref 0x%lX", env->algorithm, env->algorithm_ref);
+	sc_log(ctx, "se_num %i, operation 0x%X, algorithm 0x%lX, algorithm_ref 0x%lX, flags 0x%lX; key size %zu",
+			se_num, operation, env->algorithm, env->algorithm_ref, env->algorithm_flags, prv->key_size);
 	switch (operation)  {
 	case SC_SEC_OPERATION_SIGN:
-		if (!(env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1))
-			LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Need RSA_PKCS1 specified");
+		if (!(env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01)) {
+			rv = SC_ERROR_INVALID_ARGUMENTS;
+			LOG_TEST_GOTO_ERR(ctx, rv, "Need RSA_PKCS1 specified");
+		}
 
 		if (env->algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA256)   {
 			algo_ref = iasecc_get_algorithm(ctx, env, SC_PKCS15_ALGO_OP_HASH, CKM_SHA256);
-			if (!algo_ref)
-				LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Card application do not supports HASH:SHA256");
+			if (!algo_ref) {
+				rv = SC_ERROR_NOT_SUPPORTED;
+				LOG_TEST_GOTO_ERR(ctx, rv, "Card application do not supports HASH:SHA256");
+			}
 
 			cse_crt_ht[2] = algo_ref; /* IASECC_ALGORITHM_SHA2 */
 
 			algo_ref = iasecc_get_algorithm(ctx, env, SC_PKCS15_ALGO_OP_COMPUTE_SIGNATURE,  CKM_SHA256_RSA_PKCS);
-			if (!algo_ref)
-				LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Card application do not supports SIGNATURE:SHA1_RSA_PKCS");
+			if (!algo_ref) {
+				rv = SC_ERROR_NOT_SUPPORTED;
+				LOG_TEST_GOTO_ERR(ctx, rv, "Card application do not supports SIGNATURE:SHA1_RSA_PKCS");
+			}
 
 			cse_crt_dst[2] = env->key_ref[0] | IASECC_OBJECT_REF_LOCAL;
 			cse_crt_dst[5] = algo_ref;   /* IASECC_ALGORITHM_RSA_PKCS | IASECC_ALGORITHM_SHA2 */
 		}
 		else if (env->algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA1)   {
 			algo_ref = iasecc_get_algorithm(ctx, env, SC_PKCS15_ALGO_OP_HASH,  CKM_SHA_1);
-			if (!algo_ref)
-				LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Card application do not supports HASH:SHA1");
+			if (!algo_ref) {
+				rv = SC_ERROR_NOT_SUPPORTED;
+				LOG_TEST_GOTO_ERR(ctx, rv, "Card application do not supports HASH:SHA1");
+			}
 
 			cse_crt_ht[2] = algo_ref;	/* IASECC_ALGORITHM_SHA1 */
 
 			algo_ref = iasecc_get_algorithm(ctx, env, SC_PKCS15_ALGO_OP_COMPUTE_SIGNATURE,  CKM_SHA1_RSA_PKCS);
-			if (!algo_ref)
-				LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Card application do not supports SIGNATURE:SHA1_RSA_PKCS");
+			if (!algo_ref) {
+				rv = SC_ERROR_NOT_SUPPORTED;
+				LOG_TEST_GOTO_ERR(ctx, rv, "Card application do not supports SIGNATURE:SHA1_RSA_PKCS");
+			}
 
 			cse_crt_dst[2] = env->key_ref[0] | IASECC_OBJECT_REF_LOCAL;
 			cse_crt_dst[5] = algo_ref;   /* IASECC_ALGORITHM_RSA_PKCS | IASECC_ALGORITHM_SHA1 */
 		}
 		else   {
-			LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Need RSA_HASH_SHA[1,256] specified");
+			rv = SC_ERROR_INVALID_ARGUMENTS;
+			LOG_TEST_GOTO_ERR(ctx, rv, "Need RSA_HASH_SHA[1,256] specified");
 		}
 
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x22, 0x41, IASECC_CRT_TAG_HT);
@@ -1888,9 +1812,9 @@ iasecc_set_security_env(struct sc_card *card,
 		apdu.lc = sizeof(cse_crt_ht);
 
 		rv = sc_transmit_apdu(card, &apdu);
-		LOG_TEST_RET(ctx, rv, "APDU transmit failed");
+		LOG_TEST_GOTO_ERR(ctx, rv, "APDU transmit failed");
 		rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-		LOG_TEST_RET(ctx, rv, "MSE restore error");
+		LOG_TEST_GOTO_ERR(ctx, rv, "MSE restore error");
 
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x22, 0x41, IASECC_CRT_TAG_DST);
 		apdu.data = cse_crt_dst;
@@ -1899,8 +1823,10 @@ iasecc_set_security_env(struct sc_card *card,
 		break;
 	case SC_SEC_OPERATION_AUTHENTICATE:
 		algo_ref = iasecc_get_algorithm(ctx, env, SC_PKCS15_ALGO_OP_COMPUTE_SIGNATURE,  CKM_RSA_PKCS);
-		if (!algo_ref)
-			LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Application do not supports SIGNATURE:RSA_PKCS");
+		if (!algo_ref) {
+			rv = SC_ERROR_NOT_SUPPORTED;
+			LOG_TEST_GOTO_ERR(ctx, rv, "Application do not supports SIGNATURE:RSA_PKCS");
+		}
 
 		cse_crt_at[2] = env->key_ref[0] | IASECC_OBJECT_REF_LOCAL;
 		cse_crt_at[5] = algo_ref;	/* IASECC_ALGORITHM_RSA_PKCS */
@@ -1912,10 +1838,12 @@ iasecc_set_security_env(struct sc_card *card,
 		break;
 	case SC_SEC_OPERATION_DECIPHER:
 		rv = iasecc_sdo_convert_acl(card, &sdo, SC_AC_OP_PSO_DECRYPT, &prv->op_method, &prv->op_ref);
-		LOG_TEST_RET(ctx, rv, "Cannot convert SC_AC_OP_PSO_DECRYPT acl");
+		LOG_TEST_GOTO_ERR(ctx, rv, "Cannot convert SC_AC_OP_PSO_DECRYPT acl");
 		algo_ref = iasecc_get_algorithm(ctx, env, SC_PKCS15_ALGO_OP_DECIPHER,  CKM_RSA_PKCS);
-		if (!algo_ref)
-			LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Application do not supports DECIPHER:RSA_PKCS");
+		if (!algo_ref) {
+			rv = SC_ERROR_NOT_SUPPORTED;
+			LOG_TEST_GOTO_ERR(ctx, rv, "Application do not supports DECIPHER:RSA_PKCS");
+		}
 
 		cse_crt_ct[2] = env->key_ref[0] | IASECC_OBJECT_REF_LOCAL;
 		cse_crt_ct[5] = algo_ref;	/* IASECC_ALGORITHM_RSA_PKCS_DECRYPT | IASECC_ALGORITHM_SHA1 */
@@ -1926,39 +1854,42 @@ iasecc_set_security_env(struct sc_card *card,
 		apdu.lc = sizeof(cse_crt_ct);
 		break;
 	default:
-		LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
+		rv = SC_ERROR_NOT_SUPPORTED;
+		goto err;
 	}
 
 	rv = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(ctx, rv, "APDU transmit failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "APDU transmit failed");
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(ctx, rv, "MSE restore error");
+	LOG_TEST_GOTO_ERR(ctx, rv, "MSE restore error");
 
 	prv->security_env = *env;
 	prv->security_env.operation = operation;
+	rv = 0;
 
-	LOG_FUNC_RETURN(ctx, 0);
+err:
+	iasecc_sdo_free_fields(card, &sdo);
+
+	LOG_FUNC_RETURN(ctx, rv);
 }
 
 
 static int
-iasecc_chv_verify(struct sc_card *card, struct sc_pin_cmd_data *pin_cmd, unsigned char *scbs,
-		  int *tries_left)
+iasecc_chv_verify(struct sc_card *card, struct sc_pin_cmd_data *pin_cmd, unsigned char *scbs)
 {
 	struct sc_context *ctx = card->ctx;
 	unsigned char scb = scbs[IASECC_ACLS_CHV_VERIFY];
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "Verify CHV PIN(ref:%i,len:%i,scb:%X)", pin_cmd->pin_reference, pin_cmd->pin1.len,
-	       scb);
+	sc_log(ctx, "Verify CHV PIN(ref:%i,len:%zu,scb:%X)", pin_cmd->pin_reference, pin_cmd->pin1.len, scb);
 
 	if (scb & IASECC_SCB_METHOD_SM) {
-		rv = iasecc_sm_pin_verify(card, scb & IASECC_SCB_METHOD_MASK_REF, pin_cmd, tries_left);
+		rv = iasecc_sm_pin_verify(card, scb & IASECC_SCB_METHOD_MASK_REF, pin_cmd);
 		LOG_FUNC_RETURN(ctx, rv);
 	}
 
-	rv = iso_ops->pin_cmd(card, pin_cmd, tries_left);
+	rv = iso_ops->pin_cmd(card, pin_cmd);
 	LOG_FUNC_RETURN(ctx, rv);
 }
 
@@ -2001,7 +1932,7 @@ iasecc_se_at_to_chv_reference(struct sc_card *card, unsigned reference,
 
 
 static int
-iasecc_pin_get_status(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+iasecc_pin_get_status(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	struct sc_context *ctx = card->ctx;
 	struct sc_pin_cmd_data info;
@@ -2017,7 +1948,7 @@ iasecc_pin_get_status(struct sc_card *card, struct sc_pin_cmd_data *data, int *t
 	info.pin_type = data->pin_type;
 	info.pin_reference = data->pin_reference;
 
-	rv = iso_ops->pin_cmd(card, &info, tries_left);
+	rv = iso_ops->pin_cmd(card, &info);
 	LOG_TEST_RET(ctx, rv, "Failed to get PIN info");
 
 	data->pin1.max_tries = info.pin1.max_tries;
@@ -2029,7 +1960,7 @@ iasecc_pin_get_status(struct sc_card *card, struct sc_pin_cmd_data *data, int *t
 
 
 static int
-iasecc_pin_verify(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+iasecc_pin_verify(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	struct sc_context *ctx = card->ctx;
 	unsigned type = data->pin_type;
@@ -2040,12 +1971,11 @@ iasecc_pin_verify(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "Verify PIN(type:%X,ref:%i,data(len:%i,%p)",
-	       type, reference, data->pin1.len, data->pin1.data);
+	sc_log(ctx, "Verify PIN(type:%X,ref:%i,data(len:%zu,%p)",
+			type, reference, data->pin1.len, data->pin1.data);
 
 	if (type == SC_AC_AUT)   {
-		rv =  iasecc_sm_external_authentication(card, reference, tries_left);
+		rv =  iasecc_sm_external_authentication(card, reference, &data->pin1.tries_left);
 		LOG_FUNC_RETURN(ctx, rv);
 	}
 
@@ -2072,12 +2002,12 @@ iasecc_pin_verify(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 	pin_cmd.pin_reference = reference;
 	pin_cmd.cmd = SC_PIN_CMD_VERIFY;
 
-	rv = iasecc_pin_get_status(card, &pin_cmd, tries_left);
+	rv = iasecc_pin_get_status(card, &pin_cmd);
 	if (data->pin1.data && !data->pin1.len)
 		LOG_FUNC_RETURN(ctx, rv);
 
 	if (!rv)   {
-		if (pin_cmd.pin1.logged_in == SC_PIN_STATE_LOGGED_IN)
+		if (pin_cmd.pin1.logged_in & SC_PIN_STATE_LOGGED_IN)
 			if (iasecc_chv_cache_is_verified(card, &pin_cmd))
 				LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 	}
@@ -2097,7 +2027,7 @@ iasecc_pin_verify(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 			iasecc_set_pin_padding(&pin_cmd, &pin_cmd.pin1, policy.stored_length);
 	}
 
-	rv = iasecc_chv_verify(card, &pin_cmd, policy.scbs, tries_left);
+	rv = iasecc_chv_verify(card, &pin_cmd, policy.scbs);
 
 	/*
 	 * Detect and log PIN-pads which don't handle variable-length PIN - special case where they
@@ -2123,9 +2053,10 @@ iasecc_pin_verify(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 static int
 iasecc_pin_get_policy (struct sc_card *card, struct sc_pin_cmd_data *data, struct iasecc_pin_policy *pin)
 {
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_context *ctx = card->ctx;
 	struct sc_file *save_current_df = NULL, *save_current_ef = NULL;
-	struct iasecc_sdo sdo;
+	struct iasecc_sdo sdo = {0};
 	struct sc_path path;
 	int rv;
 
@@ -2133,54 +2064,48 @@ iasecc_pin_get_policy (struct sc_card *card, struct sc_pin_cmd_data *data, struc
 	sc_log(ctx, "iasecc_pin_get_policy(card:%p)", card);
 
 	if (data->pin_type != SC_AC_CHV)   {
-		sc_log(ctx, "PIN policy only available for CHV type");
-		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
+		rv = SC_ERROR_INVALID_ARGUMENTS;
+		LOG_TEST_GOTO_ERR(ctx, rv, "PIN policy only available for CHV type");
 	}
 
-	if (card->cache.valid && card->cache.current_df)   {
-		sc_file_dup(&save_current_df, card->cache.current_df);
+	if (prv->cache.valid && prv->cache.current_df) {
+		sc_file_dup(&save_current_df, prv->cache.current_df);
 		if (save_current_df == NULL) {
 			rv = SC_ERROR_OUT_OF_MEMORY;
-			sc_log(ctx, "Cannot duplicate current DF file");
-			goto err;
+			LOG_TEST_GOTO_ERR(ctx, rv, "Cannot duplicate current DF file");
 		}
 	}
 
-	if (card->cache.valid && card->cache.current_ef)   {
-		sc_file_dup(&save_current_ef, card->cache.current_ef);
+	if (prv->cache.valid && prv->cache.current_ef) {
+		sc_file_dup(&save_current_ef, prv->cache.current_ef);
 		if (save_current_ef == NULL) {
 			rv = SC_ERROR_OUT_OF_MEMORY;
-			sc_log(ctx, "Cannot duplicate current EF file");
-			goto err;
+			LOG_TEST_GOTO_ERR(ctx, rv, "Cannot duplicate current EF file");
 		}
 	}
 
-	if (!(data->pin_reference & IASECC_OBJECT_REF_LOCAL) && card->cache.valid && card->cache.current_df) {
+	if (!(data->pin_reference & IASECC_OBJECT_REF_LOCAL) && prv->cache.valid && prv->cache.current_df) {
 		sc_format_path("3F00", &path);
 		path.type = SC_PATH_TYPE_FILE_ID;
 		rv = iasecc_select_file(card, &path, NULL);
 		LOG_TEST_GOTO_ERR(ctx, rv, "Unable to select MF");
 	}
 
-	memset(&sdo, 0, sizeof(sdo));
 	sdo.sdo_class = IASECC_SDO_CLASS_CHV;
 
 	sdo.sdo_ref = data->pin_reference & ~IASECC_OBJECT_REF_LOCAL;
 
-	sc_log(ctx, "iasecc_pin_get_policy() reference %i", sdo.sdo_ref);
+	sc_log(ctx, "reference %i", sdo.sdo_ref);
 
 	rv = iasecc_sdo_get_data(card, &sdo);
 	LOG_TEST_GOTO_ERR(ctx, rv, "Cannot get SDO PIN data");
 
 	if (sdo.docp.acls_contact.size == 0) {
 		rv = SC_ERROR_INVALID_DATA;
-		sc_log(ctx, "Extremely strange ... there is no ACLs");
-		goto err;
+		LOG_TEST_GOTO_ERR(ctx, rv, "Extremely strange ... there is no ACLs");
 	}
 
-	sc_log(ctx,
-	       "iasecc_pin_get_policy() sdo.docp.size.size %"SC_FORMAT_LEN_SIZE_T"u",
-	       sdo.docp.size.size);
+	sc_log(ctx, "sdo.docp.size.size %zu", sdo.docp.size.size);
 
 	memcpy(pin->scbs, sdo.docp.scbs, sizeof(pin->scbs));
 
@@ -2200,21 +2125,21 @@ iasecc_pin_get_policy (struct sc_card *card, struct sc_pin_cmd_data *data, struc
 
 	sc_log(ctx, "PIN policy: size max/min %i/%i, tries max/left %i/%i",
 	       pin->max_length, pin->min_length, pin->tries_maximum, pin->tries_remaining);
-	iasecc_sdo_free_fields(card, &sdo);
 
 	if (save_current_df)   {
-		sc_log(ctx, "iasecc_pin_get_policy() restore current DF");
+		sc_log(ctx, "restore current DF");
 		rv = iasecc_select_file(card, &save_current_df->path, NULL);
 		LOG_TEST_GOTO_ERR(ctx, rv, "Cannot return to saved DF");
 	}
 
 	if (save_current_ef)   {
-		sc_log(ctx, "iasecc_pin_get_policy() restore current EF");
+		sc_log(ctx, "restore current EF");
 		rv = iasecc_select_file(card, &save_current_ef->path, NULL);
 		LOG_TEST_GOTO_ERR(ctx, rv, "Cannot return to saved EF");
 	}
 
 err:
+	iasecc_sdo_free_fields(card, &sdo);
 	sc_file_free(save_current_df);
 	sc_file_free(save_current_ef);
 
@@ -2223,7 +2148,7 @@ err:
 
 
 static int
-iasecc_pin_get_info(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+iasecc_pin_get_info(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	struct sc_context *ctx = card->ctx;
 	struct iasecc_pin_policy policy;
@@ -2238,7 +2163,7 @@ iasecc_pin_get_info(struct sc_card *card, struct sc_pin_cmd_data *data, int *tri
 	 * tries, and the second one for the maximum tries. If a field is present in both, the
 	 * policy takes precedence.
 	 */
-	rv = iasecc_pin_get_status(card, data, tries_left);
+	rv = iasecc_pin_get_status(card, data);
 	LOG_TEST_RET(ctx, rv, "Failed to get PIN status");
 
 	rv = iasecc_pin_get_policy(card, data, &policy);
@@ -2253,9 +2178,6 @@ iasecc_pin_get_info(struct sc_card *card, struct sc_pin_cmd_data *data, int *tri
 	data->pin1.max_tries = policy.tries_maximum;
 	if (policy.tries_remaining >= 0)
 		data->pin1.tries_left = policy.tries_remaining;
-
-	if (tries_left)
-		*tries_left = data->pin1.tries_left;
 
 	LOG_FUNC_RETURN(ctx, rv);
 }
@@ -2339,39 +2261,41 @@ iasecc_pin_merge_policy(struct sc_card *card, struct sc_pin_cmd_data *data,
 
 
 static int
-iasecc_keyset_change(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+iasecc_keyset_change(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	struct sc_context *ctx = card->ctx;
-	struct iasecc_sdo_update update;
-	struct iasecc_sdo sdo;
+	struct iasecc_sdo_update update = {0};
+	struct iasecc_sdo sdo = {0};
 	unsigned scb;
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "Change keyset(ref:%i,lengths:%i)", data->pin_reference, data->pin2.len);
+	sc_log(ctx, "Change keyset(ref:%i,lengths:%zu)", data->pin_reference, data->pin2.len);
 	if (!data->pin2.data || data->pin2.len < 32)
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "Needs at least 32 bytes for a new keyset value");
 
-	memset(&sdo, 0, sizeof(sdo));
 	sdo.sdo_class = IASECC_SDO_CLASS_KEYSET;
 	sdo.sdo_ref  = data->pin_reference;
 
 	rv = iasecc_sdo_get_data(card, &sdo);
-	LOG_TEST_RET(ctx, rv, "Cannot get keyset data");
+	LOG_TEST_GOTO_ERR(ctx, rv, "Cannot get keyset data");
 
-	if (sdo.docp.acls_contact.size == 0)
-		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "Bewildered ... there are no ACLs");
+	if (sdo.docp.acls_contact.size == 0) {
+		rv = SC_ERROR_INVALID_DATA;
+		LOG_TEST_GOTO_ERR(ctx, rv, "Bewildered ... there are no ACLs");
+	}
 	scb = sdo.docp.scbs[IASECC_ACLS_KEYSET_PUT_DATA];
-	iasecc_sdo_free_fields(card, &sdo);
 
-	sc_log(ctx, "SCB:0x%X", scb);
-	if (!(scb & IASECC_SCB_METHOD_SM))
-		LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Other then protected by SM, the keyset change is not supported");
-
-	memset(&update, 0, sizeof(update));
 	update.magic = SC_CARDCTL_IASECC_SDO_MAGIC_PUT_DATA;
 	update.sdo_class = sdo.sdo_class;
 	update.sdo_ref = sdo.sdo_ref;
+
+	sc_log(ctx, "SCB:0x%X", scb);
+	if (!(scb & IASECC_SCB_METHOD_SM)) {
+		rv = SC_ERROR_NOT_SUPPORTED;
+		LOG_TEST_GOTO_ERR(ctx, rv, "Other then protected by SM, the keyset change is not supported");
+	}
+
 
 	update.fields[0].parent_tag = IASECC_SDO_KEYSET_TAG;
 	update.fields[0].tag = IASECC_SDO_KEYSET_TAG_MAC;
@@ -2386,6 +2310,10 @@ iasecc_keyset_change(struct sc_card *card, struct sc_pin_cmd_data *data, int *tr
 	update.fields[1].size = 16;
 
 	rv = iasecc_sm_sdo_update(card, (scb & IASECC_SCB_METHOD_MASK_REF), &update);
+
+err:
+	iasecc_sdo_free_fields(card, &sdo);
+
 	LOG_FUNC_RETURN(ctx, rv);
 }
 
@@ -2400,7 +2328,7 @@ iasecc_keyset_change(struct sc_card *card, struct sc_pin_cmd_data *data, int *tr
  *   Absent     Absent       Both PINs are input.
  */
 static int
-iasecc_pin_change(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+iasecc_pin_change(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	struct sc_context *ctx = card->ctx;
 	struct sc_pin_cmd_data pin_cmd;
@@ -2408,7 +2336,7 @@ iasecc_pin_change(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "Change PIN(ref:%i,type:0x%X,lengths:%i/%i)",
+	sc_log(ctx, "Change PIN(ref:%i,type:0x%X,lengths:%zu/%zu)",
 	       data->pin_reference, data->pin_type, data->pin1.len, data->pin2.len);
 
 	if (data->pin_type != SC_AC_CHV)   {
@@ -2430,7 +2358,7 @@ iasecc_pin_change(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 	LOG_TEST_RET(ctx, rv, "Failed to update PIN1 info");
 
 	if (!(pin_cmd.flags & SC_PIN_CMD_USE_PINPAD)) {
-		rv = iasecc_chv_verify(card, &pin_cmd, policy.scbs, tries_left);
+		rv = iasecc_chv_verify(card, &pin_cmd, policy.scbs);
 		LOG_TEST_RET(ctx, rv, "PIN CHV verification error");
 	}
 
@@ -2456,7 +2384,7 @@ iasecc_pin_change(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 	rv = iasecc_check_update_pin(&pin_cmd, &pin_cmd.pin2);
 	LOG_TEST_RET(ctx, rv, "Invalid PIN2");
 
-	rv = iso_ops->pin_cmd(card, &pin_cmd, tries_left);
+	rv = iso_ops->pin_cmd(card, &pin_cmd);
 	LOG_FUNC_RETURN(ctx, rv);
 }
 
@@ -2471,7 +2399,7 @@ iasecc_pin_change(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
  *   Absent     Absent       Both PUK and new PIN are input.
  */
 static int
-iasecc_pin_reset(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+iasecc_pin_reset(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	struct sc_context *ctx = card->ctx;
 	unsigned char scb;
@@ -2480,7 +2408,7 @@ iasecc_pin_reset(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "Reset PIN(ref:%i,lengths:%i/%i)", data->pin_reference, data->pin1.len, data->pin2.len);
+	sc_log(ctx, "Reset PIN(ref:%i,lengths:%zu/%zu)", data->pin_reference, data->pin1.len, data->pin2.len);
 
 	if (data->pin_type != SC_AC_CHV)
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Unblock procedure can be used only with the PINs of type CHV");
@@ -2504,8 +2432,8 @@ iasecc_pin_reset(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_
 				pin_cmd.pin_type = SC_AC_SEN;
 				pin_cmd.pin_reference = se_num;
 			}
-			rv = iasecc_pin_verify(card, &pin_cmd, tries_left);
-			LOG_TEST_RET(ctx, rv, "iasecc_pin_reset() verify PUK error");
+			rv = iasecc_pin_verify(card, &pin_cmd);
+			LOG_TEST_RET(ctx, rv, "verify PUK error");
 
 			if (!need_all)
 				break;
@@ -2517,8 +2445,8 @@ iasecc_pin_reset(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_
 		}
 
 		if (scb & IASECC_SCB_METHOD_EXT_AUTH)   {
-			rv =  iasecc_sm_external_authentication(card, data->pin_reference, tries_left);
-			LOG_TEST_RET(ctx, rv, "iasecc_pin_reset() external authentication error");
+			rv =  iasecc_sm_external_authentication(card, data->pin_reference, &data->pin1.tries_left);
+			LOG_TEST_RET(ctx, rv, "external authentication error");
 		}
 	} while(0);
 
@@ -2531,38 +2459,38 @@ iasecc_pin_reset(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_
 	rv = iasecc_pin_merge_policy(card, &pin_cmd, &pin_cmd.pin2, &policy);
 	LOG_TEST_RET(ctx, rv, "Failed to update PIN2 info");
 
-	rv = iso_ops->pin_cmd(card, &pin_cmd, tries_left);
+	rv = iso_ops->pin_cmd(card, &pin_cmd);
 
 	LOG_FUNC_RETURN(ctx, rv);
 }
 
 
 static int
-iasecc_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+iasecc_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	struct sc_context *ctx = card->ctx;
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "iasecc_pin_cmd() cmd 0x%X, PIN type 0x%X, PIN reference %i, PIN-1 %p:%i, PIN-2 %p:%i",
+	sc_log(ctx, "cmd 0x%X, PIN type 0x%X, PIN reference %i, PIN-1 %p:%zu, PIN-2 %p:%zu",
 			data->cmd, data->pin_type, data->pin_reference,
 			data->pin1.data, data->pin1.len, data->pin2.data, data->pin2.len);
 
 	switch (data->cmd)   {
 	case SC_PIN_CMD_VERIFY:
-		rv = iasecc_pin_verify(card, data, tries_left);
+		rv = iasecc_pin_verify(card, data);
 		break;
 	case SC_PIN_CMD_CHANGE:
 		if (data->pin_type == SC_AC_AUT)
-			rv = iasecc_keyset_change(card, data, tries_left);
+			rv = iasecc_keyset_change(card, data);
 		else
-			rv = iasecc_pin_change(card, data, tries_left);
+			rv = iasecc_pin_change(card, data);
 		break;
 	case SC_PIN_CMD_UNBLOCK:
-		rv = iasecc_pin_reset(card, data, tries_left);
+		rv = iasecc_pin_reset(card, data);
 		break;
 	case SC_PIN_CMD_GET_INFO:
-		rv = iasecc_pin_get_info(card, data, tries_left);
+		rv = iasecc_pin_get_info(card, data);
 		break;
 	default:
 		sc_log(ctx, "Other pin commands not supported yet: 0x%X", data->cmd);
@@ -2668,8 +2596,8 @@ iasecc_sdo_create(struct sc_card *card, struct iasecc_sdo *sdo)
 			IASECC_SDO_TAG_HEADER, sdo->sdo_class | 0x80, sdo->sdo_ref);
 
 	data_len = iasecc_sdo_encode_create(ctx, sdo, &data);
-	LOG_TEST_RET(ctx, data_len, "iasecc_sdo_create() cannot encode SDO create data");
-	sc_log(ctx, "iasecc_sdo_create() create data(%i):%s", data_len, sc_dump_hex(data, data_len));
+	LOG_TEST_RET(ctx, data_len, "cannot encode SDO create data");
+	sc_log(ctx, "create data(%i):%s", data_len, sc_dump_hex(data, data_len));
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0xDB, 0x3F, 0xFF);
 	apdu.data = data;
@@ -2680,7 +2608,7 @@ iasecc_sdo_create(struct sc_card *card, struct iasecc_sdo *sdo)
 	rv = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(ctx, rv, "APDU transmit failed");
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(ctx, rv, "iasecc_sdo_create() SDO put data error");
+	LOG_TEST_RET(ctx, rv, "SDO put data error");
 
 	memset(&update, 0, sizeof(update));
 	update.magic = SC_CARDCTL_IASECC_SDO_MAGIC_PUT_DATA;
@@ -2767,7 +2695,7 @@ iasecc_sdo_put_data(struct sc_card *card, struct iasecc_sdo_update *update)
 
 		encoded_len = iasecc_sdo_encode_update_field(ctx, update->sdo_class, update->sdo_ref,
 							&update->fields[ii], &encoded);
-		sc_log(ctx, "iasecc_sdo_put_data() encode[%i]; tag %X; encoded_len %i", ii, update->fields[ii].tag, encoded_len);
+		sc_log(ctx, "encode[%i]; tag %X; encoded_len %i", ii, update->fields[ii].tag, encoded_len);
 		LOG_TEST_RET(ctx, encoded_len, "Cannot encode update data");
 
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0xDB, 0x3F, 0xFF);
@@ -2777,11 +2705,13 @@ iasecc_sdo_put_data(struct sc_card *card, struct iasecc_sdo_update *update)
 		apdu.flags |= SC_APDU_FLAGS_CHAINING;
 
 		rv = sc_transmit_apdu(card, &apdu);
-		LOG_TEST_RET(ctx, rv, "APDU transmit failed");
-		rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-		LOG_TEST_RET(ctx, rv, "SDO put data error");
-
+		sc_mem_clear(encoded, encoded_len);
 		free(encoded);
+		if (rv < 0)
+			LOG_TEST_RET(ctx, rv, "APDU transmit failed");
+		rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
+		if (rv < 0)
+			LOG_TEST_RET(ctx, rv, "SDO put data error");
 	}
 
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
@@ -2968,9 +2898,7 @@ iasecc_sdo_get_data(struct sc_card *card, struct iasecc_sdo *sdo)
 	sdo_tag = iasecc_sdo_tag_from_class(sdo->sdo_class);
 
 	rv = iasecc_sdo_get_tagged_data(card, sdo_tag, sdo);
-	/* When there is no public data 'GET DATA' returns error */
-	if (rv != SC_ERROR_INCORRECT_PARAMETERS)
-		LOG_TEST_RET(ctx, rv, "cannot parse ECC SDO data");
+	LOG_TEST_RET(ctx, rv, "cannot parse ECC SDO data");
 
 	rv = iasecc_sdo_get_tagged_data(card, IASECC_DOCP_TAG, sdo);
 	LOG_TEST_RET(ctx, rv, "cannot parse ECC DOCP data");
@@ -3025,7 +2953,7 @@ iasecc_sdo_generate(struct sc_card *card, struct iasecc_sdo *sdo)
 	update_pubkey.fields[0].size = sizeof(exponent);
 
 	rv = iasecc_sdo_put_data(card, &update_pubkey);
-	LOG_TEST_RET(ctx, rv, "iasecc_sdo_generate() update SDO public key failed");
+	LOG_TEST_RET(ctx, rv, "update SDO public key failed");
 
 	offs = 0;
 	sbuf[offs++] = IASECC_SDO_TEMPLATE_TAG;
@@ -3136,10 +3064,8 @@ iasecc_decipher(struct sc_card *card,
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(card->ctx,
-	       "crgram_len %"SC_FORMAT_LEN_SIZE_T"u;  outlen %"SC_FORMAT_LEN_SIZE_T"u",
-	       in_len, out_len);
-	if (!out || !out_len || in_len > SC_MAX_APDU_BUFFER_SIZE)
+	sc_log(card->ctx, "crgram_len %zu;  outlen %zu", in_len, out_len);
+	if (!in || !out || !out_len || in_len > SC_MAX_APDU_BUFFER_SIZE)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
 
 	offs = 0;
@@ -3157,15 +3083,25 @@ iasecc_decipher(struct sc_card *card,
 	apdu.le = 256;
 
 	rv = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(ctx, rv, "APDU transmit failed");
+	sc_mem_clear(sbuf, sizeof(sbuf));
+	if (rv < 0) {
+		sc_mem_clear(resp, sizeof(resp));
+		LOG_TEST_RET(ctx, rv, "APDU transmit failed");
+	}
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(ctx, rv, "Card returned error");
+	if (rv < 0) {
+		sc_mem_clear(resp, sizeof(resp));
+		LOG_TEST_RET(ctx, rv, "Card returned error");
+	}
 
-	if (out_len > apdu.resplen)
-		out_len = apdu.resplen;
+	if (out_len < apdu.resplen) {
+		sc_mem_clear(resp, sizeof(resp));
+		LOG_FUNC_RETURN(ctx, SC_ERROR_BUFFER_TOO_SMALL);
+	}
 
-	memcpy(out, apdu.resp, out_len);
-	rv = out_len;
+	memcpy(out, apdu.resp, apdu.resplen);
+	sc_mem_clear(resp, sizeof(resp));
+	rv = (int)apdu.resplen;
 
 	LOG_FUNC_RETURN(ctx, rv);
 }
@@ -3179,7 +3115,7 @@ iasecc_qsign_data_sha1(struct sc_context *ctx, const unsigned char *in, size_t i
 
 	int r = SC_ERROR_INTERNAL;
 	EVP_MD_CTX *mdctx = NULL;
-	const EVP_MD *md = NULL;
+	EVP_MD *md = NULL;
 	SHA_CTX *md_data = NULL;
 	unsigned int md_out_len;
 	SHA_LONG pre_hash_Nl, *hh[5] = {NULL, NULL, NULL, NULL, NULL};
@@ -3191,28 +3127,29 @@ iasecc_qsign_data_sha1(struct sc_context *ctx, const unsigned char *in, size_t i
 	if (!in || !in_len || !out)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
 
-	sc_log(ctx,
-	       "sc_pkcs15_get_qsign_data() input data length %"SC_FORMAT_LEN_SIZE_T"u",
-	       in_len);
+	sc_log(ctx, "input data length %zu", in_len);
 	memset(out, 0, sizeof(struct iasecc_qsign_data));
 
-	md = EVP_get_digestbyname("SHA1");
+	md = sc_evp_md(ctx, "SHA1");
 	mdctx = EVP_MD_CTX_new();
-        if (EVP_DigestInit_ex(mdctx, md, NULL) != 1) {
+	if (EVP_DigestInit_ex(mdctx, md, NULL) != 1) {
+		sc_log_openssl(ctx);
 		sc_log(ctx, "EVP_DigestInit_ex failed");
-		goto err;
+		goto end;
 	}
-	
+
 	md_data = EVP_MD_CTX_md_data(mdctx);
 	if (md_data == NULL) {
+		sc_log_openssl(ctx);
 		sc_log(ctx, "Failed to find md_data");
 		r = SC_ERROR_NOT_SUPPORTED;
-		goto err;
+		goto end;
 	}
 
 	if (EVP_DigestUpdate(mdctx, in, in_len) != 1) {
+		sc_log_openssl(ctx);
 		sc_log(ctx, "EVP_DigestUpdate failed");
-		goto err;
+		goto end;
 	}
 
 	hh[0] = &md_data->h0;
@@ -3239,27 +3176,24 @@ iasecc_qsign_data_sha1(struct sc_context *ctx, const unsigned char *in, size_t i
 	if (md_data->num)   {
 		memcpy(out->last_block, in + in_len - md_data->num, md_data->num);
 		out->last_block_size = md_data->num;
-		sc_log(ctx, "Last block(%"SC_FORMAT_LEN_SIZE_T"u):%s",
-		       out->last_block_size,
-		       sc_dump_hex(out->last_block, out->last_block_size));
+		sc_log(ctx, "Last block(%zu):%s", out->last_block_size,
+				sc_dump_hex(out->last_block, out->last_block_size));
 	}
 
 	if (EVP_DigestFinal_ex(mdctx, out->hash, &md_out_len) != 1) {
+		sc_log_openssl(ctx);
 		sc_log(ctx, "EVP_DigestFinal_ex failed");
-		goto err;
+		goto end;
 	}
 
 	out->hash_size = SHA_DIGEST_LENGTH;
 	sc_log(ctx, "Expected digest %s\n", sc_dump_hex(out->hash, out->hash_size));
 
 	r = SC_SUCCESS;
-	goto end;
 
-err:
-	if (ctx->debug > 0 && ctx->debug_file != 0)
-		ERR_print_errors_fp(ctx->debug_file);
 end:
 	EVP_MD_CTX_free(mdctx);
+	sc_evp_md_free(md);
 
 	LOG_FUNC_RETURN(ctx, r);
 
@@ -3277,7 +3211,7 @@ iasecc_qsign_data_sha256(struct sc_context *ctx, const unsigned char *in, size_t
 
 	int r = SC_ERROR_INTERNAL;
 	EVP_MD_CTX *mdctx = NULL;
-	const EVP_MD *md = NULL;
+	EVP_MD *md = NULL;
 	SHA256_CTX *md_data;
 	unsigned int md_out_len;
 
@@ -3289,28 +3223,29 @@ iasecc_qsign_data_sha256(struct sc_context *ctx, const unsigned char *in, size_t
 	if (!in || !in_len || !out)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
 
-	sc_log(ctx,
-	       "sc_pkcs15_get_qsign_data() input data length %"SC_FORMAT_LEN_SIZE_T"u",
-	       in_len);
+	sc_log(ctx, "input data length %zu", in_len);
 	memset(out, 0, sizeof(struct iasecc_qsign_data));
 
-	md = EVP_get_digestbyname("SHA256");
+	md = sc_evp_md(ctx, "SHA256");
 	mdctx = EVP_MD_CTX_new();
 	if (EVP_DigestInit_ex(mdctx, md, NULL) != 1) {
+		sc_log_openssl(ctx);
 		sc_log(ctx, "EVP_DigestInit_ex failed");
-		goto err;
+		goto end;
 	}
 
 	md_data = EVP_MD_CTX_md_data(mdctx);
 	if (md_data == NULL) {
+		sc_log_openssl(ctx);
 		sc_log(ctx, "Failed to find md_data");
 		r = SC_ERROR_NOT_SUPPORTED;
-		goto err;
+		goto end;
 	}
 
 	if (EVP_DigestUpdate(mdctx, in, in_len) != 1) {
+		sc_log_openssl(ctx);
 		sc_log(ctx, "EVP_DigestUpdate failed");
-		goto err;
+		goto end;
 	}
 
 	for (jj=0; jj<hh_num; jj++)
@@ -3331,27 +3266,24 @@ iasecc_qsign_data_sha256(struct sc_context *ctx, const unsigned char *in, size_t
 	if (md_data->num)   {
 		memcpy(out->last_block, in + in_len - md_data->num, md_data->num);
 		out->last_block_size = md_data->num;
-		sc_log(ctx, "Last block(%"SC_FORMAT_LEN_SIZE_T"u):%s",
-		       out->last_block_size,
-		       sc_dump_hex(out->last_block, out->last_block_size));
+		sc_log(ctx, "Last block(%zu):%s", out->last_block_size,
+				sc_dump_hex(out->last_block, out->last_block_size));
 	}
 
 	if (EVP_DigestFinal_ex(mdctx, out->hash, &md_out_len) != 1) {
+		sc_log_openssl(ctx);
 		sc_log(ctx, "EVP_DigestFinal_ex failed");
-		goto err;
+		goto end;
 	}
 
 	out->hash_size = SHA256_DIGEST_LENGTH;
 	sc_log(ctx, "Expected digest %s\n", sc_dump_hex(out->hash, out->hash_size));
 
 	r = SC_SUCCESS;
-	goto end;
 
-err:
-	if (ctx->debug > 0 && ctx->debug_file != 0)
-		ERR_print_errors_fp(ctx->debug_file);
 end:
 	EVP_MD_CTX_free(mdctx);
+	sc_evp_md_free(md);
 
 	LOG_FUNC_RETURN(ctx, r);
 
@@ -3366,7 +3298,7 @@ iasecc_compute_signature_dst(struct sc_card *card,
 		const unsigned char *in, size_t in_len, unsigned char *out, size_t out_len)
 {
 	struct sc_context *ctx = card->ctx;
-	struct iasecc_private_data *prv = (struct iasecc_private_data *) card->drv_data;
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_security_env *env = &prv->security_env;
 	struct iasecc_qsign_data qsign_data;
 	struct sc_apdu apdu;
@@ -3376,13 +3308,13 @@ iasecc_compute_signature_dst(struct sc_card *card,
 	int rv = SC_SUCCESS;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "iasecc_compute_signature_dst() input length %"SC_FORMAT_LEN_SIZE_T"u",
-	       in_len);
+	sc_log(ctx, "input length %zu", in_len);
 	if (env->operation != SC_SEC_OPERATION_SIGN)
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "It's not SC_SEC_OPERATION_SIGN");
 	else if (!(prv->key_size & 0x1E0) || (prv->key_size & ~0x1E0))
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid key size for SC_SEC_OPERATION_SIGN");
+	if (sizeof(rbuf) < prv->key_size)
+		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_DATA);
 
 	memset(&qsign_data, 0, sizeof(qsign_data));
 	if (env->algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA1)   {
@@ -3395,9 +3327,7 @@ iasecc_compute_signature_dst(struct sc_card *card,
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Need RSA_HASH_SHA1 or RSA_HASH_SHA256 algorithm");
 	LOG_TEST_RET(ctx, rv, "Cannot get QSign data");
 
-	sc_log(ctx,
-	       "iasecc_compute_signature_dst() hash_len %"SC_FORMAT_LEN_SIZE_T"u; key_size %"SC_FORMAT_LEN_SIZE_T"u",
-	       hash_len, prv->key_size);
+	sc_log(ctx, "hash_len %zu; key_size %zu", hash_len, prv->key_size);
 
 	memset(sbuf, 0, sizeof(sbuf));
 	sbuf[offs++] = 0x90;
@@ -3417,9 +3347,8 @@ iasecc_compute_signature_dst(struct sc_card *card,
 	memcpy(sbuf + offs, qsign_data.last_block, qsign_data.last_block_size);
 	offs += qsign_data.last_block_size;
 
-	sc_log(ctx,
-	       "iasecc_compute_signature_dst() offs %"SC_FORMAT_LEN_SIZE_T"u; OP(meth:%X,ref:%X)",
-	       offs, prv->op_method, prv->op_ref);
+	sc_log(ctx, "offs %zu; OP(meth:%X,ref:%X)",
+			offs, prv->op_method, prv->op_ref);
 	if (prv->op_method == SC_AC_SCB && (prv->op_ref & IASECC_SCB_METHOD_SM))
 		LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Not yet");
 
@@ -3433,7 +3362,7 @@ iasecc_compute_signature_dst(struct sc_card *card,
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(ctx, rv, "Compute signature failed");
 
-	sc_log(ctx, "iasecc_compute_signature_dst() partial hash OK");
+	sc_log(ctx, "partial hash OK");
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_2_SHORT, 0x2A, 0x9E, 0x9A);
 	apdu.resp = rbuf;
@@ -3445,15 +3374,15 @@ iasecc_compute_signature_dst(struct sc_card *card,
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(ctx, rv, "Compute signature failed");
 
-	sc_log(ctx,
-	       "iasecc_compute_signature_dst() DST resplen %"SC_FORMAT_LEN_SIZE_T"u",
-	       apdu.resplen);
+	sc_log(ctx, "DST resplen %zu", apdu.resplen);
 	if (apdu.resplen > out_len)
 		LOG_TEST_RET(ctx, SC_ERROR_BUFFER_TOO_SMALL, "Result buffer too small for the DST signature");
 
 	memcpy(out, apdu.resp, apdu.resplen);
+	sc_mem_clear(sbuf, sizeof(sbuf));
+	sc_mem_clear(rbuf, sizeof(rbuf));
 
-	LOG_FUNC_RETURN(ctx, apdu.resplen);
+	LOG_FUNC_RETURN(ctx, (int)apdu.resplen);
 }
 
 
@@ -3462,7 +3391,7 @@ iasecc_compute_signature_at(struct sc_card *card,
 		const unsigned char *in, size_t in_len, unsigned char *out, size_t out_len)
 {
 	struct sc_context *ctx = card->ctx;
-	struct iasecc_private_data *prv = (struct iasecc_private_data *) card->drv_data;
+	struct iasecc_private_data *prv = (struct iasecc_private_data *)card->drv_data;
 	struct sc_security_env *env = &prv->security_env;
 	struct sc_apdu apdu;
 	size_t offs = 0, sz = 0;
@@ -3509,7 +3438,7 @@ iasecc_compute_signature_at(struct sc_card *card,
 
 	} while(rv > 0);
 
-	LOG_FUNC_RETURN(ctx, offs);
+	LOG_FUNC_RETURN(ctx, (int)offs);
 }
 
 
@@ -3525,13 +3454,11 @@ iasecc_compute_signature(struct sc_card *card,
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	ctx = card->ctx;
-	prv = (struct iasecc_private_data *) card->drv_data;
+	prv = (struct iasecc_private_data *)card->drv_data;
 	env = &prv->security_env;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "inlen %"SC_FORMAT_LEN_SIZE_T"u, outlen %"SC_FORMAT_LEN_SIZE_T"u",
-	       in_len, out_len);
+	sc_log(ctx, "inlen %zu, outlen %zu", in_len, out_len);
 
 	if (env->operation == SC_SEC_OPERATION_SIGN)
 		return iasecc_compute_signature_dst(card, in, in_len, out,  out_len);
@@ -3573,14 +3500,18 @@ iasecc_read_public_key(struct sc_card *card, unsigned type,
 		*out_len = 0;
 
 	bn[0].data = (unsigned char *) malloc(sdo.data.pub_key.n.size);
-	if (!bn[0].data)
-		LOG_TEST_GOTO_ERR(ctx, SC_ERROR_OUT_OF_MEMORY, "failed to read public key: cannot allocate modulus");
+	if (!bn[0].data) {
+		rv = SC_ERROR_OUT_OF_MEMORY;
+		LOG_TEST_GOTO_ERR(ctx, rv, "failed to read public key: cannot allocate modulus");
+	}
 	bn[0].len = sdo.data.pub_key.n.size;
 	memcpy(bn[0].data, sdo.data.pub_key.n.value, sdo.data.pub_key.n.size);
 
 	bn[1].data = (unsigned char *) malloc(sdo.data.pub_key.e.size);
-	if (!bn[1].data)
-		LOG_TEST_GOTO_ERR(ctx, SC_ERROR_OUT_OF_MEMORY, "failed to read public key: cannot allocate exponent");
+	if (!bn[1].data) {
+		rv = SC_ERROR_OUT_OF_MEMORY;
+		LOG_TEST_GOTO_ERR(ctx, rv, "failed to read public key: cannot allocate exponent");
+	}
 	bn[1].len = sdo.data.pub_key.e.size;
 	memcpy(bn[1].data, sdo.data.pub_key.e.value, sdo.data.pub_key.e.size);
 
@@ -3601,7 +3532,7 @@ err:
 
 	iasecc_sdo_free_fields(card, &sdo);
 
-	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
+	LOG_FUNC_RETURN(ctx, rv);
 }
 
 
@@ -3625,16 +3556,14 @@ iasecc_get_free_reference(struct sc_card *card, struct iasecc_ctl_get_free_refer
 		};
 		size_t sz;
 
-		if (sdo)
-			iasecc_sdo_free(card, sdo);
+		iasecc_sdo_free(card, sdo);
+		sdo = NULL;
 
 		rv = iasecc_sdo_allocate_and_parse(card, sdo_tag, 3, &sdo);
 		LOG_TEST_RET(ctx, rv, "cannot parse SDO data");
 
 		rv = iasecc_sdo_get_data(card, sdo);
 		if (rv == SC_ERROR_DATA_OBJECT_NOT_FOUND)   {
-			iasecc_sdo_free(card, sdo);
-
 			sc_log(ctx, "found empty key slot %i", idx);
 			break;
 		} else if (rv != SC_SUCCESS) {
@@ -3644,15 +3573,14 @@ iasecc_get_free_reference(struct sc_card *card, struct iasecc_ctl_get_free_refer
 			LOG_FUNC_RETURN(ctx, rv);
 		}
 
+		if (sdo->docp.size.size < 2)
+			continue;
 		sz = *(sdo->docp.size.value + 0) * 0x100 + *(sdo->docp.size.value + 1);
-		sc_log(ctx,
-		       "SDO(idx:%i) size %"SC_FORMAT_LEN_SIZE_T"u; key_size %"SC_FORMAT_LEN_SIZE_T"u",
-		       idx, sz, ctl_data->key_size);
+		sc_log(ctx, "SDO(idx:%i) size %zu; key_size %zu", idx, sz, ctl_data->key_size);
 
 		if (sz != ctl_data->key_size / 8)   {
-			sc_log(ctx,
-			       "key index %i ignored: different key sizes %"SC_FORMAT_LEN_SIZE_T"u/%"SC_FORMAT_LEN_SIZE_T"u",
-			       idx, sz, ctl_data->key_size / 8);
+			sc_log(ctx, "key index %i ignored: different key sizes %zu/%zu",
+					idx, sz, ctl_data->key_size / 8);
 			continue;
 		}
 
@@ -3706,6 +3634,8 @@ iasecc_get_free_reference(struct sc_card *card, struct iasecc_ctl_get_free_refer
 	}
 
 	ctl_data->index = idx;
+
+	iasecc_sdo_free(card, sdo);
 
 	if (idx > IASECC_OBJECT_REF_MAX)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_DATA_OBJECT_NOT_FOUND);

@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -143,11 +143,12 @@ CK_RV sc_pkcs11_close_all_sessions(CK_SLOT_ID slotID)
 	struct sc_pkcs11_session *session;
 	unsigned int i;
 	sc_log(context, "real C_CloseAllSessions(0x%lx) %d", slotID, list_size(&sessions));
-	for (i = 0; i < list_size(&sessions); i++) {
-		session = list_get_at(&sessions, i);
-		if (session->slot->id == slotID)
+	for (i = list_size(&sessions); i > 0; i--) {
+		session = list_get_at(&sessions, i - 1);
+		if (session && session->slot && session->slot->id == slotID) {
 			if ((error = sc_pkcs11_close_session(session->handle)) != CKR_OK)
 				rv = error;
+		}
 	}
 	return rv;
 }
@@ -253,6 +254,7 @@ CK_RV C_GetSessionInfo(CK_SESSION_HANDLE hSession,	/* the session's handle */
 	struct sc_pkcs11_session *session;
 	struct sc_pkcs11_slot *slot;
 	const char *name;
+	int card_status = 0, logged_out = 0;
 
 	if (pInfo == NULL_PTR)
 		return CKR_ARGUMENTS_BAD;
@@ -275,16 +277,20 @@ CK_RV C_GetSessionInfo(CK_SESSION_HANDLE hSession,	/* the session's handle */
 	pInfo->ulDeviceError = 0;
 
 	slot = session->slot;
-	if (!sc_pkcs11_conf.atomic && slot->login_user >= 0 &&
-	    slot_get_logged_in_state(slot) == SC_PIN_STATE_LOGGED_OUT) {
+	card_status = slot_get_card_state(slot);
+	if (!(card_status & SC_READER_CARD_PRESENT) || card_status & SC_READER_CARD_CHANGED) {
+		/* Card was removed or reinserted, invalidate all sessions */
 		slot->login_user = -1;
 		sc_pkcs11_close_all_sessions(session->slot->id);
 		rv = CKR_SESSION_HANDLE_INVALID;
 		goto out;
 	}
-	if (slot->login_user == CKU_SO) {
+
+	/* Check whether the user is logged in the card */
+	logged_out = (slot_get_logged_in_state(slot) & SC_PIN_STATE_LOGGED_OUT);
+	if (slot->login_user == CKU_SO && !logged_out) {
 		pInfo->state = CKS_RW_SO_FUNCTIONS;
-	} else if (slot->login_user == CKU_USER || !(slot->token_info.flags & CKF_LOGIN_REQUIRED)) {
+	} else if ((slot->login_user == CKU_USER && !logged_out) || !(slot->token_info.flags & CKF_LOGIN_REQUIRED)) {
 		pInfo->state = (session->flags & CKF_RW_SESSION)
 		    ? CKS_RW_USER_FUNCTIONS : CKS_RO_USER_FUNCTIONS;
 	} else {
@@ -360,8 +366,14 @@ CK_RV C_Login(CK_SESSION_HANDLE hSession,	/* the session's handle */
 		}
 		else   {
 			rv = restore_login_state(slot);
-			if (rv == CKR_OK && slot->p11card && slot->p11card->framework)
-				rv = slot->p11card->framework->login(slot, userType, pPin, ulPinLen);
+			if (rv == CKR_OK) {
+				if (slot->p11card == NULL || slot->p11card->framework == NULL)
+					rv = CKR_TOKEN_NOT_RECOGNIZED;
+				else if (slot->p11card->framework->login == NULL)
+					rv = CKR_FUNCTION_NOT_SUPPORTED;
+				else
+					rv = slot->p11card->framework->login(slot, userType, pPin, ulPinLen);
+			}
 			rv = reset_login_state(slot, rv);
 		}
 	}
@@ -378,8 +390,14 @@ CK_RV C_Login(CK_SESSION_HANDLE hSession,	/* the session's handle */
 		rv = restore_login_state(slot);
 		if (rv == CKR_OK) {
 			sc_log(context, "C_Login() userType %li", userType);
-			if (slot->p11card == NULL)
-				return CKR_TOKEN_NOT_RECOGNIZED;
+			if (slot->p11card == NULL || slot->p11card->framework == NULL) {
+				rv = CKR_TOKEN_NOT_RECOGNIZED;
+				goto out;
+			}
+			if (slot->p11card->framework->login == NULL) {
+				rv = CKR_FUNCTION_NOT_SUPPORTED;
+				goto out;
+			}
 			rv = slot->p11card->framework->login(slot, userType, pPin, ulPinLen);
 			sc_log(context, "fLogin() rv %li", rv);
 		}
@@ -432,8 +450,14 @@ CK_RV C_Logout(CK_SESSION_HANDLE hSession)
 		if (sc_pkcs11_conf.atomic)
 			pop_all_login_states(slot);
 		else {
-			if (!slot->p11card)
-				return CKR_TOKEN_NOT_RECOGNIZED;
+			if (!slot->p11card || !slot->p11card->framework) {
+				rv = CKR_TOKEN_NOT_RECOGNIZED;
+				goto out;
+			}
+			if (!slot->p11card->framework->logout) {
+				rv = CKR_FUNCTION_NOT_SUPPORTED;
+				goto out;
+			}
 			rv = slot->p11card->framework->logout(slot);
 		}
 	} else
@@ -518,8 +542,14 @@ CK_RV C_SetPIN(CK_SESSION_HANDLE hSession,
 
 	rv = restore_login_state(slot);
 	if (rv == CKR_OK) {
-		if (slot->p11card == NULL)
-			return CKR_TOKEN_NOT_RECOGNIZED;
+		if (slot->p11card == NULL || slot->p11card->framework == NULL) {
+			rv = CKR_TOKEN_NOT_RECOGNIZED;
+			goto out;
+		}
+		if (slot->p11card->framework->change_pin == NULL) {
+			rv = CKR_FUNCTION_NOT_SUPPORTED;
+			goto out;
+		}
 		rv = slot->p11card->framework->change_pin(slot, pOldPin, ulOldLen, pNewPin, ulNewLen);
 	}
 	rv = reset_login_state(slot, rv);

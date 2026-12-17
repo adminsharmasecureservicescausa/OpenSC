@@ -19,7 +19,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -40,7 +40,7 @@
 
 /* Rename main to call it in fuzz target */
 #define main _main
-#define util_connect_card_ex(ctx, card, id, do_wait, do_lock, verbose) fuzz_util_connect_card(ctx, card)
+#define util_connect_card_ex(ctx, card, id, do_wait, do_lock) fuzz_util_connect_card(ctx, card)
 # include "tools/pkcs15-tool.c"
 #undef main
 
@@ -74,6 +74,14 @@ void initialize_global()
 	optind = 0;
 	opterr = 0; /* do not print out error messages */
 	optopt = 0;
+
+	verbose = 0;
+	compact = 0;
+	opt_no_cache = 0;
+	opt_clear_cache = 0;
+	opt_wait = 0;
+	opt_raw = 0;
+	opt_use_pinpad = 0;
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)

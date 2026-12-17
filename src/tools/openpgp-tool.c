@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -38,6 +38,9 @@
 #include <ctype.h>
 
 #include <getopt.h>
+
+#include "common/compat_strlcat.h"
+#include "common/compat_strlcpy.h"
 #include "libopensc/opensc.h"
 #include "libopensc/asn1.h"
 #include "libopensc/cards.h"
@@ -127,26 +130,26 @@ static const struct option options[] = {
 };
 
 static const char *option_help[] = {
-/* r */	"Use reader number <arg> [0]",
-/* w */	"Wait for card insertion",
-/* x */	"Execute program <arg> with data in env vars",
-	"Print values in raw format",
-	"Print values in pretty format",
-/* C */	"Show card information",
-/* U */	"Show card holder information",
-/* K */	"Show key information",
-/* G */ "Generate key",
-/* t */ "Key type (default: rsa2048)",
-/* h */	"Print this help message",
-/* v */	"Verbose operation, may be used several times",
-/* V */	"Show version number",
-/* E */	"Erase (reset) the card",
-	"Verify PIN (CHV1, CHV2, CHV3...)",
-	"PIN string",
-	"Delete key (1, 2, 3 or all)",
-/* d */ "Dump private data object number <arg> (i.e. DO <arg>)",
+		/* r */ "Use reader number <arg> [0]",
+		/* w */ "Wait for card insertion",
+		/* x */ "Execute program <arg> with data in env vars",
+		"Print values in raw format",
+		"Print values in pretty format",
+		/* C */ "Show card information",
+		/* U */ "Show card holder information",
+		/* K */ "Show key information",
+		/* G */ "Generate key",
+		/* t */ "Key type (default: rsa2048)",
+		/* h */ "Print this help message",
+		/* v */ "Verbose operation, may be used several times",
+		/* V */ "Show version number",
+		/* E */ "Erase (reset) the card",
+		"Verify PIN (CHV1, CHV2, CHV3...)",
+		"PIN string",
+		"Delete key (1, 2, 3 or all)",
+		/* d */ "Dump private data object number <arg> (i.e. DO <arg>)",
+		"",
 };
-
 
 static const struct ef_name_map card_data[] = {
 	{ "AID",           "OPENPGP_AID",          "3F00:004F", TYPE_HEX,  0, 16, NULL                  },
@@ -234,13 +237,13 @@ static void display_data(const struct ef_name_map *map, u8 *data, size_t length)
 
 		if (value != NULL) {
 			if (exec_program) {
-				char *envvar= malloc(strlen(map->env_name) +
-							strlen(value) + 2);
+				size_t envvar_size = strlen(map->env_name) + strlen(value) + 2;
+				char *envvar = malloc(envvar_size);
 
 				if (envvar != NULL) {
-					strcpy(envvar, map->env_name);
-					strcat(envvar, "=");
-					strcat(envvar, value);
+					strlcpy(envvar, map->env_name, envvar_size);
+					strlcat(envvar, "=", envvar_size);
+					strlcat(envvar, value, envvar_size);
 					putenv(envvar);
 					/* envvar deliberately kept: see putenv(3) */
 				}
@@ -365,7 +368,7 @@ static int do_info(sc_card_t *card, const struct ef_name_map *map)
 
 	for (i = 0; map[i].ef != NULL; i++) {
 		sc_path_t path;
-		sc_file_t *file;
+		sc_file_t *file = NULL;
 		size_t count;
 		int r;
 
@@ -377,6 +380,7 @@ static int do_info(sc_card_t *card, const struct ef_name_map *map)
 		}
 
 		count = file->size;
+		sc_file_free(file);
 		if (!count)
 			continue;
 
@@ -391,13 +395,18 @@ static int do_info(sc_card_t *card, const struct ef_name_map *map)
 			return EXIT_FAILURE;
 		}
 		if (r != (signed) count || (size_t) r < map[i].offset + map[i].length) {
-			util_error("%s: expecting %"SC_FORMAT_LEN_SIZE_T"d bytes, got only %d",
-				map[i].ef, count, r);
+			util_error("%s: expecting %zd bytes, got only %d", map[i].ef, count, r);
 			return EXIT_FAILURE;
 		}
+
 		if (map[i].offset > 0) {
-			memmove(buf, buf + map[i].offset, map[i].length);
-			count -= map[i].offset;
+			if (count <= (size_t)map[i].offset)
+				continue;
+			else {
+				size_t copy_len = map[i].length ? map[i].length : count - map[i].offset;
+				memmove(buf, buf + map[i].offset, copy_len);
+				count -= map[i].offset;
+			}
 		}
 		if (map[i].length > 0 && count > map[i].length)
 			count = map[i].length;
@@ -420,6 +429,11 @@ static int do_dump_do(sc_card_t *card, unsigned int tag)
 	if (tag < 0x101 || tag > 0x104) {
 		util_error("illegal DO identifier %04X", tag);
 		return SC_ERROR_INVALID_ARGUMENTS;
+	}
+
+	if (!priv || priv->max_specialDO_size == 0) {
+		util_error("driver data not initialized");
+		return SC_ERROR_INTERNAL;
 	}
 
 	buffer = calloc(priv->max_specialDO_size, sizeof(unsigned char));
@@ -448,19 +462,24 @@ static int do_dump_do(sc_card_t *card, unsigned int tag)
 #else
 		tmp = _dup(_fileno(stdout));
 #endif
-		if (tmp < 0)
+		if (tmp < 0) {
+			free(buffer);
 			return EXIT_FAILURE;
+		}
 		fp = freopen(NULL, "wb", stdout);
+		r = 0;
 		if (fp) {
 			r = (int) fwrite(buffer, sizeof(char), length, fp);
 		}
 #ifndef _WIN32
 		dup2(tmp, fileno(stdout));
-#else
-		_dup2(tmp, _fileno(stdout));
-#endif
 		clearerr(stdout);
 		close(tmp);
+#else
+		_dup2(tmp, _fileno(stdout));
+		clearerr(stdout);
+		_close(tmp);
+#endif
 
 		if (length != (size_t) r) {	/* fail on write errors */
 			free(buffer);
@@ -477,7 +496,7 @@ static int do_dump_do(sc_card_t *card, unsigned int tag)
 int do_genkey(sc_card_t *card, u8 in_key_id, const char *keytype)
 {
 	int r;
-	sc_cardctl_openpgp_keygen_info_t key_info;
+	sc_cardctl_openpgp_key_gen_store_info_t key_info;
 	u8 fingerprints[60];
 	sc_path_t path;
 	sc_file_t *file;
@@ -492,7 +511,7 @@ int do_genkey(sc_card_t *card, u8 in_key_id, const char *keytype)
 	if (!keytype)
 		keytype = "RSA2048";
 
-	memset(&key_info, 0, sizeof(sc_cardctl_openpgp_keygen_info_t));
+	memset(&key_info, 0, sizeof(sc_cardctl_openpgp_key_gen_store_info_t));
 
 	/* generate key depending on keytype passed */
 	if (strncasecmp("RSA", keytype, strlen("RSA")) == 0) {
@@ -520,6 +539,7 @@ int do_genkey(sc_card_t *card, u8 in_key_id, const char *keytype)
 		if (sc_select_file(card, &path, &file) >= 0) {
 			u8 attrs[6];	/* algorithm attrs DO for RSA is <= 6 bytes */
 
+			sc_file_free(file);
 			r = sc_read_binary(card, 0, attrs, sizeof(attrs), 0);
 			if (r >= 5 && attrs[0] == SC_OPENPGP_KEYALGO_RSA) {
 				expolen = (unsigned short) attrs[3] << 8
@@ -533,10 +553,16 @@ int do_genkey(sc_card_t *card, u8 in_key_id, const char *keytype)
 		key_info.key_id = in_key_id;
 		key_info.algorithm = SC_OPENPGP_KEYALGO_RSA;
 		key_info.u.rsa.modulus_len = keylen;
-		key_info.u.rsa.modulus = calloc(BYTES4BITS(keylen), 1);
+		key_info.u.rsa.modulus = calloc(1, BYTES4BITS(keylen));
 		key_info.u.rsa.exponent_len = expolen;
-		key_info.u.rsa.exponent = calloc(BYTES4BITS(expolen), 1);
+		key_info.u.rsa.exponent = calloc(1, BYTES4BITS(expolen));
 		key_info.u.rsa.keyformat = keyformat;
+		if (!key_info.u.rsa.modulus || !key_info.u.rsa.exponent) {
+			free(key_info.u.rsa.modulus);
+			free(key_info.u.rsa.exponent);
+			util_error("out of memory allocating RSA parameters");
+			return EXIT_FAILURE;
+		}
 
 		r = sc_card_ctl(card, SC_CARDCTL_OPENPGP_GENERATE_KEY, &key_info);
 		free(key_info.u.rsa.modulus);
@@ -552,15 +578,17 @@ int do_genkey(sc_card_t *card, u8 in_key_id, const char *keytype)
 		return EXIT_FAILURE;
 	}
 
+	memset(fingerprints, 0, sizeof(fingerprints));
 	sc_format_path("006E007300C5", &path);
 	r = sc_select_file(card, &path, &file);
+	sc_file_free(file);
 	if (r < 0) {
 		util_error("failed to retrieve fingerprints: %s", sc_strerror(r));
 		return EXIT_FAILURE;
 	}
 	r = sc_read_binary(card, 0, fingerprints, 60, 0);
-	if (r < 0) {
-		util_error("failed to retrieve fingerprints: %s", sc_strerror(r));
+	if (r < 20 * in_key_id) {
+		util_error("failed to retrieve fingerprints: %s", r < 0 ? sc_strerror(r) : "truncated data");
 		return EXIT_FAILURE;
 	}
 	printf("Fingerprint:\n%s\n", (char *)sc_dump_hex(fingerprints + 20*(in_key_id - 1), 20));
@@ -571,7 +599,6 @@ int do_genkey(sc_card_t *card, u8 in_key_id, const char *keytype)
 int do_verify(sc_card_t *card, char *type, const char *in_pin)
 {
 	struct sc_pin_cmd_data data;
-	int tries_left;
 	int r;
 	if (!type || !in_pin)
 		return SC_ERROR_INVALID_ARGUMENTS;
@@ -592,7 +619,7 @@ int do_verify(sc_card_t *card, char *type, const char *in_pin)
 	data.pin_reference = type[3] - '0';
 	data.pin1.data = (unsigned char *) in_pin;
 	data.pin1.len = (int)strlen(in_pin);
-	r = sc_pin_cmd(card, &data, &tries_left);
+	r = sc_pin_cmd(card, &data);
 	return r;
 }
 
@@ -620,7 +647,11 @@ int delete_key_openpgp(sc_card_t *card, u8 in_key_id)
 			apdustring = del_creationtime;
 		/* Convert the string to binary array */
 		len0 = sizeof(buf);
-		sc_hex_to_bin(apdustring, buf, &len0);
+		r = sc_hex_to_bin(apdustring, buf, &len0);
+		if (r < 0 || len0 < 4) {
+			util_error("failed to parse APDU string");
+			return SC_ERROR_INTERNAL;
+		}
 
 		/* Replace DO tag, subject to key ID */
 		buf[3] = buf[3] + in_key_id;
@@ -699,6 +730,9 @@ int main(int argc, char **argv)
 	memset(&ctx_param, 0, sizeof(ctx_param));
 	ctx_param.ver      = 0;
 	ctx_param.app_name = app_name;
+	ctx_param.debug    = verbose;
+	if (verbose)
+		ctx_param.debug_file = stderr;
 
 	r = sc_context_create(&ctx, &ctx_param);
 	if (r) {
@@ -714,7 +748,7 @@ int main(int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 
-	r = util_connect_card(ctx, &card, opt_reader, opt_wait, verbose);
+	r = util_connect_card_ex(ctx, &card, opt_reader, opt_wait, 1);
 	if (r) {
 		sc_release_context(ctx);
 		util_fatal("failed to connect to card: %s", sc_strerror(r));
@@ -776,6 +810,9 @@ int main(int argc, char **argv)
 		#endif
 		/* we should not get here */
 		perror("execv()");
+		free(verifytype);
+		free(opt_keytype);
+		free(exec_program);
 		exit(EXIT_FAILURE);
 	}
 
@@ -789,6 +826,10 @@ out:
 	sc_unlock(card);
 	sc_disconnect_card(card);
 	sc_release_context(ctx);
+
+	free(verifytype);
+	free(opt_keytype);
+	free(exec_program);
 
 	exit(exit_status);
 }

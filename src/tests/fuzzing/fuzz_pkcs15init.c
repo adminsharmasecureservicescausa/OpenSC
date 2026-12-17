@@ -19,7 +19,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -109,7 +109,7 @@ int fuzz_get_reader_data(const uint8_t *from, size_t from_size, const uint8_t **
     size_t i = 0;
     while(i < from_size - 1 && from[i] != '\0')
         i++;
-        
+
     if (from[i] != '\0')
         return 0;
 
@@ -126,6 +126,7 @@ void do_init_app(struct sc_profile *profile, struct sc_pkcs15_card *p15card, sc_
     int                           so_puk_disabled = 0;
 
     memset(&init_args, 0, sizeof(init_args));
+    memset(&info, 0, sizeof(info));
     sc_pkcs15init_get_pin_info(profile, SC_PKCS15INIT_SO_PIN, &info);
     if ((info.attrs.pin.flags & SC_PKCS15_PIN_FLAG_UNBLOCK_DISABLED) &&
         (info.attrs.pin.flags & SC_PKCS15_PIN_FLAG_SO_PIN))
@@ -150,7 +151,7 @@ void do_store_pin(struct sc_profile *profile, struct sc_pkcs15_card *p15card, sc
     struct sc_pkcs15init_pinargs pin_args;
     char   pin_id[SC_PKCS15_MAX_ID_SIZE] = "1\0";
     sc_pkcs15init_set_p15card(profile, p15card);
-    
+
     memcpy(pin, "1234555678\0", 11); /* Set new pin */
     memset(&pin_args, 0, sizeof(pin_args));
 
@@ -171,8 +172,9 @@ void do_store_data_object(struct sc_profile *profile, struct sc_pkcs15_card *p15
     struct sc_pkcs15init_dataargs args;
     char value[SC_MAX_OBJECT_ID_OCTETS];
 
-    memcpy(value, buf, SC_MAX_OBJECT_ID_OCTETS);
-    value[len < SC_MAX_OBJECT_ID_OCTETS ? len : SC_MAX_OBJECT_ID_OCTETS - 1] = '\0';
+    size_t copy_len = len < SC_MAX_OBJECT_ID_OCTETS ? len : SC_MAX_OBJECT_ID_OCTETS - 1;
+    memcpy(value, buf, copy_len);
+    value[copy_len] = '\0';
 
     memset(&args, 0, sizeof(args));
     sc_init_oid(&args.app_oid);
@@ -200,13 +202,13 @@ void do_generate_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
                 | SC_PKCS15_PRKEY_ACCESS_NEVEREXTRACTABLE
                 | SC_PKCS15_PRKEY_ACCESS_LOCAL;
 
-    for (int i = 1; i < 2; i++) {
+    for (int i = 0; i < 2; i++) {
         keygen_args.prkey_args.key.algorithm = algorithms[i];
         if (algorithms[i] == SC_ALGORITHM_EC) /* strdup called also in parse_alg_spec() */
             keygen_args.prkey_args.key.u.ec.params.named_curve = strdup("prime256v1");
         sc_pkcs15init_generate_key(p15card, profile, &keygen_args, keybits[i], NULL);
-        if (algorithms[i] == SC_ALGORITHM_EC)
-            free(keygen_args.prkey_args.key.u.ec.params.named_curve);
+	/* clear the keygen prkey by algorithms which includes the pubkey and ec_params */
+	sc_pkcs15_erase_prkey(&keygen_args.prkey_args.key);
     }
 }
 
@@ -230,7 +232,7 @@ void do_generate_skey(struct sc_profile *profile, struct sc_pkcs15_card *p15card
 }
 
 void do_store_secret_key(struct sc_profile *profile, struct sc_pkcs15_card *p15card,
-                         sc_card_t *card, uint8_t *buf)
+                         sc_card_t *card, uint8_t *buf, size_t len)
 {
     struct sc_pkcs15init_skeyargs args;
     int algorithms[] = { SC_ALGORITHM_AES, SC_ALGORITHM_DES, SC_ALGORITHM_3DES };
@@ -242,16 +244,17 @@ void do_store_secret_key(struct sc_profile *profile, struct sc_pkcs15_card *p15c
     sc_pkcs15_format_id("02", &(args.auth_id));
 
     for (int i = 0; i < 3; i++) {
-        size_t keybytes = (keybits[i] + 7) / 8;
-        args.key.data = malloc(keybytes);
-        memcpy(args.key.data, buf, keybytes);
-        args.key.data_len = keybytes;
-        args.algorithm = algorithms[i];
-        args.value_len = keybits[i];
+	size_t keybytes = BYTES4BITS(keybits[i]);
+	args.key.data = calloc(1, keybytes);
+	if (args.key.data && buf)
+		memcpy(args.key.data, buf, len < keybytes ? len : keybytes);
+	args.key.data_len = keybytes;
+	args.algorithm = algorithms[i];
+	args.value_len = keybits[i];
 
-        sc_pkcs15init_store_secret_key(p15card, profile, &args, NULL);
-        if (args.key.data)
-            free(args.key.data);
+	sc_pkcs15init_store_secret_key(p15card, profile, &args, NULL);
+	if (args.key.data)
+		free(args.key.data);
     }
 }
 
@@ -336,7 +339,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     do_store_data_object(profile, p15card, card, buf, len);
     do_generate_key(profile, p15card, card);
     do_generate_skey(profile, p15card, card);
-    do_store_secret_key(profile, p15card, card, buf);
+    do_store_secret_key(profile, p15card, card, buf, len);
 
     sc_pkcs15init_finalize_card(card, profile);
     sc_pkcs15init_sanity_check(p15card, profile);
@@ -363,6 +366,6 @@ end:
     if (card)
 	    sc_disconnect_card(card);
     sc_release_context(ctx);
-        
+
     return 0;
 }

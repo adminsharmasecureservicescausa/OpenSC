@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -56,6 +56,9 @@ cflex_delete_file(sc_profile_t *profile, sc_pkcs15_card_t *p15card, sc_file_t *d
         int             r = 0;
         /* Select the parent DF */
         path = df->path;
+		if (path.len < 2) {
+			return SC_ERROR_INVALID_ARGUMENTS;
+		}
         path.len -= 2;
         r = sc_select_file(p15card->card, &path, &parent);
         if (r < 0)
@@ -289,9 +292,7 @@ cflex_create_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card, sc_pkcs15_obj
 	case 1024: size = 326; break;
 	case 2048: size = 646; break;
 	default:
-		sc_log(p15card->card->ctx, 
-			 "Unsupported key size %"SC_FORMAT_LEN_SIZE_T"u\n",
-			 key_info->modulus_length);
+		sc_log(p15card->card->ctx, "Unsupported key size %zu", key_info->modulus_length);
 		r = SC_ERROR_INVALID_ARGUMENTS;
 		goto out;
 	}
@@ -325,7 +326,7 @@ cflex_generate_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	struct sc_cardctl_cryptoflex_genkey_info args;
 	sc_card_t *card = p15card->card;
 	sc_pkcs15_prkey_info_t *key_info = (sc_pkcs15_prkey_info_t *) obj->data;
-	unsigned int	keybits;
+	size_t	keybits;
 	unsigned char	raw_pubkey[256];
 	sc_file_t	*prkf = NULL, *pukf = NULL;
 	int		r;
@@ -347,6 +348,10 @@ cflex_generate_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 		goto out;
 
 	keybits = key_info->modulus_length;
+	if (keybits == 0 || (keybits % 8) != 0 || (keybits / 8) > sizeof(raw_pubkey)) {
+		r = SC_ERROR_INVALID_ARGUMENTS;
+		goto out;
+	}
 
 	/* Perform key generation */
 	memset(&args, 0, sizeof(args));
@@ -358,19 +363,34 @@ cflex_generate_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 		goto out;
 
 	/* extract public key */
-	pubkey->algorithm = SC_ALGORITHM_RSA;
-	pubkey->u.rsa.modulus.len   = keybits / 8;
-	pubkey->u.rsa.modulus.data  = malloc(keybits / 8);
-	pubkey->u.rsa.exponent.len  = 3;
-	pubkey->u.rsa.exponent.data = malloc(3);
-	memcpy(pubkey->u.rsa.exponent.data, "\x01\x00\x01", 3);
-	if ((r = sc_select_file(card, &pukf->path, NULL)) < 0
-	 || (r = sc_read_binary(card, 3, raw_pubkey, keybits / 8, 0)) < 0)
-		goto out;
+	if (pubkey != NULL) {
+		pubkey->algorithm = SC_ALGORITHM_RSA;
+		pubkey->u.rsa.modulus.len = keybits / 8;
+		pubkey->u.rsa.modulus.data = malloc(keybits / 8);
+		pubkey->u.rsa.exponent.len = 3;
+		pubkey->u.rsa.exponent.data = malloc(3);
+		if (!pubkey->u.rsa.modulus.data || !pubkey->u.rsa.exponent.data) {
+			free(pubkey->u.rsa.modulus.data);
+			free(pubkey->u.rsa.exponent.data);
+			pubkey->u.rsa.modulus.data = NULL;
+			pubkey->u.rsa.exponent.data = NULL;
+			r = SC_ERROR_OUT_OF_MEMORY;
+			goto out;
+		}
+		memcpy(pubkey->u.rsa.exponent.data, "\x01\x00\x01", 3);
+		if ((r = sc_select_file(card, &pukf->path, NULL)) < 0 || (r = sc_read_binary(card, 3, raw_pubkey, keybits / 8, 0)) < 0) {
+			free(pubkey->u.rsa.modulus.data);
+			free(pubkey->u.rsa.exponent.data);
+			pubkey->u.rsa.modulus.data = NULL;
+			pubkey->u.rsa.exponent.data = NULL;
+			goto out;
+		}
 
-	invert_buf(pubkey->u.rsa.modulus.data, raw_pubkey, pubkey->u.rsa.modulus.len);
+		invert_buf(pubkey->u.rsa.modulus.data, raw_pubkey, pubkey->u.rsa.modulus.len);
+	}
 
-out:	sc_file_free(pukf);
+out:
+	sc_file_free(pukf);
 	sc_file_free(prkf);
 	return r;
 }
@@ -390,10 +410,19 @@ cflex_store_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	size_t		size;
 	int		r;
 
-	if (obj->type != SC_PKCS15_TYPE_PRKEY_RSA) {
+	if (obj->type != SC_PKCS15_TYPE_PRKEY_RSA || !key || key->algorithm != SC_ALGORITHM_RSA) {
 		sc_log(card->ctx,  "Cryptoflex supports only RSA keys.");
 		return SC_ERROR_NOT_SUPPORTED;
 	}
+	if (!key->u.rsa.p.len || !key->u.rsa.p.data ||
+			!key->u.rsa.q.len || !key->u.rsa.q.data ||
+			!key->u.rsa.iqmp.len || !key->u.rsa.iqmp.data ||
+			!key->u.rsa.dmp1.len || !key->u.rsa.dmp1.data ||
+			!key->u.rsa.dmq1.len || !key->u.rsa.dmq1.data ||
+			!key->u.rsa.modulus.len || !key->u.rsa.modulus.data ||
+			!key->u.rsa.exponent.len || !key->u.rsa.exponent.data)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	/* Get the public and private key file */
 	r = cflex_get_keyfiles(profile, card, &key_info->path, &prkf, &pukf);
 	if (r < 0)
@@ -407,7 +436,7 @@ cflex_store_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	if (r < 0)
 		goto out;
 
-	r = sc_pkcs15init_update_file(profile, p15card, prkf, keybuf, size);
+	r = sc_pkcs15init_update_file(profile, p15card, prkf, keybuf, (unsigned)size);
 	if (r < 0)
 		goto out;
 
@@ -419,9 +448,11 @@ cflex_store_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	if (r < 0)
 		goto out;
 
-	r = sc_pkcs15init_update_file(profile, p15card, pukf, keybuf, size);
+	r = sc_pkcs15init_update_file(profile, p15card, pukf, keybuf, (unsigned)size);
 
-out:	sc_file_free(prkf);
+out:
+	sc_mem_clear(keybuf, sizeof(keybuf));
+	sc_file_free(prkf);
 	sc_file_free(pukf);
 	return r;
 }
@@ -527,7 +558,7 @@ cflex_create_pin_file(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	struct sc_pkcs15_object *pin_obj = NULL;
 	unsigned char	buffer[23];
 	sc_path_t	path;
-	sc_file_t	*dummies[2], *file;
+	sc_file_t *dummies[2], *file = NULL;
 	int		r, ndummies;
 
 	LOG_FUNC_CALLED(ctx);
@@ -536,6 +567,9 @@ cflex_create_pin_file(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 
 	/* Build the CHV path */
 	path = *df_path;
+	if (path.len > SC_MAX_PATH_SIZE - 2) {
+		return SC_ERROR_INVALID_ARGUMENTS;
+	}
 	path.value[path.len++] = ref - 1;
 	path.value[path.len++] = 0;
 
@@ -545,10 +579,10 @@ cflex_create_pin_file(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 		return SC_ERROR_FILE_ALREADY_EXISTS;
 
 	/* Get the file definition from the profile */
-	if (sc_profile_get_file_by_path(profile, &path, &file) < 0
-			&& sc_profile_get_file(profile, (ref == 1)? "CHV1" : "CHV2", &file) < 0
-			&& sc_profile_get_file(profile, "CHV", &file) < 0)
-		LOG_TEST_RET(ctx, SC_ERROR_FILE_NOT_FOUND, "profile does not define pin file ACLs");
+	if (sc_profile_get_file_by_path(profile, &path, &file) < 0 && sc_profile_get_file(profile, (ref == 1) ? "CHV1" : "CHV2", &file) < 0 && sc_profile_get_file(profile, "CHV", &file) < 0) {
+		r = SC_ERROR_FILE_NOT_FOUND;
+		LOG_TEST_GOTO_ERR(ctx, r, "profile does not define pin file ACLs");
+	}
 
 	file->path = path;
 	file->size = 23;
@@ -566,9 +600,10 @@ cflex_create_pin_file(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 
 	/* For updating the file, create a dummy CHV files if
 	 * necessary */
-	ndummies = cflex_create_dummy_chvs(profile, p15card,
-				file, SC_AC_OP_UPDATE, dummies);
-	LOG_TEST_RET(ctx, ndummies, "Unable to create dummy CHV file");
+	r = cflex_create_dummy_chvs(profile, p15card,
+			file, SC_AC_OP_UPDATE, dummies);
+	LOG_TEST_GOTO_ERR(ctx, r, "Unable to create dummy CHV file");
+	ndummies = r;
 
 	if (!unprotected)   {
 		struct sc_pin_cmd_data pin_cmd;
@@ -580,10 +615,10 @@ cflex_create_pin_file(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 		pin_cmd.pin1.data = dummy_pin_value;
 		pin_cmd.pin1.len = sizeof(dummy_pin_value);
 
-		r = sc_pin_cmd(p15card->card, &pin_cmd, NULL);
-		LOG_TEST_RET(ctx, r, "Cannot verify dummy PIN");
-
-	};
+		r = sc_pin_cmd(p15card->card, &pin_cmd);
+		sc_mem_clear(&pin_cmd, sizeof(pin_cmd));
+		LOG_TEST_GOTO_ERR(ctx, r, "Cannot verify dummy PIN");
+	}
 
 	if (ref == 2)   {
 		/* Cache dummy SOPIN value */
@@ -593,15 +628,14 @@ cflex_create_pin_file(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	}
 
 	r = sc_pkcs15init_create_file(profile, p15card, file);
-	LOG_TEST_RET(ctx, r, "Failed to create PIN file");
+	LOG_TEST_GOTO_ERR(ctx, r, "Failed to create PIN file");
 
 	r = sc_update_binary(p15card->card, 0, buffer, 23, 0);
-	LOG_TEST_RET(ctx, r, "Failed to update PIN file");
-
-	if (r < 0 || file_ret == NULL)
-		sc_file_free(file);
-	else
+	LOG_TEST_GOTO_ERR(ctx, r, "Failed to update PIN file");
+	if (file_ret) {
 		*file_ret = file;
+		file = NULL;
+	}
 
 	/* Delete the dummy CHV files */
 	cflex_delete_dummy_chvs(profile, p15card, ndummies, dummies);
@@ -611,6 +645,9 @@ cflex_create_pin_file(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 		sc_pkcs15_pincache_add(p15card, pin_obj, pin, pin_len);
 	}
 
+err:
+	sc_mem_clear(buffer, sizeof(buffer));
+	sc_file_free(file);
 	SC_FUNC_RETURN(ctx, SC_LOG_DEBUG_VERBOSE, r);
 }
 
@@ -644,6 +681,10 @@ static int cflex_get_keyfiles(sc_profile_t *profile, sc_card_t *card,
 {
 	sc_path_t	path = *df_path;
 	int		r;
+
+	if (path.len <= 2) {
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+	}
 
 	/* Get the private key file */
 	r = sc_profile_get_file_by_path(profile, &path, prkf);
@@ -686,7 +727,7 @@ bn2cf(sc_pkcs15_bignum_t *num, u8 *buf, size_t bufsize)
 {
 	size_t	len = num->len;
 
-	if (len > bufsize)
+	if (!num->data || len > bufsize)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	invert_buf(buf, num->data, len);
@@ -700,7 +741,7 @@ bn2cft(sc_pkcs15_bignum_t *num, u8 tag, u8 *buf, size_t bufsize)
 {
 	size_t	len = num->len;
 
-	if (len + 3 > bufsize)
+	if (!num->data || len + 3 > bufsize || len + 1 > 0xFF)
 		return SC_ERROR_INVALID_ARGUMENTS;
 	memset(buf, 0, bufsize);
 	buf[0] = tag;

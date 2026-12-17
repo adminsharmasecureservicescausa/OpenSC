@@ -17,10 +17,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -48,23 +48,10 @@ static const struct sc_aid gp_isd_rid = {
 int
 gp_select_aid(struct sc_card *card, const struct sc_aid *aid)
 {
-	struct sc_apdu apdu;
 	int rv;
-
-	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0xA4, 0x04, 0x0C);
-	apdu.lc = aid->len;
-	apdu.data = aid->value;
-	apdu.datalen = aid->len;
-
-	rv = sc_transmit_apdu(card, &apdu);
-	if (rv < 0)
-		return rv;
-
-	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	if (rv < 0)
-		return rv;
-
-	return apdu.resplen;
+	LOG_FUNC_CALLED(card->ctx);
+	rv = iso7816_select_aid(card, aid->value, aid->len, NULL, NULL);
+	LOG_FUNC_RETURN(card->ctx, rv);
 }
 
 /* Select the Open Platform Card Manager */
@@ -117,5 +104,5 @@ gp_get_cplc_data(struct sc_card *card, global_platform_cplc_data_t *cplc_data)
 	if ((size_t)apdu.resplen < sizeof(global_platform_cplc_data_t)) {
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_CORRUPTED_DATA);
 	}
-	LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+	LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 }

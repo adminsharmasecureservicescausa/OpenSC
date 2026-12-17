@@ -15,14 +15,13 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
-#include <assert.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -307,19 +306,7 @@ sc_pkcs15_verify_pin(struct sc_pkcs15_card *p15card, struct sc_pkcs15_object *pi
 		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_PIN_REFERENCE);
 	auth_info = (struct sc_pkcs15_auth_info *)pin_obj->data;
 
-	/*
-	 * if pin cache is disabled, we can get here with no PIN data.
-	 * in this case, to avoid error or unnecessary pin prompting on pinpad,
-	 * check if the PIN has been already verified and the access condition
-	 * is still open on card.
-	 */
-	if (pinlen == 0) {
-	    r = sc_pkcs15_get_pin_info(p15card, pin_obj);
-
-	    if (r == SC_SUCCESS && auth_info->logged_in == SC_PIN_STATE_LOGGED_IN)
-		LOG_FUNC_RETURN(ctx, r);
-	}
-
+	/* Check the provided pin matches pin requirements */
 	r = _validate_pin(p15card, auth_info, pinlen);
 
 	if (r)
@@ -361,10 +348,8 @@ int sc_pkcs15_verify_pin_with_session_pin(struct sc_pkcs15_card *p15card,
 	struct sc_pin_cmd_data data;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "PIN(type:%X; method:%X; value(%p:%"SC_FORMAT_LEN_SIZE_T"u)",
-	       auth_info->auth_type, auth_info->auth_method,
-	       pincode, pinlen);
+	sc_log(ctx, "PIN(type:%X; method:%X; value(%p:%zu)",
+			auth_info->auth_type, auth_info->auth_method, pincode, pinlen);
 	card = p15card->card;
 
 	if (pinlen > SC_MAX_PIN_SIZE) {
@@ -451,7 +436,8 @@ int sc_pkcs15_verify_pin_with_session_pin(struct sc_pkcs15_card *p15card,
 			goto out;
 	}
 
-	r = sc_pin_cmd(card, &data, &auth_info->tries_left);
+	r = sc_pin_cmd(card, &data);
+	auth_info->tries_left = data.pin1.tries_left;
 	sc_log(ctx, "PIN cmd result %i", r);
 	if (r == SC_SUCCESS) {
 		sc_pkcs15_pincache_add(p15card, pin_obj, pincode, pinlen);
@@ -467,9 +453,10 @@ int sc_pkcs15_verify_pin_with_session_pin(struct sc_pkcs15_card *p15card,
 	}
 
 	if (auth_info->auth_type == SC_PKCS15_PIN_AUTH_TYPE_PIN
-			&& auth_info->auth_method != SC_AC_SESSION) {
-		sc_notify_id(card->ctx, &card->reader->atr, p15card,
-				r == SC_SUCCESS ? NOTIFY_PIN_GOOD : NOTIFY_PIN_BAD);
+			&& auth_info->auth_method != SC_AC_SESSION
+			&& r == SC_SUCCESS
+			&& (data.flags & SC_PIN_CMD_USE_PINPAD)) {
+		sc_notify_id(card->ctx, &card->reader->atr, p15card, NOTIFY_PIN_GOOD);
 	}
 
 out:
@@ -560,7 +547,8 @@ int sc_pkcs15_change_pin(struct sc_pkcs15_card *p15card,
 		}
 	}
 
-	r = sc_pin_cmd(card, &data, &auth_info->tries_left);
+	r = sc_pin_cmd(card, &data);
+	auth_info->tries_left = data.pin1.tries_left;
 	if (r == SC_SUCCESS)
 		sc_pkcs15_pincache_add(p15card, pin_obj, newpin, newpinlen);
 
@@ -686,7 +674,8 @@ int sc_pkcs15_unblock_pin(struct sc_pkcs15_card *p15card,
 		}
 	}
 
-	r = sc_pin_cmd(card, &data, &auth_info->tries_left);
+	r = sc_pin_cmd(card, &data);
+	auth_info->tries_left = data.pin1.tries_left;
 	if (r == SC_SUCCESS)
 		sc_pkcs15_pincache_add(p15card, pin_obj, newpin, newpinlen);
 
@@ -728,11 +717,10 @@ int sc_pkcs15_get_pin_info(struct sc_pkcs15_card *p15card,
 	data.pin_type = pin_info->auth_method;
 	data.pin_reference = pin_info->attrs.pin.reference;
 
-	r = sc_pin_cmd(card, &data, NULL);
+	r = sc_pin_cmd(card, &data);
 	if (r == SC_SUCCESS) {
 		if (data.pin1.max_tries > 0)
 			pin_info->max_tries = data.pin1.max_tries;
-		/* tries_left must be supported or sc_pin_cmd should not return SC_SUCCESS */
 		pin_info->tries_left = data.pin1.tries_left;
 		pin_info->logged_in = data.pin1.logged_in;
 	}
@@ -784,12 +772,12 @@ void sc_pkcs15_pincache_add(struct sc_pkcs15_card *p15card, struct sc_pkcs15_obj
 
 		if (sc_pkcs15_compare_id(&obj->auth_id, &auth_info->auth_id)) {
 			/* Caching is refused, if the protected object requires user consent */
-		    if (!p15card->opts.pin_cache_ignore_user_consent) {
-			if (obj->user_consent > 0) {
-				sc_log(ctx, "caching refused (user consent)");
-				return;
+			if (!p15card->opts.pin_cache_ignore_user_consent) {
+				if (obj->user_consent > 0) {
+					sc_log(ctx, "caching refused (user consent)");
+					return;
+				}
 			}
-		    }
 		}
 
 		obj = obj->next;

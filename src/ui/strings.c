@@ -15,11 +15,13 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#include "libopensc/internal.h"
 #include "ui/strings.h"
+#include "libopensc/internal.h"
+#include "libopensc/log.h"
+#include "ui/char_str_from_wchar.h"
 #include <locale.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,12 +80,12 @@ static const char *ui_get_config_str(struct sc_context *ctx,
 static int find_lang_str(const char *str, enum ui_langs *lang)
 {
 	if (str) {
-		if (0 == strncmp(str, "de", 2)) {
+		if (0 == strncmp(str, "de", 2) && (str[2] == '\0' || str[2] == '-' || str[2] == '_')) {
 			if (lang) {
 				*lang = DE;
 			}
 			return 1;
-		} else if (0 == strncmp(str, "en", 2)) {
+		} else if (0 == strncmp(str, "en", 2) && (str[2] == '\0' || str[2] == '-' || str[2] == '_')) {
 			if (lang) {
 				*lang = EN;
 			}
@@ -160,17 +162,28 @@ const char *ui_get_str(struct sc_context *ctx, struct sc_atr *atr,
 	if (!p15card || !p15card->tokeninfo
 			|| !find_lang_str(p15card->tokeninfo->preferred_language, &lang)) {
 #ifdef _WIN32
-		LANGID langid = GetUserDefaultUILanguage();
-		if ((langid & LANG_GERMAN) == LANG_GERMAN) {
-			lang = DE;
-		}
+		WCHAR language_wc[LOCALE_NAME_MAX_LENGTH];
+		LCIDToLocaleName(
+				MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT),
+				language_wc, LOCALE_NAME_MAX_LENGTH, 0);
+		char *language = char_str_from_wchar(language_wc);
+		if (find_lang_str(language, &lang))
+			sc_log(ctx, "Using the system's native environment locale for user messages (%s).", language);
+		LocalFree(language);
 #else
+		const char *language = getenv("LANGUAGE");
 		/* LANGUAGE supersedes locale */
-		if (!find_lang_str(getenv("LANGUAGE"), &lang)) {
+		if (!find_lang_str(language, &lang)) {
 			/* XXX Should we use LC_MESSAGES instead? */
-			find_lang_str(setlocale(LC_ALL, ""), &lang);
+			language = setlocale(LC_ALL, "");
+			if (find_lang_str(language, &lang))
+				sc_log(ctx, "Using the system's native environment locale for user messages (%s).", language);
+		} else {
+			sc_log(ctx, "Using the system's LANGUAGE for user messages (%s).", language);
 		}
 #endif
+	} else {
+		sc_log(ctx, "Using the token's preferred language for user messages (%s).", p15card->tokeninfo->preferred_language);
 	}
 
 	/* load default strings */

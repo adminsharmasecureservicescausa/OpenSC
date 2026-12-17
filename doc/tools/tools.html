@@ -1,4 +1,4 @@
-<html><head><meta http-equiv="Content-Type" content="text/html; charset=ISO-8859-1"><title>OpenSC Manual Pages: Section 1</title><meta name="generator" content="DocBook XSL Stylesheets V1.79.1"><style type="text/css"><!--
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><title>OpenSC Manual Pages: Section 1</title><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><style type="text/css"><!--
 			body {
   font-family: Verdana, Arial;
   font-size: 0.9em;
@@ -43,20 +43,20 @@ span.errortext {
   font-style: italic;
 }
 
-		--></style></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="book"><div class="titlepage"><div><div><h1 class="title"><a name="id-1"></a>OpenSC Manual Pages: Section 1</h1></div></div><hr></div><div class="toc"><p><b>Table of Contents</b></p><dl class="toc"><dt><span class="refentrytitle"><a href="#cardos-tool">cardos-tool</a></span><span class="refpurpose"> &#8212; displays information about Card OS-based security tokens or format them
-		</span></dt><dt><span class="refentrytitle"><a href="#cryptoflex-tool">cryptoflex-tool</a></span><span class="refpurpose"> &#8212; utility for manipulating Schlumberger Cryptoflex data structures</span></dt><dt><span class="refentrytitle"><a href="#dnie-tool">dnie-tool</a></span><span class="refpurpose"> &#8212; displays information about DNIe based security tokens</span></dt><dt><span class="refentrytitle"><a href="#egk-tool">egk-tool</a></span><span class="refpurpose"> &#8212; displays information on the German electronic health card (elektronische Gesundheitskarte, <abbr class="abbrev">eGK</abbr>)
-		</span></dt><dt><span class="refentrytitle"><a href="#eidenv">eidenv</a></span><span class="refpurpose"> &#8212; utility for accessing visible data from
-		electronic identity cards</span></dt><dt><span class="refentrytitle"><a href="#gids-tool">gids-tool</a></span><span class="refpurpose"> &#8212; smart card utility for GIDS cards</span></dt><dt><span class="refentrytitle"><a href="#cardos-tool">iasecc-tool</a></span><span class="refpurpose"> &#8212; displays information about IAS/ECC card
-		</span></dt><dt><span class="refentrytitle"><a href="#netkey-tool">netkey-tool</a></span><span class="refpurpose"> &#8212; administrative utility for Netkey E4 cards</span></dt><dt><span class="refentrytitle"><a href="#npa-tool">npa-tool</a></span><span class="refpurpose"> &#8212; displays information on the German eID card (neuer Personalausweis, <abbr class="abbrev">nPA</abbr>).
-		</span></dt><dt><span class="refentrytitle"><a href="#openpgp-tool">openpgp-tool</a></span><span class="refpurpose"> &#8212; utility for accessing visible data OpenPGP smart cards
-		and compatible tokens</span></dt><dt><span class="refentrytitle"><a href="#opensc-asn1">opensc-asn1</a></span><span class="refpurpose"> &#8212; parse ASN.1 data
-		</span></dt><dt><span class="refentrytitle"><a href="#opensc-explorer">opensc-explorer</a></span><span class="refpurpose"> &#8212; 
+		--></style></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="book"><div class="titlepage"><div><div><h1 class="title"><a name="id-1"></a>OpenSC Manual Pages: Section 1</h1></div></div><hr></div><div class="toc"><p><b>Table of Contents</b></p><dl class="toc"><dt><span class="refentrytitle"><a href="#cardos-tool">cardos-tool</a></span><span class="refpurpose"> — displays information about Card OS-based security tokens or format them
+		</span></dt><dt><span class="refentrytitle"><a href="#cedulauy-tool">cedulauy-tool</a></span><span class="refpurpose"> — Uruguayan eID card (cédula de identidad) setup utility</span></dt><dt><span class="refentrytitle"><a href="#cryptoflex-tool">cryptoflex-tool</a></span><span class="refpurpose"> — utility for manipulating Schlumberger Cryptoflex data structures</span></dt><dt><span class="refentrytitle"><a href="#dnie-tool">dnie-tool</a></span><span class="refpurpose"> — displays information about DNIe based security tokens</span></dt><dt><span class="refentrytitle"><a href="#egk-tool">egk-tool</a></span><span class="refpurpose"> — displays information on the German electronic health card (elektronische Gesundheitskarte, <abbr class="abbrev">eGK</abbr>)
+		</span></dt><dt><span class="refentrytitle"><a href="#eidenv">eidenv</a></span><span class="refpurpose"> — utility for accessing visible data from
+		electronic identity cards</span></dt><dt><span class="refentrytitle"><a href="#gids-tool">gids-tool</a></span><span class="refpurpose"> — smart card utility for GIDS cards</span></dt><dt><span class="refentrytitle"><a href="#cardos-tool">iasecc-tool</a></span><span class="refpurpose"> — displays information about IAS/ECC card
+		</span></dt><dt><span class="refentrytitle"><a href="#lteid-tool">lteid-tool</a></span><span class="refpurpose"> — Lithuanian National eID card (asmens tapatybės kortelė) utility</span></dt><dt><span class="refentrytitle"><a href="#netkey-tool">netkey-tool</a></span><span class="refpurpose"> — administrative utility for Netkey E4 cards</span></dt><dt><span class="refentrytitle"><a href="#npa-tool">npa-tool</a></span><span class="refpurpose"> — displays information of an ID card or ePassport.
+		</span></dt><dt><span class="refentrytitle"><a href="#openpgp-tool">openpgp-tool</a></span><span class="refpurpose"> — utility for accessing visible data OpenPGP smart cards
+		and compatible tokens</span></dt><dt><span class="refentrytitle"><a href="#opensc-asn1">opensc-asn1</a></span><span class="refpurpose"> — parse ASN.1 data
+		</span></dt><dt><span class="refentrytitle"><a href="#opensc-explorer">opensc-explorer</a></span><span class="refpurpose"> — 
 			generic interactive utility for accessing smart card
 			and similar security token functions
-		</span></dt><dt><span class="refentrytitle"><a href="#opensc-notify">opensc-notify</a></span><span class="refpurpose"> &#8212;  monitor smart card events and send notifications
-		</span></dt><dt><span class="refentrytitle"><a href="#opensc-tool">opensc-tool</a></span><span class="refpurpose"> &#8212; generic smart card utility</span></dt><dt><span class="refentrytitle"><a href="#piv-tool">piv-tool</a></span><span class="refpurpose"> &#8212; smart card utility for HSPD-12 PIV cards</span></dt><dt><span class="refentrytitle"><a href="#pkcs11-tool">pkcs11-tool</a></span><span class="refpurpose"> &#8212; utility for managing and using PKCS #11 security tokens</span></dt><dt><span class="refentrytitle"><a href="#pkcs15-crypt">pkcs15-crypt</a></span><span class="refpurpose"> &#8212; perform crypto operations using PKCS#15 smart cards</span></dt><dt><span class="refentrytitle"><a href="#pkcs15-init">pkcs15-init</a></span><span class="refpurpose"> &#8212; smart card personalization utility</span></dt><dt><span class="refentrytitle"><a href="#pkcs15-tool">pkcs15-tool</a></span><span class="refpurpose"> &#8212; utility for manipulating PKCS #15 data structures
-		on smart cards and similar security tokens</span></dt><dt><span class="refentrytitle"><a href="#sc-hsm-tool">sc-hsm-tool</a></span><span class="refpurpose"> &#8212; smart card utility for SmartCard-HSM</span></dt><dt><span class="refentrytitle"><a href="#westcos-tool">westcos-tool</a></span><span class="refpurpose"> &#8212; utility for manipulating data structures
-			on westcos smart cards</span></dt></dl></div><div class="refentry"><a name="cardos-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>cardos-tool &#8212; displays information about Card OS-based security tokens or format them
+		</span></dt><dt><span class="refentrytitle"><a href="#opensc-notify">opensc-notify</a></span><span class="refpurpose"> —  monitor smart card events and send notifications
+		</span></dt><dt><span class="refentrytitle"><a href="#opensc-tool">opensc-tool</a></span><span class="refpurpose"> — generic smart card utility</span></dt><dt><span class="refentrytitle"><a href="#piv-tool">piv-tool</a></span><span class="refpurpose"> — smart card utility for HSPD-12 PIV cards</span></dt><dt><span class="refentrytitle"><a href="#pkcs11-tool">pkcs11-tool</a></span><span class="refpurpose"> — utility for managing and using PKCS #11 security tokens</span></dt><dt><span class="refentrytitle"><a href="#pkcs15-crypt">pkcs15-crypt</a></span><span class="refpurpose"> — perform crypto operations using PKCS#15 smart cards</span></dt><dt><span class="refentrytitle"><a href="#pkcs15-init">pkcs15-init</a></span><span class="refpurpose"> — smart card personalization utility</span></dt><dt><span class="refentrytitle"><a href="#pkcs15-tool">pkcs15-tool</a></span><span class="refpurpose"> — utility for manipulating PKCS #15 data structures
+		on smart cards and similar security tokens</span></dt><dt><span class="refentrytitle"><a href="#sc-hsm-tool">sc-hsm-tool</a></span><span class="refpurpose"> — smart card utility for SmartCard-HSM</span></dt><dt><span class="refentrytitle"><a href="#westcos-tool">westcos-tool</a></span><span class="refpurpose"> — utility for manipulating data structures
+			on westcos smart cards</span></dt></dl></div><div class="refentry"><a name="cardos-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>cardos-tool — displays information about Card OS-based security tokens or format them
 		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">cardos-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.2.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>cardos-tool</strong></span> utility is used to display information about
 smart cards and similar security tokens based on Siemens Card/OS M4.
@@ -94,12 +94,61 @@ smart cards and similar security tokens based on Siemens Card/OS M4.
 					</span></dt><dd><p>Causes <span class="command"><strong>cardos-tool</strong></span> to wait for the token
 					to be inserted into reader.</p></dd></dl></div><p>
 		</p></div><div class="refsect1"><a name="id-1.2.6"></a><h2>Authors</h2><p><span class="command"><strong>cardos-tool</strong></span> was written by
-		Andreas Jellinghaus <code class="email">&lt;<a class="email" href="mailto:aj@dungeon.inka.de">aj@dungeon.inka.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="cryptoflex-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>cryptoflex-tool &#8212; utility for manipulating Schlumberger Cryptoflex data structures</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">cryptoflex-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.3.4"></a><h2>Description</h2><p>
+		Andreas Jellinghaus <code class="email">&lt;<a class="email" href="mailto:aj@dungeon.inka.de">aj@dungeon.inka.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="cedulauy-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>cedulauy-tool — Uruguayan eID card (cédula de identidad) setup utility</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">cedulauy-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.3.4"></a><h2>Description</h2><p>
+			The <span class="command"><strong>cedulauy-tool</strong></span> utility sets up the Uruguayan eID card for use
+			over its contactless (NFC) interface. That interface is protected with PACE, and the
+			only password the card accepts is the machine readable zone (MRZ) of the document:
+			the three lines of 30 characters printed on the back. OpenSC only recognizes the card
+			over NFC once its MRZ is known, so this tool has to be run before the card can be used
+			contactless.
+		</p><p>
+			The MRZ is stored in the OpenSC file cache directory (see
+			<code class="literal">file_cache_dir</code> in <span class="citerefentry"><span class="refentrytitle">opensc.conf</span>(5)</span>).
+			The file holds the MRZ, and with it the document number, name and date of birth, in
+			the clear; it is created readable only by the user. Alternatively, the MRZ can be
+			given in the <code class="literal">CEDULAUY_MRZ</code> environment variable, which takes
+			precedence over the stored one.
+		</p></div><div class="refsect1"><a name="id-1.3.5"></a><h2>Options</h2><p>
+			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
+						<code class="option">--help</code>,
+						<code class="option">-h</code>
+					</span></dt><dd><p>Display tool options.</p></dd><dt><span class="term">
+						<code class="option">--verbose</code>,
+						<code class="option">-v</code>
+					</span></dt><dd><p>Causes <span class="command"><strong>cedulauy-tool</strong></span> to be more verbose.
+						Specify this flag several times to enable debug output.</p></dd><dt><span class="term">
+						<code class="option">--reader</code> <em class="replaceable"><code>arg</code></em>,
+						<code class="option">-r</code> <em class="replaceable"><code>arg</code></em>
+					</span></dt><dd><p>
+							Number of the reader to use with <code class="option">--read-mrz</code>.
+							By default, the first reader with a present card is used. If
+							<em class="replaceable"><code>arg</code></em> is an ATR, the
+							reader with a matching card will be chosen.
+						</p></dd><dt><span class="term">
+						<code class="option">--wait</code>,
+						<code class="option">-w</code>
+					</span></dt><dd><p>Causes <span class="command"><strong>cedulauy-tool</strong></span> to wait for the card
+						to be inserted into the reader.</p></dd><dt><span class="term">
+						<code class="option">--read-mrz</code>,
+						<code class="option">-c</code>
+					</span></dt><dd><p>
+							Read the MRZ from the card in a contact reader, where it is
+							accessible without a PIN, and store it.
+						</p></dd><dt><span class="term">
+						<code class="option">--delete</code>,
+						<code class="option">-d</code>
+					</span></dt><dd><p>
+							Delete the stored MRZ.
+						</p></dd></dl></div><p>
+		</p></div><div class="refsect1"><a name="id-1.3.6"></a><h2>See also</h2><p>
+			<span class="citerefentry"><span class="refentrytitle">opensc.conf</span>(5)</span>
+		</p></div><div class="refsect1"><a name="id-1.3.7"></a><h2>Authors</h2><p><span class="command"><strong>cedulauy-tool</strong></span> was written by
+		Nicolás Gutiérrez <code class="email">&lt;<a class="email" href="mailto:ngutierreztassano@gmail.com">ngutierreztassano@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="cryptoflex-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>cryptoflex-tool — utility for manipulating Schlumberger Cryptoflex data structures</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">cryptoflex-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.4.4"></a><h2>Description</h2><p>
 			<span class="command"><strong>cryptoflex-tool</strong></span> is used to manipulate PKCS
 			data structures on Schlumberger Cryptoflex smart cards. Users
 			can create, list and read PINs and keys stored on the smart card.
 			User PIN authentication is performed for those operations that require it.
-		</p></div><div class="refsect1"><a name="id-1.3.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.4.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--app-df</code> <em class="replaceable"><code>num</code></em>,
 						<code class="option">-a</code> <em class="replaceable"><code>num</code></em>
@@ -107,7 +156,7 @@ smart cards and similar security tokens based on Siemens Card/OS M4.
 						<code class="option">--create-key-files</code> <em class="replaceable"><code>arg</code></em>,
 						<code class="option">-c</code> <em class="replaceable"><code>arg</code></em>
 					</span></dt><dd><p>Creates new RSA key files for <em class="replaceable"><code>arg</code></em> keys</p></dd><dt><span class="term">
-						<code class="option">--create-pin-files</code> <em class="replaceable"><code>id</code></em>,
+						<code class="option">--create-pin-file</code> <em class="replaceable"><code>id</code></em>,
 						<code class="option">-P</code> <em class="replaceable"><code>id</code></em>
 					</span></dt><dd><p>Creates new PIN file for CHV<em class="replaceable"><code>id</code></em></p></dd><dt><span class="term">
 						<code class="option">--exponent</code> <em class="replaceable"><code>exp</code></em>,
@@ -131,10 +180,6 @@ smart cards and similar security tokens based on Siemens Card/OS M4.
 						<code class="option">--prkey-file</code> <em class="replaceable"><code>id</code></em>,
 						<code class="option">-p</code> <em class="replaceable"><code>id</code></em>
 					</span></dt><dd><p>Specifies the private key file id, <em class="replaceable"><code>id</code></em>,
-					to use</p></dd><dt><span class="term">
-						<code class="option">--pubkey-file</code> <em class="replaceable"><code>id</code></em>,
-						<code class="option">-u</code> <em class="replaceable"><code>id</code></em>
-					</span></dt><dd><p>Specifies the public key file id, <em class="replaceable"><code>id</code></em>,
 					to use</p></dd><dt><span class="term">
 						<code class="option">--read-key</code>,
 						<code class="option">-R</code>
@@ -161,12 +206,12 @@ smart cards and similar security tokens based on Siemens Card/OS M4.
 						<code class="option">-w</code>
 					</span></dt><dd><p>Causes <span class="command"><strong>cryptoflex-tool</strong></span> to
 					wait for a card insertion.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.3.6"></a><h2>See also</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.4.6"></a><h2>See also</h2><p>
 			<span class="citerefentry"><span class="refentrytitle">pkcs15-tool</span>(1)</span>
-		</p></div><div class="refsect1"><a name="id-1.3.7"></a><h2>Authors</h2><p><span class="command"><strong>cryptoflex-tool</strong></span> was written by
-		Juha Yrj�l� <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="dnie-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>dnie-tool &#8212; displays information about DNIe based security tokens</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">dnie-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.4.4"></a><h2>Description</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.4.7"></a><h2>Authors</h2><p><span class="command"><strong>cryptoflex-tool</strong></span> was written by
+		Juha Yrjölä <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="dnie-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>dnie-tool — displays information about DNIe based security tokens</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">dnie-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.5.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>dnie-tool</strong></span> utility is used to display additional information about DNIe, the Spanish National eID card.
-		</p></div><div class="refsect1"><a name="id-1.4.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.5.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--idesp</code>,
 						<code class="option">-i</code>
@@ -211,19 +256,19 @@ smart cards and similar security tokens based on Siemens Card/OS M4.
 							<em class="replaceable"><code>arg</code></em> is an ATR, the
 							reader with a matching card will be chosen.
 						</p></dd><dt><span class="term">
-						<code class="option">--wait</code>, 
+						<code class="option">--wait</code>,
 						<code class="option">-w</code>
 					</span></dt><dd><p>Causes <span class="command"><strong>dnie-tool</strong></span> to wait for the token to be inserted into reader.</p></dd><dt><span class="term">
 						<code class="option">--verbose</code>,
 						<code class="option">-v</code>
-					</span></dt><dd><p>Causes <span class="command"><strong>dnie-tool</strong></span> to be more verbose. 
+					</span></dt><dd><p>Causes <span class="command"><strong>dnie-tool</strong></span> to be more verbose.
 					Specify this flag several times
 to enable debug output in the opensc library.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.4.6"></a><h2>Authors</h2><p><span class="command"><strong>dnie-tool</strong></span> was written by
-		Juan Antonio Martinez <code class="email">&lt;<a class="email" href="mailto:jonsito@terra.es">jonsito@terra.es</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="egk-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>egk-tool &#8212; displays information on the German electronic health card (elektronische Gesundheitskarte, <abbr class="abbrev">eGK</abbr>)
-		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">egk-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.5.4"></a><h2>Description</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.5.6"></a><h2>Authors</h2><p><span class="command"><strong>dnie-tool</strong></span> was written by
+		Juan Antonio Martinez <code class="email">&lt;<a class="email" href="mailto:jonsito@terra.es">jonsito@terra.es</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="egk-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>egk-tool — displays information on the German electronic health card (elektronische Gesundheitskarte, <abbr class="abbrev">eGK</abbr>)
+		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">egk-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.6.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>egk-tool</strong></span> utility is used to display information stored on the German elektronic health card (elektronische Gesundheitskarte, <abbr class="abbrev">eGK</abbr>).
-		</p></div><div class="refsect1"><a name="id-1.5.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.6.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--help</code>,
 						<code class="option">-h</code></span></dt><dd><p>Print help and exit.</p></dd><dt><span class="term">
@@ -243,24 +288,24 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						Causes <span class="command"><strong>egk-tool</strong></span> to be more verbose.
 						Specify this flag several times to be more verbose.
 					</p></dd></dl></div><p>
-		</p><div class="refsect2"><a name="id-1.5.5.3"></a><h3>Health Care Application (<abbr class="abbrev">HCA</abbr>)</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term"><code class="option">--pd</code></span></dt><dd><p>
-						Show 'Pers�nliche Versicherungsdaten' (XML).
+		</p><div class="refsect2"><a name="id-1.6.5.3"></a><h3>'Gesundheitsanwendung', Health Care Application (<abbr class="abbrev">HCA</abbr>)</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term"><code class="option">--pd</code></span></dt><dd><p>
+						Show 'Persönliche Versichertendaten' (XML).
 					</p></dd><dt><span class="term"><code class="option">--vd</code></span></dt><dd><p>
-						Show 'Allgemeine Versicherungsdaten' (XML).
+						Show 'Allgemeine Versichertendaten' (XML).
 					</p></dd><dt><span class="term"><code class="option">--gvd</code></span></dt><dd><p>
-						Show 'Gesch�tzte Versicherungsdaten' (XML).
+						Show 'Geschützte Versichertendaten' (XML).
 					</p></dd><dt><span class="term"><code class="option">--vsd-status</code></span></dt><dd><p>
 						Show 'Versichertenstammdaten-Status'.
-					</p></dd></dl></div></div></div><div class="refsect1"><a name="id-1.5.6"></a><h2>Authors</h2><p><span class="command"><strong>egk-tool</strong></span> was written by
-		Frank Morgner <code class="email">&lt;<a class="email" href="mailto:frankmorgner@gmail.com">frankmorgner@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="eidenv"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>eidenv &#8212; utility for accessing visible data from
-		electronic identity cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">eidenv</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.6.4"></a><h2>Description</h2><p>
+					</p></dd></dl></div></div></div><div class="refsect1"><a name="id-1.6.6"></a><h2>Authors</h2><p><span class="command"><strong>egk-tool</strong></span> was written by
+		Frank Morgner <code class="email">&lt;<a class="email" href="mailto:frankmorgner@gmail.com">frankmorgner@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="eidenv"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>eidenv — utility for accessing visible data from
+		electronic identity cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">eidenv</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.7.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>eidenv</strong></span> utility is used for
 			accessing data from electronic identity cards (like
 			national eID cards) which might not be present in
 			PKCS#15 objects but available in custom files on the
 			card. The data can be printed on screen or used by
 			other programs via environment variables.
-		</p></div><div class="refsect1"><a name="id-1.6.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.7.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--exec</code> <em class="replaceable"><code>prog</code></em>,
 						<code class="option">-x</code> <em class="replaceable"><code>prog</code></em>
@@ -293,11 +338,11 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">--wait</code>,
 						<code class="option">-w</code>
 					</span></dt><dd><p>Wait for a card to be inserted</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.6.6"></a><h2>Authors</h2><p><span class="command"><strong>eidenv</strong></span> utility was written by
-		Stef Hoeben and Martin Paljak <code class="email">&lt;<a class="email" href="mailto:martin@martinpaljak.net">martin@martinpaljak.net</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="gids-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>gids-tool &#8212; smart card utility for GIDS cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">gids-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.7.4"></a><p>
+		</p></div><div class="refsect1"><a name="id-1.7.6"></a><h2>Authors</h2><p><span class="command"><strong>eidenv</strong></span> utility was written by
+		Stef Hoeben and Martin Paljak <code class="email">&lt;<a class="email" href="mailto:martin@martinpaljak.net">martin@martinpaljak.net</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="gids-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>gids-tool — smart card utility for GIDS cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">gids-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.8.4"></a><p>
 			The <span class="command"><strong>gids-tool</strong></span> utility can be used from the command line to perform
 			miscellaneous smart card operations on a GIDS smart card.
-		</p></div><div class="refsect1"><a name="id-1.7.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.8.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">-X</code>,
 						<code class="option">--initialize</code>
@@ -345,13 +390,13 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">--verbose</code>
 					</span></dt><dd><p>Verbose operation. Use several times to
 					enable debug output.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.7.6"></a><h2>See also</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.8.6"></a><h2>See also</h2><p>
 			<span class="citerefentry"><span class="refentrytitle">opensc-tool</span>(1)</span>
-		</p></div><div class="refsect1"><a name="id-1.7.7"></a><h2>Authors</h2><p><span class="command"><strong>gids-tool</strong></span> was written by
-		Vincent Le Toux <code class="email">&lt;<a class="email" href="mailto:vincent.letoux@mysmartlogon.com">vincent.letoux@mysmartlogon.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="cardos-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>iasecc-tool &#8212; displays information about IAS/ECC card
-		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">iasecc-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.8.4"></a><h2>Description</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.8.7"></a><h2>Authors</h2><p><span class="command"><strong>gids-tool</strong></span> was written by
+		Vincent Le Toux <code class="email">&lt;<a class="email" href="mailto:vincent.letoux@mysmartlogon.com">vincent.letoux@mysmartlogon.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="cardos-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>iasecc-tool — displays information about IAS/ECC card
+		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">iasecc-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.9.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>iasecc-tool</strong></span> utility is used to display information about IAS/ECC v1.0.1 smart cards.
-		</p></div><div class="refsect1"><a name="id-1.8.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.9.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--reader</code> <em class="replaceable"><code>arg</code></em>,
 					</span></dt><dd><p>
@@ -375,12 +420,93 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">-w</code>
 					</span></dt><dd><p>Causes <span class="command"><strong>iasecc-tool</strong></span> to wait for the token
 					to be inserted into reader.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.8.6"></a><h2>Authors</h2><p><span class="command"><strong>iasecc-tool</strong></span> was written by
-		Viktor Tarasov <code class="email">&lt;<a class="email" href="mailto:viktor.tarasov@gmail.com">viktor.tarasov@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="netkey-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>netkey-tool &#8212; administrative utility for Netkey E4 cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">netkey-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>] [<em class="replaceable"><code>COMMAND</code></em>]</p></div></div><div class="refsect1"><a name="id-1.9.4"></a><h2>Description</h2><p>The <span class="command"><strong>netkey-tool</strong></span> utility can be used from the
+		</p></div><div class="refsect1"><a name="id-1.9.6"></a><h2>Authors</h2><p><span class="command"><strong>iasecc-tool</strong></span> was written by
+		Viktor Tarasov <code class="email">&lt;<a class="email" href="mailto:viktor.tarasov@gmail.com">viktor.tarasov@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="lteid-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>lteid-tool — Lithuanian National eID card (asmens tapatybės kortelė) utility</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">lteid-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.10.4"></a><h2>Description</h2><p>
+			The <span class="command"><strong>lteid-tool</strong></span> utility is used to set up Lithuanian National eID card access;
+			unblock it after incorrect PIN entry attempts.
+		</p><p>
+			When invoked without any options, <span class="command"><strong>lteid-tool</strong></span> will try to determine if card is
+			ready for use or card access number (CAN) needs to be entered first. Card access number is a 6
+			digit number printed on the front side bottom right corner of the card. Type it in and it will
+			be persisted for subsequent uses of the card.
+		</p></div><div class="refsect1"><a name="id-1.10.5"></a><h2>Options</h2><p>
+			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
+						<code class="option">--help</code>,
+						<code class="option">-h</code>
+					</span></dt><dd><p>Display tool options.</p></dd><dt><span class="term">
+						<code class="option">--verbose</code>,
+						<code class="option">-v</code>
+					</span></dt><dd><p>Causes <span class="command"><strong>lteid-tool</strong></span> to be more verbose.
+						Specify this flag several times to enable debug output.</p></dd><dt><span class="term">
+						<code class="option">--reader</code> <em class="replaceable"><code>arg</code></em>,
+						<code class="option">-r</code> <em class="replaceable"><code>arg</code></em>
+					</span></dt><dd><p>
+							Number of the reader to use. By default, the first
+							reader with a present card is used. If
+							<em class="replaceable"><code>arg</code></em> is an ATR, the
+							reader with a matching card will be chosen.
+						</p></dd><dt><span class="term">
+						<code class="option">--wait</code>,
+						<code class="option">-w</code>
+					</span></dt><dd><p>Causes <span class="command"><strong>lteid-tool</strong></span> to wait for the token
+						to be inserted into reader.</p></dd><dt><span class="term">
+						<code class="option">--can</code> <em class="replaceable"><code>can</code></em>
+						<code class="option">-c</code> <em class="replaceable"><code>can</code></em>
+					</span></dt><dd><p>
+							This option can be used to specify the CAN value
+							on the command line. If the value is set to
+							<code class="literal">env:</code><em class="replaceable"><code>VARIABLE</code></em>, the value
+							of the specified environment variable is used. By default,
+							the code is prompted on the command line if needed.
+						</p></dd><dt><span class="term">
+						<code class="option">--pin</code> <em class="replaceable"><code>pin</code></em>
+						<code class="option">-p</code> <em class="replaceable"><code>pin</code></em>
+					</span></dt><dd><p>
+							This option can be used to specify the PIN value
+							on the command line. If the value is set to
+							<code class="literal">env:</code><em class="replaceable"><code>VARIABLE</code></em>, the value
+							of the specified environment variable is used. By default,
+							the code is prompted on the command line if needed.
+						</p></dd><dt><span class="term">
+						<code class="option">--puk</code> <em class="replaceable"><code>puk</code></em>
+						<code class="option">-u</code> <em class="replaceable"><code>puk</code></em>
+					</span></dt><dd><p>
+							This option can be used to specify the PUK value
+							on the command line. If the value is set to
+							<code class="literal">env:</code><em class="replaceable"><code>VARIABLE</code></em>, the value
+							of the specified environment variable is used. By default,
+							the code is prompted on the command line if needed.
+						</p></dd><dt><span class="term">
+						<code class="option">--change-pin</code>
+						<code class="option">-C</code>
+					</span></dt><dd><p>
+							Change PIN.
+						</p></dd><dt><span class="term">
+						<code class="option">--resume</code>
+						<code class="option">-R</code>
+					</span></dt><dd><p>
+							Resume eID PIN use after 2 incorrect attempts using current PIN.
+						</p></dd><dt><span class="term">
+						<code class="option">--unblock</code>
+						<code class="option">-U</code>
+					</span></dt><dd><p>
+							Unblock eID PIN use after 3 incorrect attempts using PUK.
+						</p></dd><dt><span class="term">
+						<code class="option">--verify-can</code>
+						<code class="option">-V</code>
+					</span></dt><dd><p>
+							Verify Card Access Number (CAN). Use with
+							<code class="literal">--can=XXXXXX</code> option to
+							non-interactively verify and store CAN.
+						</p></dd></dl></div><p>
+		</p></div><div class="refsect1"><a name="id-1.10.6"></a><h2>See also</h2><p>
+			<span class="citerefentry"><span class="refentrytitle">opensc.conf</span>(5)</span>
+		</p></div><div class="refsect1"><a name="id-1.10.7"></a><h2>Authors</h2><p><span class="command"><strong>lteid-tool</strong></span> was written by
+		Tadas Sasnauskas <code class="email">&lt;<a class="email" href="mailto:tadas@yoyo.lt">tadas@yoyo.lt</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="netkey-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>netkey-tool — administrative utility for Netkey E4 cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">netkey-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>] [<em class="replaceable"><code>COMMAND</code></em>]</p></div></div><div class="refsect1"><a name="id-1.11.4"></a><h2>Description</h2><p>The <span class="command"><strong>netkey-tool</strong></span> utility can be used from the
     command line to perform some smart card operations with NetKey E4 cards
     that cannot be done easily with other OpenSC-tools, such as changing local
     PINs, storing certificates into empty NetKey E4 cert-files or displaying
-    the initial PUK-value.</p></div><div class="refsect1"><a name="id-1.9.5"></a><h2>Options</h2><p>
+    the initial PUK-value.</p></div><div class="refsect1"><a name="id-1.11.5"></a><h2>Options</h2><p>
       </p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
             <code class="option">--help</code>,
             <code class="option">-h</code>
@@ -408,11 +534,11 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
             <code class="option">-v</code>
           </span></dt><dd><p>Causes <span class="command"><strong>netkey-tool</strong></span> to be more verbose. This
           options may be specified multiple times to increase verbosity.</p></dd></dl></div><p>
-    </p></div><div class="refsect1"><a name="id-1.9.6"></a><h2>PIN format</h2><p>With the <code class="option">-p</code>, <code class="option">-u</code>, <code class="option">-0</code> or the <code class="option">-1</code>
+    </p></div><div class="refsect1"><a name="id-1.11.6"></a><h2>PIN format</h2><p>With the <code class="option">-p</code>, <code class="option">-u</code>, <code class="option">-0</code> or the <code class="option">-1</code>
     one of the cards pins may be specified. You may use plain ascii-strings (i.e. 123456) or a hex-string
     (i.e. 31:32:33:34:35:36). A hex-string must consist of exactly n 2-digit hexnumbers separated by n-1 colons.
     Otherwise it will be interpreted as an ascii string. For example :12:34: and 1:2:3:4 are both pins of
-    length 7, while 12:34 and 01:02:03:04 are pins of length 2 and 4.</p></div><div class="refsect1"><a name="id-1.9.7"></a><h2>Commands</h2><p>When used without any options or commands, <span class="command"><strong>netkey-tool</strong></span> will
+    length 7, while 12:34 and 01:02:03:04 are pins of length 2 and 4.</p></div><div class="refsect1"><a name="id-1.11.7"></a><h2>Commands</h2><p>When used without any options or commands, <span class="command"><strong>netkey-tool</strong></span> will
     display information about the smart cards pins and certificates. This will not change
     your card in any aspect (assumed there are no bugs in <span class="command"><strong>netkey-tool</strong></span>).
     In particular the tries-left counters of the pins are investigated without doing
@@ -456,15 +582,21 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
           </span></dt><dd><p>This unblocks the specified pin. You must specify another pin
           to be able to do this and if you don't specify a correct one,
           <span class="command"><strong>netkey-tool</strong></span> will tell you which one is needed.</p></dd></dl></div><p>
-    </p></div><div class="refsect1"><a name="id-1.9.8"></a><h2>See also</h2><p>
+    </p></div><div class="refsect1"><a name="id-1.11.8"></a><h2>See also</h2><p>
       <span class="citerefentry"><span class="refentrytitle">opensc-explorer</span>(1)</span>
-    </p></div><div class="refsect1"><a name="id-1.9.9"></a><h2>Authors</h2><p><span class="command"><strong>netkey-tool</strong></span> was written by
-    Peter Koch <code class="email">&lt;<a class="email" href="mailto:pk_opensc@web.de">pk_opensc@web.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="npa-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>npa-tool &#8212; displays information on the German eID card (neuer Personalausweis, <abbr class="abbrev">nPA</abbr>).
-		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">npa-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.10.4"></a><h2>Description</h2><p>
+    </p></div><div class="refsect1"><a name="id-1.11.9"></a><h2>Authors</h2><p><span class="command"><strong>netkey-tool</strong></span> was written by
+    Peter Koch <code class="email">&lt;<a class="email" href="mailto:pk_opensc@web.de">pk_opensc@web.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="npa-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>npa-tool — displays information of an ID card or ePassport.
+		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">npa-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.12.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>npa-tool</strong></span> utility is used to display information
-			stored on the German eID card (neuer Personalausweis, <abbr class="abbrev">nPA</abbr>),
-			and to perform some write and verification operations.
-		</p></div><div class="refsect1"><a name="id-1.10.5"></a><h2>Options</h2><p>
+            stored on an ID card or on a passport and to perform some write and
+            verification operations.
+		</p><p>
+			Extended Access Control version 2 is performed according to ICAO Doc
+            9303 or BSI TR-03110 so that an ICAO compliant machine readable
+			travel document (<abbr class="abbrev">MRTD</abbr>) as well as EAC compliant ID
+			cards, for example the German ID card (neuer Personalausweis,
+			<abbr class="abbrev">nPA</abbr>), may be read.
+		</p></div><div class="refsect1"><a name="id-1.12.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--help</code>,
 						<code class="option">-h</code></span></dt><dd><p>Print help and exit.</p></dd><dt><span class="term">
@@ -484,7 +616,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						Causes <span class="command"><strong>npa-tool</strong></span> to be more verbose.
 						Specify this flag several times to be more verbose.
 					</p></dd></dl></div><p>
-		</p><div class="refsect2"><a name="id-1.10.5.3"></a><h3>Password Authenticated Connection Establishment (<abbr class="abbrev">PACE</abbr>)</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term">
+		</p><div class="refsect2"><a name="id-1.12.5.3"></a><h3>Password Authenticated Connection Establishment (<abbr class="abbrev">PACE</abbr>)</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--pin</code>  [<em class="replaceable"><code>STRING</code></em>],
 						<code class="option">-p</code>  [<em class="replaceable"><code>STRING</code></em>]
 					</span></dt><dd><p>
@@ -511,7 +643,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						and <code class="envar">NEWPIN</code>.
 						You may want to clean your environment before enabling this.
 						(default=off)
-					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.10.5.4"></a><h3>PIN management</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term">
+					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.12.5.4"></a><h3>PIN management</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--new-pin</code>  [<em class="replaceable"><code>STRING</code></em>],
 						<code class="option">-N</code>  [<em class="replaceable"><code>STRING</code></em>]
 					</span></dt><dd><p>
@@ -528,7 +660,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>
 						Unblock PIN (uses PUK to activate three more retries).
 						(default=off)
-					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.10.5.5"></a><h3>Terminal Authentication (<abbr class="abbrev">TA</abbr>) and Chip Authentication (<abbr class="abbrev">CA</abbr>)</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term">
+					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.12.5.5"></a><h3>Terminal Authentication (<abbr class="abbrev">TA</abbr>) and Chip Authentication (<abbr class="abbrev">CA</abbr>)</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--cv-certificate</code> <em class="replaceable"><code>FILENAME</code></em>,
 						<code class="option">-C</code> <em class="replaceable"><code>FILENAME</code></em>
 					</span></dt><dd><p>
@@ -557,7 +689,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>
 						Specify the terminal's private key.
 					</p></dd><dt><span class="term"><code class="option">--cvc-dir</code> <em class="replaceable"><code>DIRECTORY</code></em></span></dt><dd><p>
-						Specify where to look for the certificate of the 
+						Specify where to look for the certificate of the
 						Country Verifying Certification Authority
 						(<abbr class="abbrev">CVCA</abbr>).
 						If not given, it defaults to
@@ -572,17 +704,21 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						(default=off)
 					</p></dd><dt><span class="term"><code class="option">--disable-ca-checks</code></span></dt><dd><p>
 						Disable passive authentication. (default=off)
-					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.10.5.6"></a><h3>Read and write data groups</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term"><code class="option">--read-dg1</code></span></dt><dd><p>Read data group 1: Document Type.</p></dd><dt><span class="term"><code class="option">--read-dg2</code></span></dt><dd><p>Read data group 2: Issuing State.</p></dd><dt><span class="term"><code class="option">--read-dg3</code></span></dt><dd><p>Read data group 3: Date of Expiry.</p></dd><dt><span class="term"><code class="option">--read-dg4</code></span></dt><dd><p>Read data group 4: Given Name(s).</p></dd><dt><span class="term"><code class="option">--read-dg5</code></span></dt><dd><p>Read data group 5: Family Name.</p></dd><dt><span class="term"><code class="option">--read-dg6</code></span></dt><dd><p>Read data group 6: Religious/Artistic Name.</p></dd><dt><span class="term"><code class="option">--read-dg7</code></span></dt><dd><p>Read data group 7: Academic Title.</p></dd><dt><span class="term"><code class="option">--read-dg8</code></span></dt><dd><p>Read data group 8: Date of Birth.</p></dd><dt><span class="term"><code class="option">--read-dg9</code></span></dt><dd><p>Read data group 9: Place of Birth.</p></dd><dt><span class="term"><code class="option">--read-dg10</code></span></dt><dd><p>Read data group 10: Nationality.</p></dd><dt><span class="term"><code class="option">--read-dg11</code></span></dt><dd><p>Read data group 11: Sex.</p></dd><dt><span class="term"><code class="option">--read-dg12</code></span></dt><dd><p>Read data group 12: Optional Data.</p></dd><dt><span class="term"><code class="option">--read-dg13</code></span></dt><dd><p>Read data group 13: Birth Name.</p></dd><dt><span class="term"><code class="option">--read-dg14</code></span></dt><dd><p>Read data group 14.</p></dd><dt><span class="term"><code class="option">--read-dg15</code></span></dt><dd><p>Read data group 15.</p></dd><dt><span class="term"><code class="option">--read-dg16</code></span></dt><dd><p>Read data group 16.</p></dd><dt><span class="term"><code class="option">--read-dg17</code></span></dt><dd><p>Read data group 17: Normal Place of Residence.</p></dd><dt><span class="term"><code class="option">--read-dg18</code></span></dt><dd><p>Read data group 18: Community ID.</p></dd><dt><span class="term"><code class="option">--read-dg19</code></span></dt><dd><p>Read data group 19: Residence Permit I.</p></dd><dt><span class="term"><code class="option">--read-dg20</code></span></dt><dd><p>Read data group 20: Residence Permit II.</p></dd><dt><span class="term"><code class="option">--read-dg21</code></span></dt><dd><p>Read data group 21: Optional Data.</p></dd><dt><span class="term">
-					<code class="option">--write-dg17</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 17: Normal Place of Residence.</p></dd><dt><span class="term">
-					<code class="option">--write-dg18</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 18: Community ID.</p></dd><dt><span class="term">
-					<code class="option">--write-dg19</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 19: Residence Permit I.</p></dd><dt><span class="term">
-					<code class="option">--write-dg20</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 20: Residence Permit II.</p></dd><dt><span class="term"><code class="option">--write-dg21</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 21: Optional Data.</p></dd></dl></div></div><div class="refsect2"><a name="id-1.10.5.7"></a><h3>Verification of validity, age and community ID</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term"><code class="option">--verify-validity</code> <em class="replaceable"><code>YYYYMMDD</code></em></span></dt><dd><p>
+					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.12.5.6"></a><h3>Card application</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term"><code class="option">--application</code> <em class="replaceable"><code>app</code></em></span></dt><dd><p>
+						What application to select on the card, use <code class="literal">eID</code> for the
+						electronic identification application and <code class="literal">eMRTD</code> for the
+						ePassport application. (default=<code class="literal">eID</code>)
+					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.12.5.7"></a><h3>Read and write data groups</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term"><code class="option">--read-all-dgs</code></span></dt><dd><p>Read all available data groups.</p></dd><dt><span class="term"><code class="option">--read-dg1</code></span></dt><dd><p>Read data group 1.</p></dd><dt><span class="term"><code class="option">--read-dg2</code></span></dt><dd><p>Read data group 2.</p></dd><dt><span class="term"><code class="option">--read-dg3</code></span></dt><dd><p>Read data group 3.</p></dd><dt><span class="term"><code class="option">--read-dg4</code></span></dt><dd><p>Read data group 4.</p></dd><dt><span class="term"><code class="option">--read-dg5</code></span></dt><dd><p>Read data group 5.</p></dd><dt><span class="term"><code class="option">--read-dg6</code></span></dt><dd><p>Read data group 6.</p></dd><dt><span class="term"><code class="option">--read-dg7</code></span></dt><dd><p>Read data group 7.</p></dd><dt><span class="term"><code class="option">--read-dg8</code></span></dt><dd><p>Read data group 8.</p></dd><dt><span class="term"><code class="option">--read-dg9</code></span></dt><dd><p>Read data group 9.</p></dd><dt><span class="term"><code class="option">--read-dg10</code></span></dt><dd><p>Read data group 10.</p></dd><dt><span class="term"><code class="option">--read-dg11</code></span></dt><dd><p>Read data group 11.</p></dd><dt><span class="term"><code class="option">--read-dg12</code></span></dt><dd><p>Read data group 12.</p></dd><dt><span class="term"><code class="option">--read-dg13</code></span></dt><dd><p>Read data group 13.</p></dd><dt><span class="term"><code class="option">--read-dg14</code></span></dt><dd><p>Read data group 14.</p></dd><dt><span class="term"><code class="option">--read-dg15</code></span></dt><dd><p>Read data group 15.</p></dd><dt><span class="term"><code class="option">--read-dg16</code></span></dt><dd><p>Read data group 16.</p></dd><dt><span class="term"><code class="option">--read-dg17</code></span></dt><dd><p>Read data group 17.</p></dd><dt><span class="term"><code class="option">--read-dg18</code></span></dt><dd><p>Read data group 18.</p></dd><dt><span class="term"><code class="option">--read-dg19</code></span></dt><dd><p>Read data group 19.</p></dd><dt><span class="term"><code class="option">--read-dg20</code></span></dt><dd><p>Read data group 20.</p></dd><dt><span class="term"><code class="option">--read-dg21</code></span></dt><dd><p>Read data group 21.</p></dd><dt><span class="term">
+					<code class="option">--write-dg17</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 17.</p></dd><dt><span class="term">
+					<code class="option">--write-dg18</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 18.</p></dd><dt><span class="term">
+					<code class="option">--write-dg19</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 19.</p></dd><dt><span class="term">
+					<code class="option">--write-dg20</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 20.</p></dd><dt><span class="term"><code class="option">--write-dg21</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>Write data group 21.</p></dd></dl></div></div><div class="refsect2"><a name="id-1.12.5.8"></a><h3>Verification of validity, age and community ID</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term"><code class="option">--verify-validity</code> <em class="replaceable"><code>YYYYMMDD</code></em></span></dt><dd><p>
 						Verify chip's validity with a reference date.
 					</p></dd><dt><span class="term"><code class="option">--older-than</code> <em class="replaceable"><code>YYYYMMDD</code></em></span></dt><dd><p>
 						Verify age with a reference date.
 					</p></dd><dt><span class="term"><code class="option">--verify-community</code> <em class="replaceable"><code>HEX_STRING</code></em></span></dt><dd><p>
 						Verify community ID with a reference ID.
-					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.10.5.8"></a><h3>Special options, not always useful</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term">
+					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.12.5.9"></a><h3>Special options, not always useful</h3><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--break</code>,
 						<code class="option">-b</code>
 					</span></dt><dd><p>
@@ -601,9 +737,9 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						Force compliance to BSI TR-03110 version 2.01. (default=off)
 					</p></dd><dt><span class="term"><code class="option">--disable-all-checks</code></span></dt><dd><p>
 						 Disable all checking of fly-by-data. (default=off)
-					</p></dd></dl></div></div></div><div class="refsect1"><a name="id-1.10.6"></a><h2>Authors</h2><p><span class="command"><strong>npa-tool</strong></span> was written by
-		Frank Morgner <code class="email">&lt;<a class="email" href="mailto:frankmorgner@gmail.com">frankmorgner@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="openpgp-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>openpgp-tool &#8212; utility for accessing visible data OpenPGP smart cards
-		and compatible tokens</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">openpgp-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.11.4"></a><h2>Description</h2><p>
+					</p></dd></dl></div></div></div><div class="refsect1"><a name="id-1.12.6"></a><h2>Authors</h2><p><span class="command"><strong>npa-tool</strong></span> was written by
+		Frank Morgner <code class="email">&lt;<a class="email" href="mailto:frankmorgner@gmail.com">frankmorgner@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="openpgp-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>openpgp-tool — utility for accessing visible data OpenPGP smart cards
+		and compatible tokens</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">openpgp-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.13.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>openpgp-tool</strong></span> utility is used for
 			accessing data from the OpenPGP v1.1 and v2.0 smart cards
 			and compatible tokens like e.g. GPF CryptoStick v1.x,
@@ -611,7 +747,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 			PKCS#15 objects but available in custom files on the
 			card. The data can be printed on screen or used by
 			other programs via environment variables.
-		</p></div><div class="refsect1"><a name="id-1.11.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.13.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--card-info</code>,
 						<code class="option">-C</code>
@@ -732,21 +868,21 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>
 						Wait for a card to be inserted.
 					</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.11.6"></a><h2>Authors</h2><p><span class="command"><strong>openpgp-tool</strong></span> utility was written by
-		Peter Marschall <code class="email">&lt;<a class="email" href="mailto:peter@adpm.de">peter@adpm.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="opensc-asn1"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>opensc-asn1 &#8212; parse ASN.1 data
-		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">opensc-asn1</code>  [<em class="replaceable"><code>OPTIONS</code></em>] [<em class="replaceable"><code>FILES</code></em>]</p></div></div><div class="refsect1"><a name="id-1.12.4"></a><h2>Description</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.13.6"></a><h2>Authors</h2><p><span class="command"><strong>openpgp-tool</strong></span> utility was written by
+		Peter Marschall <code class="email">&lt;<a class="email" href="mailto:peter@adpm.de">peter@adpm.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="opensc-asn1"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>opensc-asn1 — parse ASN.1 data
+		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">opensc-asn1</code>  [<em class="replaceable"><code>OPTIONS</code></em>] [<em class="replaceable"><code>FILES</code></em>]</p></div></div><div class="refsect1"><a name="id-1.14.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>opensc-asn1</strong></span> utility is used to parse ASN.1 data.
-		</p></div><div class="refsect1"><a name="id-1.12.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.14.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--help</code>,
 						<code class="option">-h</code></span></dt><dd><p>Print help and exit.</p></dd><dt><span class="term">
 						<code class="option">--version</code>,
 						<code class="option">-V</code></span></dt><dd><p>Print version and exit.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.12.6"></a><h2>Authors</h2><p><span class="command"><strong>opensc-asn1</strong></span> was written by
-		Frank Morgner <code class="email">&lt;<a class="email" href="mailto:frankmorgner@gmail.com">frankmorgner@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="opensc-explorer"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>opensc-explorer &#8212; 
+		</p></div><div class="refsect1"><a name="id-1.14.6"></a><h2>Authors</h2><p><span class="command"><strong>opensc-asn1</strong></span> was written by
+		Frank Morgner <code class="email">&lt;<a class="email" href="mailto:frankmorgner@gmail.com">frankmorgner@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="opensc-explorer"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>opensc-explorer — 
 			generic interactive utility for accessing smart card
 			and similar security token functions
-		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">opensc-explorer</code>  [<em class="replaceable"><code>OPTIONS</code></em>] [<em class="replaceable"><code>SCRIPT</code></em>]</p></div></div><div class="refsect1"><a name="id-1.13.4"></a><h2>Description</h2><p>
+		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">opensc-explorer</code>  [<em class="replaceable"><code>OPTIONS</code></em>] [<em class="replaceable"><code>SCRIPT</code></em>]</p></div></div><div class="refsect1"><a name="id-1.15.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>opensc-explorer</strong></span> utility can be
 			used to perform miscellaneous operations
 			such as exploring the contents of or sending arbitrary
@@ -758,7 +894,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 			one command per line.
 			If no script is given, <span class="command"><strong>opensc-explorer</strong></span>
 			runs in interactive mode, reading commands from standard input.
-		</p></div><div class="refsect1"><a name="id-1.13.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.15.5"></a><h2>Options</h2><p>
 			The following are the command-line options for
 			<span class="command"><strong>opensc-explorer</strong></span>.  There are additional
 			interactive commands available once it is running.
@@ -799,7 +935,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>
 							Wait for a card to be inserted.
 						</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.13.6"></a><h2>Commands</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.15.6"></a><h2>Commands</h2><p>
 			<span class="command"><strong>opensc-explorer</strong></span> supports commands with arguments
 			at its interactive prompt or in script files passed via the command line
 			parameter <em class="replaceable"><code>SCRIPT</code></em>.
@@ -880,7 +1016,8 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>
 							Change the PIN specified by <em class="replaceable"><code>pin-ref</code></em>
 							from the value given by <em class="replaceable"><code>old-pin</code></em> and
-							change its value to <em class="replaceable"><code>new-pin</code></em>.
+							change its value to <em class="replaceable"><code>new-pin</code></em>. References
+							should be given in decimal notation.
 						</p><p>
 							<em class="replaceable"><code>old-pin</code></em> and
 							<em class="replaceable"><code>new-pin</code></em> can be
@@ -1013,7 +1150,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 							List files in the current DF.
 							If no <em class="replaceable"><code>pattern</code></em> is given,
 							then all files are listed.
-							If one ore more <em class="replaceable"><code>pattern</code></em>s are given,
+							If one or more <em class="replaceable"><code>pattern</code></em>s are given,
 							only files matching at least one
 							<em class="replaceable"><code>pattern</code></em> are listed.
 						</p></dd><dt><span class="term">
@@ -1065,7 +1202,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 							<code class="literal">CHV</code>, <code class="literal">KEY</code>,
 							<code class="literal">AUT</code> or <code class="literal">PRO</code>.
 							<em class="replaceable"><code>key-id</code></em> is a number
-							representing the key or PIN reference.
+							representing the key or PIN reference (decimal notation).
 						</p></dd><dt><span class="term">
 						<span class="command"><strong>put</strong></span>
 						<em class="replaceable"><code>file-id</code></em>
@@ -1102,6 +1239,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						]
 					</span></dt><dd><p>
 							Unblock the PIN denoted by <em class="replaceable"><code>pin-ref</code></em>
+							(decimal notation)
 							using the PUK <em class="replaceable"><code>puk</code></em>, and potentially
 							change its value to <em class="replaceable"><code>new-pin</code></em>.
 						</p><p>
@@ -1174,7 +1312,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 							<code class="literal">CHV</code>,	<code class="literal">KEY</code>,
 							<code class="literal">AUT</code> or <code class="literal">PRO</code>.
 							<em class="replaceable"><code>key-id</code></em> is a number representing
-							the key or PIN reference.
+							the key or PIN reference (decimal notation).
 							<em class="replaceable"><code>key</code></em> is the key or PIN to be verified,
 							formatted as a colon-separated sequence of hexadecimal values
 							or a string enclosed in double quotes (<code class="literal">"..."</code>).
@@ -1204,20 +1342,20 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 							Call the card's <code class="literal">open</code> or
 							<code class="literal">close</code> Secure Messaging handler.
 						</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.13.7"></a><h2>See also</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.15.7"></a><h2>See also</h2><p>
 			<span class="citerefentry"><span class="refentrytitle">opensc-tool</span>(1)</span>
-		</p></div><div class="refsect1"><a name="id-1.13.8"></a><h2>Authors</h2><p><span class="command"><strong>opensc-explorer</strong></span> was written by
-		Juha Yrj�l� <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="opensc-notify"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>opensc-notify &#8212;  monitor smart card events and send notifications
-		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">opensc-notify</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.14.4"></a><h2>Description</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.15.8"></a><h2>Authors</h2><p><span class="command"><strong>opensc-explorer</strong></span> was written by
+		Juha Yrjölä <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="opensc-notify"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>opensc-notify —  monitor smart card events and send notifications
+		</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">opensc-notify</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.16.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>opensc-notify</strong></span> utility is used to
 			monitor smart card events and send the appropriate notification.
-		</p></div><div class="refsect1"><a name="id-1.14.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.16.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--help</code>,
 						<code class="option">-h</code></span></dt><dd><p>Print help and exit.</p></dd><dt><span class="term">
 						<code class="option">--version</code>,
 						<code class="option">-V</code></span></dt><dd><p>Print version and exit.</p></dd></dl></div><p>
-		</p><div class="refsect2"><a name="id-1.14.5.3"></a><h3>Mode: customized</h3><p>
+		</p><div class="refsect2"><a name="id-1.16.5.3"></a><h3>Mode: customized</h3><p>
 				Send customized notifications.
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--title</code>  [<em class="replaceable"><code>STRING</code></em>],
@@ -1229,7 +1367,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">-m</code>  [<em class="replaceable"><code>STRING</code></em>]
 					</span></dt><dd><p>
 						Specify the main text of the notification.
-					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.14.5.4"></a><h3>Mode: standard</h3><p>
+					</p></dd></dl></div></div><div class="refsect2"><a name="id-1.16.5.4"></a><h3>Mode: standard</h3><p>
 				Manually send standard notifications.
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--notify-card-inserted</code>,
@@ -1251,12 +1389,12 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">-B</code></span></dt><dd><p>
 						See <em class="parameter"><code>notify_pin_bad</code></em>
 						in <code class="filename">opensc.conf</code> (default=off).
-					</p></dd></dl></div></div></div><div class="refsect1"><a name="id-1.14.6"></a><h2>Authors</h2><p><span class="command"><strong>opensc-notify</strong></span> was written by
-		Frank Morgner <code class="email">&lt;<a class="email" href="mailto:frankmorgner@gmail.com">frankmorgner@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="opensc-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>opensc-tool &#8212; generic smart card utility</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">opensc-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.15.4"></a><h2>Description</h2><p>
+					</p></dd></dl></div></div></div><div class="refsect1"><a name="id-1.16.6"></a><h2>Authors</h2><p><span class="command"><strong>opensc-notify</strong></span> was written by
+		Frank Morgner <code class="email">&lt;<a class="email" href="mailto:frankmorgner@gmail.com">frankmorgner@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="opensc-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>opensc-tool — generic smart card utility</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">opensc-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.17.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>opensc-tool</strong></span> utility can be used from the command line to perform
 			miscellaneous smart card operations such as getting the card ATR or
 			sending arbitrary APDU commands to a card.
-		</p></div><div class="refsect1"><a name="id-1.15.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.17.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--version</code>
 					</span></dt><dd><p>Print the OpenSC package release version.</p></dd><dt><span class="term">
@@ -1309,8 +1447,16 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					but <code class="literal">warm</code> reset is also possible.</p></dd><dt><span class="term">
 						<code class="option">--send-apdu</code> <em class="replaceable"><code>apdu</code></em>,
 						<code class="option">-s</code> <em class="replaceable"><code>apdu</code></em>
-					</span></dt><dd><p>Sends an arbitrary APDU to the card in the format
-					<code class="code">AA:BB:CC:DD:EE:FF...</code>.</p></dd><dt><span class="term">
+					</span></dt><dd><p>
+							Sends an arbitrary APDU to the card in the format
+							<code class="code">AA:BB:CC:DD:EE:FF...</code>. Use this option
+							multiple times to send more than one APDU.
+						</p><p>
+                            The built-in card drivers may send additional APDUs
+                            for detection and initialization. To avoid this
+							behavior, you may additionally specify
+							<code class="option">--card-driver</code> <code class="literal">default</code>.
+						</p></dd><dt><span class="term">
 						<code class="option">--serial</code>
 					</span></dt><dd><p>Print the card serial number (normally the ICCSN).
 					Output is in hex byte format</p></dd><dt><span class="term">
@@ -1321,17 +1467,20 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">--wait</code>,
 						<code class="option">-w</code>
 					</span></dt><dd><p>Wait for a card to be inserted.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.15.6"></a><h2>See also</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.17.6"></a><h2>See also</h2><p>
 			<span class="citerefentry"><span class="refentrytitle">opensc-explorer</span>(1)</span>
-		</p></div><div class="refsect1"><a name="id-1.15.7"></a><h2>Authors</h2><p><span class="command"><strong>opensc-tool</strong></span> was written by
-		Juha Yrj�l� <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="piv-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>piv-tool &#8212; smart card utility for HSPD-12 PIV cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">piv-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.16.4"></a><p>
+		</p></div><div class="refsect1"><a name="id-1.17.7"></a><h2>Authors</h2><p><span class="command"><strong>opensc-tool</strong></span> was written by
+		Juha Yrjölä <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="piv-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>piv-tool — smart card utility for HSPD-12 PIV cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">piv-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.18.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>piv-tool</strong></span> utility can be used from the command line to perform
-			miscellaneous smart card operations on a HSPD-12 PIV smart card as defined in NIST 800-73-3.
-			It is intended for use with test cards only. It can be used to load objects, and generate
+			miscellaneous smart card operations on a HSPD-12 PIV smart card as defined in
+			<a class="ulink" href="https://csrc.nist.gov/pubs/sp/800/73/pt1/5/final" target="_top">
+			NIST SP 800-73-5</a> a multi-part document.
+			
+			It is intended for use with test cards only. It can load objects and generate
 			key pairs, as well as send arbitrary APDU commands to a card after having authenticated
 			to the card using the card key provided by the card vendor.
-		</p></div><div class="refsect1"><a name="id-1.16.5"></a><h2>Options</h2><p>
-			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
+		</p></div><div class="refsect1"><a name="id-1.18.5"></a><h2>Options</h2><p>
+			</p><div class="variablelist"><p class="title"><b>Description</b></p><dl class="variablelist"><dt><span class="term">
 						<code class="option">--serial</code>
 					</span></dt><dd><p>Print the card serial number derived from the CHUID object,
 					if any. Output is in hex byte format.</p></dd><dt><span class="term">
@@ -1340,17 +1489,20 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>Print the name of the inserted card (driver)</p></dd><dt><span class="term">
 						<code class="option">--admin</code> <em class="replaceable"><code>argument</code></em>,
 						<code class="option">-A</code> <em class="replaceable"><code>argument</code></em>
-					</span></dt><dd><p>Authenticate to the card using a 2DES or 3DES key.
+					</span></dt><dd><p>Authenticate to the card using a 2DES, 3DES or AES key.
 					The <em class="replaceable"><code>argument</code></em> of the form
 					</p><pre class="synopsis"> {<code class="literal">A</code>|<code class="literal">M</code>}<code class="literal">:</code><em class="replaceable"><code>ref</code></em><code class="literal">:</code><em class="replaceable"><code>alg</code></em></pre><p>
 					is required, were <code class="literal">A</code> uses "EXTERNAL AUTHENTICATION"
 					and <code class="literal">M</code> uses "MUTUAL AUTHENTICATION".
 					<em class="replaceable"><code>ref</code></em> is normally <code class="literal">9B</code>,
-					and <em class="replaceable"><code>alg</code></em> is <code class="literal">03</code> for 3DES.
-					The key is provided by the card vendor, and the environment variable
-					<code class="varname">PIV_EXT_AUTH_KEY</code> must point to a text file containing
+					and <em class="replaceable"><code>alg</code></em> is <code class="literal">03</code> for 3DES,
+					<code class="literal">01</code> for 2DES, <code class="literal">08</code> for AES-128,
+					<code class="literal">0A</code> for AES-192 or <code class="literal">0C</code> for AES-256.
+					The key is provided by the card vendor. The environment variable
+					<code class="varname">PIV_EXT_AUTH_KEY</code> must point to either a binary file
+					matching the length of the key or a text file containing
 					the key in the format:
-					<code class="code">XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX:XX</code>
+					<code class="code">XX:XX:XX:XX:XX...</code> 
 					</p></dd><dt><span class="term">
 						<code class="option">--genkey</code> <em class="replaceable"><code>argument</code></em>,
 						<code class="option">-G</code> <em class="replaceable"><code>argument</code></em>
@@ -1358,38 +1510,39 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					The <em class="replaceable"><code>argument</code></em> of the form
 					</p><pre class="synopsis"><em class="replaceable"><code>ref</code></em>:<em class="replaceable"><code>alg</code></em></pre><p>
 					is required, where <em class="replaceable"><code>ref</code></em> is <code class="literal">9A</code>,
-					<code class="literal">9C</code>, <code class="literal">9D</code> or <code class="literal">9E</code> and
-					<em class="replaceable"><code>alg</code></em> is <code class="literal">06</code>,
+					<code class="literal">9C</code>, <code class="literal">9D</code>, <code class="literal">9E</code> and
+					<code class="literal">82</code>-<code class="literal">95</code> for retired keys.
+					<em class="replaceable"><code>alg</code></em> is <code class="literal">05</code>, <code class="literal">06</code>,
 					<code class="literal">07</code>, <code class="literal">11</code> or <code class="literal">14</code>
-					for RSA 1024, RSA 2048,	ECC 256 or ECC 384 respectively. </p></dd><dt><span class="term">
+					for RSA 3072, RSA 1024, RSA 2048, ECC 256 or ECC 384 respectively.
+					Some non standard cards/tokens also support
+					<code class="literal">16</code>, <code class="literal">E0</code>, <code class="literal">E1</code>
+					for RSA 4096, EDDSA 25519 or XEDDSA 25519.
+					</p></dd><dt><span class="term">
 						<code class="option">--object</code> <em class="replaceable"><code>ContainerID</code></em>,
 						<code class="option">-O</code> <em class="replaceable"><code>ContainerID</code></em>
 					</span></dt><dd><p>Load an object onto the card.
-					The <em class="replaceable"><code>ContainerID</code></em> is as defined in NIST 800-73-n
-					without leading <code class="literal">0x</code>. Example: CHUID object is 3000
+					The <em class="replaceable"><code>ContainerID</code></em> is as defined in
+					NIST SP 800-73-5 Part 1  Table 2. "Data Model Containers"
+					(without leading <code class="literal">0x</code>). Example: CHUID object is 3000
 					</p></dd><dt><span class="term">
 						<code class="option">--cert</code> <em class="replaceable"><code>ref</code></em>,
 						<code class="option">-C</code> <em class="replaceable"><code>ref</code></em>
 					</span></dt><dd><p>Load a certificate onto the card.
-					<em class="replaceable"><code>ref</code></em> is <code class="literal">9A</code>,
-					<code class="literal">9C</code>, <code class="literal">9D</code> or
-					<code class="literal">9E</code></p></dd><dt><span class="term">
+					<em class="replaceable"><code>ref</code></em> as in <code class="option">--genkey</code>
+					</p></dd><dt><span class="term">
 						<code class="option">--compresscert</code> <em class="replaceable"><code>ref</code></em>,
 						<code class="option">-Z</code> <em class="replaceable"><code>ref</code></em>
 					</span></dt><dd><p>Load a certificate that has been gzipped onto the card.
-					<em class="replaceable"><code>ref</code></em> is <code class="literal">9A</code>,
-					<code class="literal">9C</code>, <code class="literal">9D</code> or
-					 <code class="literal">9E</code></p></dd><dt><span class="term">
+					<em class="replaceable"><code>ref</code></em> as in <code class="option">--genkey</code>
+					</p></dd><dt><span class="term">
 						<code class="option">--out</code> <em class="replaceable"><code>file</code></em>,
 						<code class="option">-o</code> <em class="replaceable"><code>file</code></em>
-					</span></dt><dd><p>Output file for any operation that produces output.
+			<span style="color: red">&lt;title&gt;Description&lt;/title&gt;</span>		</span></dt><dd><p>Output file for any operation that produces output.
 					</p></dd><dt><span class="term">
 						<code class="option">--in</code> <em class="replaceable"><code>file</code></em>,
 						<code class="option">-i</code> <em class="replaceable"><code>file</code></em>
 					</span></dt><dd><p>Input file for any operation that requires an input file.
-					</p></dd><dt><span class="term">
-						<code class="option">--key-slots-discovery</code> <em class="replaceable"><code>file</code></em>
-					</span></dt><dd><p>Print properties of the key slots. Needs 'admin' authentication.
 					</p></dd><dt><span class="term">
 						<code class="option">--send-apdu</code> <em class="replaceable"><code>apdu</code></em>,
 						<code class="option">-s</code> <em class="replaceable"><code>apdu</code></em>
@@ -1412,16 +1565,16 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>Causes <span class="command"><strong>piv-tool</strong></span> to be more verbose.
 					Specify this flag several times to enable debug output in the opensc
 					library.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.16.6"></a><h2>See also</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.18.6"></a><h2>Examples</h2><p>Authenticate to the card and create History Object to use the 20 retired keys</p><p><span class="command"><strong>piv-tool <code class="option">-A</code> <em class="replaceable"><code>argument</code></em> -s "00:DB:3F:FF:0F:5C:03:5F:C1:0C:53:08:C1:01:14:C2:01:00:FE:00"</strong></span></p></div><div class="refsect1"><a name="id-1.18.7"></a><h2>See also</h2><p>
 			<span class="citerefentry"><span class="refentrytitle">opensc-tool</span>(1)</span>
-		</p></div><div class="refsect1"><a name="id-1.16.7"></a><h2>Authors</h2><p><span class="command"><strong>piv-tool</strong></span> was written by
-		Douglas E. Engert <code class="email">&lt;<a class="email" href="mailto:deengert@gmail.com">deengert@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="pkcs11-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>pkcs11-tool &#8212; utility for managing and using PKCS #11 security tokens</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">pkcs11-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.17.4"></a><h2>Description</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.18.8"></a><h2>Authors</h2><p><span class="command"><strong>piv-tool</strong></span> was written by
+		Douglas E. Engert <code class="email">&lt;<a class="email" href="mailto:deengert@gmail.com">deengert@gmail.com</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="pkcs11-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>pkcs11-tool — utility for managing and using PKCS #11 security tokens</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">pkcs11-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.19.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>pkcs11-tool</strong></span> utility is used to manage the
 			data objects on smart cards and similar PKCS #11 security tokens.
 			Users can list and read PINs, keys and certificates stored on the
 			token. User PIN authentication is performed for those operations
 			that require it.
-		</p></div><div class="refsect1"><a name="id-1.17.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.19.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--attr-from</code> <em class="replaceable"><code>filename</code></em>
 					</span></dt><dd><p>Extract information from <em class="replaceable"><code>filename</code></em>
@@ -1441,17 +1594,22 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>Hash some data.</p></dd><dt><span class="term">
 						<code class="option">--hash-algorithm</code> <em class="replaceable"><code>mechanism</code></em>
 					</span></dt><dd><p>
-							Specify hash algorithm used with RSA-PKCS-PSS signature or RSA-OAEP decryption.
-							Allowed values are "SHA-1", "SHA256", "SHA384", "SHA512", and some tokens may 
+							Specify hash algorithm used with RSA-PKCS-PSS, HASH-ML-DSA and HASH-SLH-DSA
+							signatures or RSA-OAEP decryption.
+							Allowed values are "SHA-1", "SHA256", "SHA384", "SHA512", and some tokens may
 							also allow "SHA224". Default is "SHA-1".
-						</p><p> 
+						</p><p>
 							Note that the input to RSA-PKCS-PSS has to be of the size equal to
 							the specified hash algorithm. E.g., for SHA256 the signature input must
 							be exactly 32 bytes long (for mechanisms SHA256-RSA-PKCS-PSS there is no
 							such restriction). For RSA-OAEP, the plaintext input size mLen must be
 							at most keyLen - 2 - 2*hashLen. For example, for RSA 3072-bit key and
 							SHA384, the longest plaintext to encrypt with RSA-OAEP is (with all
-							sizes in bytes): 384 - 2 - 2*48 = 286, aka 286 bytes. 
+							sizes in bytes): 384 - 2 - 2*48 = 286, aka 286 bytes.
+						</p><p>
+							For HASH-ML-DSA and HASH-SLH-DSA, the input is the message already hashed
+							with the specified algorithm, so it must be exactly as long as that
+							algorithm's digest.
 						</p></dd><dt><span class="term">
 						<code class="option">--id</code> <em class="replaceable"><code>id</code></em>,
 						<code class="option">-d</code> <em class="replaceable"><code>id</code></em>
@@ -1474,17 +1632,22 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">--keygen</code>
 					</span></dt><dd><p>Generate a new key.</p></dd><dt><span class="term">
 						<code class="option">--key-type</code> <em class="replaceable"><code>specification</code></em>
-					</span></dt><dd><p>Specify the type and length (bytes if symmetric) of the key to create,
-					for example RSA:1024, EC:prime256v1, GOSTR3410-2012-256:B,
-					DES:8, DES3:24, AES:16 or GENERIC:64.</p></dd><dt><span class="term">
+					</span></dt><dd><p>Specify the type and (not always compulsory) flavour (byte-wise symmetric key length, bit-wise asymmetric key length,
+					elliptic curve identifier, etc.) of the key to create, for example RSA:2048, EC:prime256v1, EC:ED25519, EC:X448, GOSTR3410-2012-256:B,
+					DES:8, DES3:24, AES:16, AES:, CHACHA20, POLY1305 or GENERIC:64. If the key type was incompletely specified, possible values are listed.</p></dd><dt><span class="term">
 						<code class="option">--usage-sign</code>
 					</span></dt><dd><p>Specify 'sign' key usage flag (sets SIGN in privkey, sets VERIFY in pubkey).</p></dd><dt><span class="term">
 						<code class="option">--usage-decrypt</code>
-					</span></dt><dd><p>Specify 'decrypt' key usage flag (RSA only, set DECRYPT privkey, ENCRYPT in pubkey).</p></dd><dt><span class="term">
+					</span></dt><dd><p>Specify 'decrypt' key usage flag.</p><p>
+							For RSA keys, sets DECRYPT in privkey and ENCRYPT in pubkey. For secret
+							keys, sets both DECRYPT and ENCRYPT.
+						</p></dd><dt><span class="term">
 						<code class="option">--usage-derive</code>
 					</span></dt><dd><p>Specify 'derive' key usage flag (EC only).</p></dd><dt><span class="term">
 						<code class="option">--usage-wrap</code>
 					</span></dt><dd><p>Specify 'wrap' key usage flag.</p></dd><dt><span class="term">
+						<code class="option">--usage-encapsulate</code>
+					</span></dt><dd><p>Specify 'encapsulate' key usage flag (sets DECAPSULATE in privkey, sets ENCAPSULATE in pubkey).</p></dd><dt><span class="term">
 						<code class="option">--label</code> <em class="replaceable"><code>name</code></em>,
 						<code class="option">-a</code> <em class="replaceable"><code>name</code></em>
 					</span></dt><dd><p>Specify the name of the object to operate on
@@ -1495,7 +1658,9 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>Display a list of mechanisms supported by the token.</p></dd><dt><span class="term">
 						<code class="option">--list-objects</code>,
 						<code class="option">-O</code>
-					</span></dt><dd><p>Display a list of objects.</p></dd><dt><span class="term">
+					</span></dt><dd><p>Display a list of objects.</p><p>The options <code class="option">--key-type</code>, <code class="option">--label</code>
+						, <code class="option">--id</code> or <code class="option">--application-id</code> can be
+						used to filter the listed objects.</p></dd><dt><span class="term">
 						<code class="option">--list-slots</code>,
 						<code class="option">-L</code>
 					</span></dt><dd><p>Display a list of available slots on the token.</p></dd><dt><span class="term">
@@ -1504,6 +1669,8 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>List slots with tokens.</p></dd><dt><span class="term">
 						<code class="option">--list-interfaces</code>
 					</span></dt><dd><p>List interfaces of PKCS #11 3.0 library.</p></dd><dt><span class="term">
+						<code class="option">--session-rw</code>
+					</span></dt><dd><p>Forces to open the PKCS#11 session with CKF_RW_SESSION.</p></dd><dt><span class="term">
 						<code class="option">--login</code>,
 						<code class="option">-l</code>
 					</span></dt><dd><p>Authenticate to the token before performing
@@ -1549,6 +1716,11 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					environment variable <em class="replaceable"><code>VARIABLE</code></em> is
 					used.</p><p>This option will also set
 					the <code class="option">--login</code> option.</p></dd><dt><span class="term">
+						<code class="option">--public-key-info</code>
+					</span></dt><dd><p>Read public key from the module using "CKA_PUBLIC_KEY_INFO"
+					(use with <code class="option">--read-object --type public</code>).
+					The output is a "SubjectPublicKeyInfo" i.e. as used in certificates
+					and openssl.</p></dd><dt><span class="term">
 						<code class="option">--puk</code> <em class="replaceable"><code>puk</code></em>
 					</span></dt><dd><p>Supply User PUK on the command line.</p></dd><dt><span class="term">
 						<code class="option">--new-pin</code> <em class="replaceable"><code>pin</code></em>
@@ -1557,29 +1729,65 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>Set the CKA_SENSITIVE attribute (object cannot be revealed in plaintext).</p></dd><dt><span class="term">
 						<code class="option">--extractable</code>
 					</span></dt><dd><p>Set the CKA_EXTRACTABLE attribute (object can be extracted)</p></dd><dt><span class="term">
+						<code class="option">--undestroyable</code>
+					</span></dt><dd><p>Set the CKA_DESTROYABLE attribute to false (object cannot be destroyed)</p></dd><dt><span class="term">
+						<code class="option">--set-attribute</code> <em class="replaceable"><code>name</code></em>=<em class="replaceable"><code>value</code></em>
+					</span></dt><dd><p>Set an attribute of the object selected as for
+					<code class="option">--read-attribute</code>. The value is read according to the
+					attribute: <code class="literal">true</code> or <code class="literal">false</code>, a number or
+					a name (<code class="literal">CKK_AES</code>), text for labels, hexadecimal for byte
+					arrays such as <code class="literal">ID</code>, <code class="literal">YYYYMMDD</code> or
+					<code class="literal">YYYY-MM-DD</code> for dates, and a comma-separated list of
+					mechanisms (<code class="literal">AES-CBC</code> or <code class="literal">CKM_AES_CBC</code>) for
+					<code class="literal">CKA_ALLOWED_MECHANISMS</code>. May be repeated; all the
+					attributes are sent in one <code class="function">C_SetAttributeValue</code> call.
+					Which attributes may be changed is for the token to decide.</p></dd><dt><span class="term">
 						<code class="option">--set-id</code> <em class="replaceable"><code>id</code></em>,
 						<code class="option">-e</code> <em class="replaceable"><code>id</code></em>
-					</span></dt><dd><p>Set the CKA_ID of the object.</p></dd><dt><span class="term">
+					</span></dt><dd><p>Set the CKA_ID of the object. Deprecated: use
+					<code class="option">--set-attribute</code> ID=<em class="replaceable"><code>id</code></em>.</p></dd><dt><span class="term">
 						<code class="option">--show-info</code>,
 						<code class="option">-I</code>
 					</span></dt><dd><p>Display general token information.</p></dd><dt><span class="term">
 						<code class="option">--sign</code>,
 						<code class="option">-s</code>
 					</span></dt><dd><p>Sign some data.</p></dd><dt><span class="term">
-						<code class="option">--decrypt</code>,
+						<code class="option">--decrypt</code>
 					</span></dt><dd><p>Decrypt some data.</p></dd><dt><span class="term">
-						<code class="option">--derive</code>,
+						<code class="option">--encrypt</code>
+					</span></dt><dd><p>Encrypt some data.</p></dd><dt><span class="term">
+						<code class="option">--unwrap</code>
+					</span></dt><dd><p>Unwrap key.</p></dd><dt><span class="term">
+						<code class="option">--wrap</code>
+					</span></dt><dd><p>Wrap key.</p></dd><dt><span class="term">
+						<code class="option">--derive</code>
 					</span></dt><dd><p>Derive a secret key using another key and some data.</p></dd><dt><span class="term">
-						<code class="option">--derive-pass-der</code>,
+						<code class="option">--derive-pass-der</code>
 					</span></dt><dd><p>Derive ECDHpass DER encoded pubkey for compatibility with some PKCS#11 implementations</p></dd><dt><span class="term">
+						<code class="option">--encapsulate</code>
+					</span></dt><dd><p>Encapsulate a shared secret to a public key with
+					<code class="function">C_EncapsulateKey</code> (PKCS#11 3.2, e.g. the ML-KEM mechanism).
+					The ciphertext is written to <code class="option">--output-file</code> (default: stdout)
+					and the shared secret to <code class="option">--secret-file</code>, if given; writing the
+					secret needs <code class="option">--extractable</code>.</p></dd><dt><span class="term">
+						<code class="option">--decapsulate</code>
+					</span></dt><dd><p>Decapsulate the ciphertext read from <code class="option">--input-file</code>
+					(default: stdin) with a private key, using <code class="function">C_DecapsulateKey</code>.
+					The shared secret is written to <code class="option">--secret-file</code> (default: stdout),
+					which needs <code class="option">--extractable</code>.</p></dd><dt><span class="term">
+						<code class="option">--secret-file</code> <em class="replaceable"><code>filename</code></em>
+					</span></dt><dd><p>Write the shared secret of <code class="option">--encapsulate</code> or
+					<code class="option">--decapsulate</code> to this file.</p></dd><dt><span class="term">
 						<code class="option">--salt-len</code> <em class="replaceable"><code>bytes</code></em>
 					</span></dt><dd><p>Specify how many bytes of salt should
 					be used in RSA-PSS signatures. Accepts two special values:
 					"-1" means salt length equals to digest length,
-					"-2" means use maximum permissible length.
+					"-2" or "-3" means use maximum permissible length.
+					For verify operation "-2" means that the salt length is automatically recovered from signature.
+					The value "-2" for the verify operation is supported for opensc pkcs#11 module only.
 					Default is digest length (-1).</p></dd><dt><span class="term">
 						<code class="option">--slot</code> <em class="replaceable"><code>id</code></em>
-					</span></dt><dd><p>Specify the id of the slot to use.</p></dd><dt><span class="term">
+					</span></dt><dd><p>Specify the id of the slot to use (accepts HEX format with 0x.. prefix or decimal number).</p></dd><dt><span class="term">
 						<code class="option">--slot-description</code> <em class="replaceable"><code>description</code></em>
 					</span></dt><dd><p>Specify the description of the slot to use.</p></dd><dt><span class="term">
 						<code class="option">--slot-index</code> <em class="replaceable"><code>index</code></em>
@@ -1614,7 +1822,17 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					C_WaitForSlotEvent).</p></dd><dt><span class="term">
 						<code class="option">--private</code>
 					</span></dt><dd><p>Set the CKA_PRIVATE attribute (object is only
-					viewable after a login).</p></dd><dt><span class="term">
+					viewable after a login). Without it, certificates, data objects and
+					public keys are made public, and a secret key gets the token's
+					default, unless <code class="option">--public</code> is given. The secret of
+					<code class="option">--encapsulate</code>, which needs no login, is made public. A
+					private key that is generated, imported or unwrapped is always private.</p></dd><dt><span class="term">
+						<code class="option">--public</code>
+					</span></dt><dd><p>Set the CKA_PRIVATE attribute of a secret key to false
+					(object is viewable without a login), where without it the key
+					gets the token's default. It cannot be used with
+					<code class="option">--private</code>. Certificates, data objects and public
+					keys are public without it; private keys stay private.</p></dd><dt><span class="term">
 						<code class="option">--always-auth</code>
 					</span></dt><dd><p>Set the CKA_ALWAYS_AUTHENTICATE attribute to a private key object.
 					If set, the user has to supply the PIN for each use (sign or decrypt) with the key.</p></dd><dt><span class="term">
@@ -1633,7 +1851,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">-y</code> <em class="replaceable"><code>type</code></em>
 					</span></dt><dd><p>Specify the type of object to operate on.
 					Valid value are <code class="literal">cert</code>, <code class="literal">privkey</code>,
-					<code class="literal">pubkey</code>, <code class="literal">secrkey</code> 
+					<code class="literal">pubkey</code>, <code class="literal">secrkey</code>
 					and <code class="literal">data</code>.</p></dd><dt><span class="term">
 						<code class="option">--verbose</code>, <code class="option">-v</code>
 					</span></dt><dd><p>Cause <span class="command"><strong>pkcs11-tool</strong></span> to be
@@ -1641,12 +1859,21 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					OpenSC debugging level! To set OpenSC PKCS#11 module into debug
 					mode, set the <code class="varname">OPENSC_DEBUG</code> environment variable to a
 					non-zero number.</p></dd><dt><span class="term">
-						<code class="option">--verify</code>,
+						<code class="option">--verify</code>
 					</span></dt><dd><p>Verify signature of some data.</p></dd><dt><span class="term">
 						<code class="option">--read-object</code>,
 						<code class="option">-r</code>
 					</span></dt><dd><p>Get object's CKA_VALUE attribute (use with
 					<code class="option">--type</code>).</p></dd><dt><span class="term">
+						<code class="option">--read-attribute</code> <em class="replaceable"><code>names</code></em>
+					</span></dt><dd><p>Print the named attributes of the object selected with
+					<code class="option">--uri</code>, or with <code class="option">--type</code>, <code class="option">--id</code>
+					and <code class="option">--label</code>. <em class="replaceable"><code>names</code></em> is a
+					comma-separated list of attribute names, with or without the
+					<code class="literal">CKA_</code> prefix (<code class="literal">CKA_LABEL</code>,
+					<code class="literal">sensitive</code>), or numeric values such as
+					<code class="literal">0x80000001</code>. May be repeated. A sensitive or absent
+					attribute is reported as such.</p></dd><dt><span class="term">
 						<code class="option">--delete-object</code>,
 						<code class="option">-b</code>
 					</span></dt><dd><p>Delete an object.</p></dd><dt><span class="term">
@@ -1678,30 +1905,177 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">--allow-sw</code>
 					</span></dt><dd><p>Allow using software mechanisms that do not have the CKF_HW flag set.
 					May be required when using software tokens and emulators.
-					</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.17.6"></a><h2>Examples</h2><p>
-			To list all certificates on the smart card:
+					</p></dd><dt><span class="term">
+						<code class="option">--iv</code> <em class="replaceable"><code>data</code></em>
+					</span></dt><dd><p>Initialization vector for symmetric ciphers.
+					The <em class="replaceable"><code>data</code></em> is hexadecimal number, i.e. "000013aa7bffa0".
+					</p></dd><dt><span class="term">
+						<code class="option">--mac-general-param</code> <em class="replaceable"><code>num</code></em>
+					</span></dt><dd><p>Sets the length of the MAC for the general-length MACing mechanisms
+					to <em class="replaceable"><code>num</code></em> bytes.
+					</p></dd><dt><span class="term">
+						<code class="option">--aad</code> <em class="replaceable"><code>data</code></em>
+					</span></dt><dd><p>Additional authenticated data for AEAD ciphers.
+					The <em class="replaceable"><code>data</code></em> is an hexadecimal number.
+					</p></dd><dt><span class="term">
+						<code class="option">--tag-bits-len</code> <em class="replaceable"><code>num</code></em>
+					</span></dt><dd><p>Sets the length of the tag for AEAD ciphers to
+					<em class="replaceable"><code>num</code></em> bits.
+					</p></dd><dt><span class="term">
+						<code class="option">--salt-file</code> <em class="replaceable"><code>filename</code></em>
+					</span></dt><dd><p>Specify the file containing the salt for HKDF (optional)</p></dd><dt><span class="term">
+						<code class="option">--info-file</code> <em class="replaceable"><code>filename</code></em>
+					</span></dt><dd><p>Specify the file containing the info for HKDF (optional)</p></dd><dt><span class="term">
+						<code class="option">--uri</code> <em class="replaceable"><code>value</code></em>
+					</span></dt><dd><p>Specify the PKCS#11 URI for module, slot, token or object</p></dd><dt><span class="term">
+						<code class="option">--uri-with-slot-id</code>
+					</span></dt><dd><p>Include SlotId in PKCS#11 URI</p></dd><dt><span class="term">
+						<code class="option">--sign-context</code> <em class="replaceable"><code>data</code></em>
+					</span></dt><dd><p>Provide a signature context to signing/verification
+					operation. The <em class="replaceable"><code>data</code></em> is hexadecimal number,
+					i.e. "000013aa7bffa0". This is useful for new PQC algorithms
+					ML-DSA and SLH-DSA as well as for classical EdDSA.</p></dd><dt><span class="term">
+						<code class="option">--sign-hedge</code> <em class="replaceable"><code>value</code></em>
+					</span></dt><dd><p>Specify the hedge variant for PQC signature
+					(ML-DSA, SLH-DSA). Possible values are
+					<em class="replaceable"><code>preferred</code></em> (default),
+					<em class="replaceable"><code>required</code></em>, or
+					<em class="replaceable"><code>deterministic</code></em>.</p></dd></dl></div><p>
+		</p></div><div class="refsect1"><a name="id-1.19.6"></a><h2>Environment</h2><div class="variablelist"><dl class="variablelist"><dt><span class="term">
+					<code class="envar">OPENSC_DEEPBIND</code>
+				</span></dt><dd><p>
+						The OpenSC and its tools are dynamically loading various
+						libraries (pcsclite, dynamic drivers and other pkcs11
+						modules) using
+						<span class="citerefentry"><span class="refentrytitle">dlopen</span>(3)</span>.
+					</p><p>
+						When this environment variable is set to
+						<code class="literal">1</code>
+						for the process running OpenSC, the calls will include
+						<code class="literal">RTLD_DEEPBIND</code> flag, which should
+						cause better symbol isolation between OpenSC and
+						loaded libraries. On the other hand, this is incompatible
+						with various static analysis tools as well as some
+						browser builds.
+					</p><p>
+						This option may be useful, if OpenSC needs to load a library
+						that pollutes the processes' global namespace and thereby
+						causes the unintended use of a different function with the
+						same name. In particular, this may happen when
+						<code class="literal">pkcs11-spy</code>
+						is used for logging between application and PKCS#11 library.
+				</p></dd></dl></div></div><div class="refsect1"><a name="id-1.19.7"></a><h2>Examples</h2><p>
+			Perform a basic functionality test of the card:
+				</p><pre class="programlisting">pkcs11-tool --test --login</pre><p>
+
+			List all certificates on the smart card:
 				</p><pre class="programlisting">pkcs11-tool --list-objects --type cert</pre><p>
 
-			To read the certificate with ID <em class="replaceable"><code>KEY_ID</code></em>
-			in DER format from smart card:
-				</p><pre class="programlisting">pkcs11-tool --read-object --id KEY_ID --type cert --output-file cert.der</pre><p>
+			Read the certificate with ID <code class="varname">CERT_ID</code>
+			in DER format from smart card and convert it to PEM via OpenSSL:
+			</p><pre class="programlisting">
+pkcs11-tool --read-object --id $CERT_ID --type cert \
+					--output-file cert.der
+openssl x509 -inform DER -in cert.der -outform PEM &gt; cert.pem
+			</pre><p>
 
-			To convert the certificate in DER format to PEM format, use OpenSSL
-			tools:
-				</p><pre class="programlisting">openssl x509 -inform DER -in cert.der -outform PEM &gt; cert.pem</pre><p>
+			Write a certificate to token:
+				</p><pre class="programlisting">pkcs11-tool --login --write-object certificate.der --type cert</pre><p>
 
-			To sign some data stored in file <em class="replaceable"><code>data</code></em>
-			using the private key with ID <em class="replaceable"><code>ID</code></em> and
+			Generate new RSA Key pair:
+				</p><pre class="programlisting">pkcs11-tool --login --keypairgen --key-type RSA:2048</pre><p>
+
+			Generate new extractable RSA Key pair:
+				</p><pre class="programlisting">pkcs11-tool --login --keypairgen --key-type RSA:2048 --extractable</pre><p>
+
+			Generate an elliptic curve key pair with OpenSSL and import it to the card as <code class="varname">$ID</code>:
+				</p><pre class="programlisting">openssl genpkey -out EC_private.der -outform DER \
+	-algorithm EC -pkeyopt ec_paramgen_curve:P-521
+pkcs11-tool --write-object EC_private.der --id "$ID" \
+	--type privkey --label "EC private key" -p "$PIN"
+openssl pkey -in EC_private.der -out EC_public.der \
+	-pubout -inform DER -outform DER
+pkcs11-tool --write-object EC_public.der --id "$ID" \
+	--type pubkey  --label "EC public key" -p $PIN</pre><p>
+
+			List private keys:
+				</p><pre class="programlisting">pkcs11-tool --login --list-objects --type privkey</pre><p>
+
+			Sign some data stored in file <code class="filename">data</code>
+			using the private key with ID <code class="varname">ID</code> and
 			using the RSA-PKCS mechanism:
-				</p><pre class="programlisting">pkcs11-tool --sign --id ID --mechanism RSA-PKCS --input-file data --output-file data.sig</pre><p>
-		</p></div><div class="refsect1"><a name="id-1.17.7"></a><h2>Authors</h2><p><span class="command"><strong>pkcs11-tool</strong></span> was written by
-		Olaf Kirch <code class="email">&lt;<a class="email" href="mailto:okir@suse.de">okir@suse.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="pkcs15-crypt"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>pkcs15-crypt &#8212; perform crypto operations using PKCS#15 smart cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">pkcs15-crypt</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.18.4"></a><h2>Description</h2><p>
+			</p><pre class="programlisting">
+pkcs11-tool --sign --id $ID --mechanism RSA-PKCS \
+	--input-file data --output-file data.sig
+			</pre><p>
+			The same is also possible by piping the data from stdin rather than specifying a input file:
+			</p><pre class="programlisting">
+dd if=data bs=128 count=1 \
+	| pkcs11-tool --sign --id $ID --mechanism RSA-PKCS \
+	&gt; data.sig
+			</pre><p>
+
+			Verify the signed data:
+			</p><pre class="programlisting">
+pkcs11-tool --id ID --verify -m RSA-PKCS \
+	--input-file data --signature-file data.sig
+			</pre><p>
+
+			To encrypt file using the AES key with ID 85 and using mechanism AES-CBC with padding:
+				</p><pre class="programlisting">
+pkcs11-tool --login --encrypt --id 85 -m AES-CBC-PAD \
+	--iv "00000000000000000000000000000000" \
+	-i file.txt -o encrypted_file.data
+				</pre><p>
+			Decipher the encrypted file:
+				</p><pre class="programlisting">
+pkcs11-tool --login --decrypt --id 85 -m AES-CBC-PAD \
+	--iv "00000000000000000000000000000000" \
+	--i encrypted_file.data -o decrypted.txt
+				</pre><p>
+
+			Use the key with ID 75 using mechanism AES-CBC-PAD, with initialization vector
+			"00000000000000000000000000000000" to wrap the key with ID 76 into output file
+			<code class="filename">exported_aes.key</code>
+				</p><pre class="programlisting">
+pkcs11-tool --login --wrap --id 75 --mechanism AES-CBC-PAD \
+	--iv "00000000000000000000000000000000" \
+	--application-id 76 \
+	--output-file exported_aes.key
+				</pre><p>
+			Use the key with ID 22 and mechanism RSA-PKCS to unwrap key from file
+			<code class="filename">aes_wrapped.key</code>. After a successful unwrap operation,
+			a new AES key is created on token. ID of this key is set to 90 and label of this
+			key is set to <code class="literal">unwrapped-key</code>
+			Note: for the MyEID card, the AES key size must be present in key
+			specification i.e. AES:16
+				</p><pre class="programlisting">
+pkcs11-tool --login --unwrap --mechanism RSA-PKCS --id 22 \
+	-i aes_wrapped.key --key-type AES: \
+	--application-id 90 --application-label unwrapped-key
+				</pre><p>
+
+			Use the SO-PIN to initialize or re-set the PIN:
+				</p><pre class="programlisting">
+pkcs11-tool --login --login-type so --init-pin
+				</pre><p>
+
+			Encapsulate a shared secret to the ML-KEM public key with ID 31, then
+			recover it with the private key; both write it out, so both need
+			<code class="option">--extractable</code>:
+				</p><pre class="programlisting">
+pkcs11-tool --encapsulate --mechanism ML-KEM --id 31 --extractable \
+	--output-file ciphertext.bin --secret-file secret.bin
+pkcs11-tool --login --decapsulate --mechanism ML-KEM --id 31 --extractable \
+	--input-file ciphertext.bin --secret-file secret2.bin
+				</pre><p>
+		</p></div><div class="refsect1"><a name="id-1.19.8"></a><h2>Authors</h2><p><span class="command"><strong>pkcs11-tool</strong></span> was written by
+		Olaf Kirch <code class="email">&lt;<a class="email" href="mailto:okir@suse.de">okir@suse.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="pkcs15-crypt"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>pkcs15-crypt — perform crypto operations using PKCS#15 smart cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">pkcs15-crypt</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.20.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>pkcs15-crypt</strong></span> utility can be used from the
 			command line to perform cryptographic operations such as computing
 			digital signatures or decrypting data, using keys stored on a PKCS#15
 			compliant smart card.
-		</p></div><div class="refsect1"><a name="id-1.18.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.20.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
                                                 <code class="option">--version</code>,
                                         </span></dt><dd><p>Print the OpenSC package release version.</p></dd><dt><span class="term">
@@ -1783,7 +2157,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					<code class="literal">x</code><em class="replaceable"><code>NN</code></em>
 					(see also <code class="option">--raw</code>).</p></dd><dt><span class="term">
 						<code class="option">--signature-format</code>,
-						<code class="option">--f</code>
+						<code class="option">-f</code>
 					</span></dt><dd><p>When signing with ECDSA key this option indicates
 					to <span class="command"><strong>pkcs15-crypt</strong></span> the signature output format.
 					Possible values are 'rs'(default) -- two concatenated
@@ -1798,18 +2172,18 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>Causes <span class="command"><strong>pkcs15-crypt</strong></span> to be more
 					verbose. Specify this flag several times to enable debug output
 					in the OpenSC library.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.18.6"></a><h2>See also</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.20.6"></a><h2>See also</h2><p>
 			<span class="citerefentry"><span class="refentrytitle">pkcs15-init</span>(1)</span>,
 			<span class="citerefentry"><span class="refentrytitle">pkcs15-tool</span>(1)</span>
-		</p></div><div class="refsect1"><a name="id-1.18.7"></a><h2>Authors</h2><p><span class="command"><strong>pkcs15-crypt</strong></span> was written by
-		Juha Yrj�l� <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="pkcs15-init"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>pkcs15-init &#8212; smart card personalization utility</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">pkcs15-init</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.19.5"></a><h2>Description</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.20.7"></a><h2>Authors</h2><p><span class="command"><strong>pkcs15-crypt</strong></span> was written by
+		Juha Yrjölä <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="pkcs15-init"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>pkcs15-init — smart card personalization utility</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">pkcs15-init</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.21.5"></a><h2>Description</h2><p>
 			The <span class="command"><strong>pkcs15-init</strong></span> utility can be used to create a PKCS #15
 			structure on a smart card, and add key or certificate objects. Details of the
 			structure that will be created are controlled via profiles.
 		</p><p>
 			The profile used by default is <span class="command"><strong>pkcs15</strong></span>. Alternative
 			profiles can be specified via the <code class="option">-p</code> switch.
-		</p></div><div class="refsect1"><a name="id-1.19.6"></a><h2>PIN Usage</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.21.6"></a><h2>PIN Usage</h2><p>
 			<span class="command"><strong>pkcs15-init</strong></span> can be used to create a PKCS #15 structure on
 			your smart card, create PINs, and install keys and certificates on the card.
 			This process is also called <em class="replaceable"><code>personalization</code></em>.
@@ -1841,7 +2215,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 			are protected and cannot be parsed without authentication (usually with User PIN).
 			This authentication need to be done immediately after the card binding.
 			In such cases <code class="option">--verify-pin</code> has to be used.
-		</p></div><div class="refsect1"><a name="id-1.19.7"></a><h2>Modes of operation</h2><div class="refsect2"><a name="id-1.19.7.2"></a><h3>Initialization</h3><p>This is the first step during card personalization, and will create the
+		</p></div><div class="refsect1"><a name="id-1.21.7"></a><h2>Modes of operation</h2><div class="refsect2"><a name="id-1.21.7.2"></a><h3>Initialization</h3><p>This is the first step during card personalization, and will create the
 				basic files on the card. To create the initial PKCS #15 structure, invoke the
 				utility as
 			</p><p>
@@ -1851,7 +2225,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 			</p><p>
 				If the card supports it, you should erase the contents of the card with
 				<span class="command"><strong>pkcs15-init --erase-card</strong></span> before creating the PKCS#15 structure.
-			</p></div><div class="refsect2"><a name="id-1.19.7.3"></a><h3>User PIN Installation</h3><p>
+			</p></div><div class="refsect2"><a name="id-1.21.7.3"></a><h3>User PIN Installation</h3><p>
 				Before installing any user objects such as private keys, you need at least one
 				PIN to protect these objects. you can do this using
 			</p><p>
@@ -1865,16 +2239,22 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 			</p><p>
 				To set a label for this PIN object (which can be used by applications to display
 				a meaningful prompt to the user), use the <code class="option">--label</code> command line option.
-			</p></div><div class="refsect2"><a name="id-1.19.7.4"></a><h3>Key generation</h3><p>
+			</p></div><div class="refsect2"><a name="id-1.21.7.4"></a><h3>Key generation</h3><p>
 				<span class="command"><strong>pkcs15-init</strong></span> lets you generate a new key and store it on the card.
 				You can do this using:
 			</p><p>
-				<span class="command"><strong>pkcs15-init --generate-key " keyspec " --auth-id " nn</strong></span>
+				<span class="command"><strong>pkcs15-init --generate-key "keyspec" --auth-id "nn"</strong></span>
 			</p><p>
 				where <em class="replaceable"><code>keyspec</code></em> describes the algorithm and the parameters
 				of the key to be created. For example, <code class="literal">rsa:2048</code> generates a RSA key
-				with 2048-bit modulus. If you are generating an EC key, the curve designation must
-				be specified, for example <code class="literal">ec:prime256v1</code>. For symmetric key,
+				with 2048-bit modulus, default is 3072. If you are generating an EC key, the curve designation must
+				be specified, for example <code class="literal">ec:prime256v1</code>.
+				The following curves do not need parameters:
+				Edwards 25519 curves use one of these equivalent names: Ed25519(preferred), ed25519 or edwards25519
+				and for the 448 curve use: Ed448.
+				For Montgomery 25519 curves use one of these equivalent names: X25519(preferred), cv25519 or curve25519
+				and for the 448 curve use: X448.
+				For symmetric key,
 				the length of key is specified in bytes, for example  <code class="literal">AES:32</code>
 				or <code class="literal">DES3:24</code>.
 			</p><p>
@@ -1884,7 +2264,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 				In addition to storing the private portion of the key on the card,
 				<span class="command"><strong>pkcs15-init</strong></span> will also store the public portion of the
 				key as a PKCS #15 public key object.
-			</p></div><div class="refsect2"><a name="id-1.19.7.5"></a><h3>Private Key Upload</h3><p>
+			</p></div><div class="refsect2"><a name="id-1.21.7.5"></a><h3>Private Key Upload</h3><p>
 				You can use a private key generated by other means and upload it to the card.
 				For instance, to upload a private key contained in a file named
 				<code class="filename">okir.pem</code>, which is in PEM format, you would use
@@ -1908,7 +2288,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 				a file. A PKCS #12 file usually contains the X.509 certificate corresponding
 				to the private key. If that is the case, <span class="command"><strong>pkcs15-init</strong></span> will
 				store the certificate instead of the public key portion.
-			</p></div><div class="refsect2"><a name="id-1.19.7.6"></a><h3>Public Key Upload</h3><p>
+			</p></div><div class="refsect2"><a name="id-1.21.7.6"></a><h3>Public Key Upload</h3><p>
 				You can also upload individual public keys to the card using the
 				<code class="option">--store-public-key</code> option, which takes a filename as an
 				argument. This file is supposed to contain the public key. If you don't
@@ -1919,12 +2299,12 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 				Since the corresponding public keys are always uploaded automatically
 				when generating a new key, or when uploading a private key, you will
 				probably use this option only very rarely.
-			</p></div><div class="refsect2"><a name="id-1.19.7.7"></a><h3>Certificate Upload</h3><p>
+			</p></div><div class="refsect2"><a name="id-1.21.7.7"></a><h3>Certificate Upload</h3><p>
 				You can upload certificates to the card using the
 				<code class="option">--store-certificate</code> option, which takes a filename as
 				an argument. This file is supposed to contain the PEM encoded X.509
 				certificate.
-			</p></div><div class="refsect2"><a name="id-1.19.7.8"></a><h3>Uploading PKCS #12 bags</h3><p>
+			</p></div><div class="refsect2"><a name="id-1.21.7.8"></a><h3>Uploading PKCS #12 bags</h3><p>
 				Most browsers nowadays use PKCS #12 format files when you ask them to
 				export your key and certificate to a file. <span class="command"><strong>pkcs15-init</strong></span>
 				is capable of parsing these files, and storing their contents on the
@@ -1938,7 +2318,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 				and protect it with the PIN referenced by authentication ID <code class="literal">01</code>.
 				It will also store any X.509 certificates contained in the file, which is
 				usually the user certificate that goes with the key, as well as the CA certificate.
-			</p></div><div class="refsect2"><a name="id-1.19.7.9"></a><h3>Secret Key Upload</h3><p>
+			</p></div><div class="refsect2"><a name="id-1.21.7.9"></a><h3>Secret Key Upload</h3><p>
 				You can use a secret key generated by other means and upload it to the card.
 				For instance, to upload an AES-secret key generated by the system random generator
 				you would use
@@ -1947,7 +2327,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 			</p><p>
 				By default a random ID is generated for the secret key. You may specify an ID
 				with the <code class="option">--id</code> if needed.
-			</p></div></div><div class="refsect1"><a name="id-1.19.8"></a><h2>Options</h2><p>
+			</p></div></div><div class="refsect1"><a name="id-1.21.8"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--version</code>,
 					</span></dt><dd><p>Print the OpenSC package release version.</p></dd><dt><span class="term">
@@ -2151,8 +2531,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 							Tells <span class="command"><strong>pkcs15-init</strong></span> to not ask for the transport
 							keys and use default keys, as known by the card driver.
 						</p></dd><dt><span class="term">
-						<code class="option">--sanity-check</code>,
-						<code class="option">-T</code>
+						<code class="option">--sanity-check</code>
 					</span></dt><dd><p>
 							Tells <span class="command"><strong>pkcs15-init</strong></span> to perform a
 							card specific sanity check and possibly update
@@ -2178,9 +2557,18 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 							wait for a card insertion.</p></dd><dt><span class="term">
 						<code class="option">--use-pinpad</code>
 					</span></dt><dd><p>Do not prompt the user; if no PINs supplied, pinpad will be used.</p></dd><dt><span class="term">
+						<code class="option">--auth-id</code> <em class="replaceable"><code>filename</code></em>,
+						<code class="option">-a</code> <em class="replaceable"><code>filename</code></em>
+					</span></dt><dd><p>
+							Specify ID of PIN to use/create
+						</p></dd><dt><span class="term">
 						<code class="option">--puk-id</code> <em class="replaceable"><code>ID</code></em>
 					</span></dt><dd><p>
 							Specify ID of PUK to use/create
+						</p></dd><dt><span class="term">
+						<code class="option">--label</code> <em class="replaceable"><code>LABEL</code></em>
+					</span></dt><dd><p>
+							Specify label for a PIN, key, certificate or data object when creating a new objects. When deleting objects, this can be used to delete object by label.
 						</p></dd><dt><span class="term">
 						<code class="option">--puk-label</code> <em class="replaceable"><code>LABEL</code></em>
 					</span></dt><dd><p>
@@ -2196,16 +2584,11 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						</p></dd><dt><span class="term">
 						<code class="option">--application-name</code> <em class="replaceable"><code>arg</code></em>
 					</span></dt><dd><p>
-							Specify application name of data object (use with <code class="option">--store-data-object</code>)
+							Specify application name of data object (use with <code class="option">--store-data</code>)
 						</p></dd><dt><span class="term">
 						<code class="option">--aid</code> <em class="replaceable"><code>AID</code></em>
 					</span></dt><dd><p>
 							Specify AID of the on-card PKCS#15 application to be binded to (in hexadecimal form)
-						</p></dd><dt><span class="term">
-						<code class="option">--output-file</code> <em class="replaceable"><code>filename</code></em>
-						<code class="option">-o</code> <em class="replaceable"><code>filename</code></em>,
-					</span></dt><dd><p>
-							Output public portion of generated key to file
 						</p></dd><dt><span class="term">
 						<code class="option">--passphrase</code> <em class="replaceable"><code>PASSPHRASE</code></em>
 					</span></dt><dd><p>
@@ -2278,19 +2661,19 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>
 							Display help message
 						</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.19.9"></a><h2>See also</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.21.9"></a><h2>See also</h2><p>
 			<span class="citerefentry"><span class="refentrytitle">pkcs15-profile</span>(5)</span>
-		</p></div><div class="refsect1"><a name="id-1.19.10"></a><h2>Authors</h2><p><span class="command"><strong>pkcs15-init</strong></span> was written by
-		Olaf Kirch <code class="email">&lt;<a class="email" href="mailto:okir@suse.de">okir@suse.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="pkcs15-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>pkcs15-tool &#8212; utility for manipulating PKCS #15 data structures
-		on smart cards and similar security tokens</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">pkcs15-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.20.4"></a><h2>Description</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.21.10"></a><h2>Authors</h2><p><span class="command"><strong>pkcs15-init</strong></span> was written by
+		Olaf Kirch <code class="email">&lt;<a class="email" href="mailto:okir@suse.de">okir@suse.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="pkcs15-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>pkcs15-tool — utility for manipulating PKCS #15 data structures
+		on smart cards and similar security tokens</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">pkcs15-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.22.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>pkcs15-tool</strong></span> utility is used to manipulate
 			the PKCS #15 data structures on smart cards and similar security
 			tokens. Users can list and read PINs, keys and certificates stored
 			on the token. User PIN authentication is performed for those
 			operations that require it.
-		</p></div><div class="refsect1"><a name="id-1.20.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.22.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
-                                                <code class="option">--version</code>,
+                                                <code class="option">--version</code>
                                         </span></dt><dd><p>Print the OpenSC package release version.</p></dd><dt><span class="term">
 						<code class="option">--aid</code> <em class="replaceable"><code>aid</code></em>
 					</span></dt><dd><p>Specify in a hexadecimal form the AID of the on-card PKCS#15
@@ -2340,16 +2723,11 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						<code class="option">--list-public-keys</code>
 					</span></dt><dd><p>List all public keys stored on the token, including
 					key name, id, algorithm and length information.</p></dd><dt><span class="term">
-						<code class="option">--short</code>
+						<code class="option">--short</code>,
 						<code class="option">-s</code>
 					</span></dt><dd><p>Output lists in compact format.</p></dd><dt><span class="term">
 						<code class="option">--no-cache</code>
 					</span></dt><dd><p>Disables token data caching.</p></dd><dt><span class="term">
-						<code class="option">--clear-cache</code>
-					</span></dt><dd><p>Removes the user's cache directory. On
-					Windows, this option additionally removes the system's
-					caching directory (requires administrator
-					privileges).</p></dd><dt><span class="term">
 						<code class="option">--clear-cache</code>
 					</span></dt><dd><p>Removes the user's cache directory. On
 					Windows, this option additionally removes the system's
@@ -2369,7 +2747,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					always be in raw binary.</p></dd><dt><span class="term">
 						<code class="option">--read-certificate</code> <em class="replaceable"><code>cert</code></em>
 					</span></dt><dd><p>Reads the certificate with the given id.</p></dd><dt><span class="term">
-						<code class="option">--read-data-object</code> <em class="replaceable"><code>cert</code></em>,
+						<code class="option">--read-data-object</code> <em class="replaceable"><code>data</code></em>,
 						<code class="option">-R</code> <em class="replaceable"><code>data</code></em>
 					</span></dt><dd><p>Reads data object with OID, applicationName or label.
 					The content is printed to standard output in hex notation, unless
@@ -2389,10 +2767,10 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						</span></dt><dd><p>When used in conjunction with option <code class="option">--read-ssh-key</code> the
 						output format of the public key follows rfc4716.</p></dd><p></p><p> The default output format is a single line (openssh).</p></dd><dt><span class="term">
 						<code class="option">--test-update</code>,
-						<code class="option">-T</code>,
+						<code class="option">-T</code>
 					</span></dt><dd><p>Test if the card needs a security update</p></dd><dt><span class="term">
 						<code class="option">--update</code>,
-						<code class="option">-U</code>,
+						<code class="option">-U</code>
 					</span></dt><dd><p>Update the card with a security update</p></dd><dt><span class="term">
 						<code class="option">--reader</code> <em class="replaceable"><code>arg</code></em>
 					</span></dt><dd><p>
@@ -2411,7 +2789,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					verbose. Specify this flag several times to enable debug output
 					in the OpenSC library.</p></dd><dt><span class="term">
 						<code class="option">--pin</code> <em class="replaceable"><code>pin</code></em>,
-						<code class="option">--new-pin</code> <em class="replaceable"><code>newpin</code></em>
+						<code class="option">--new-pin</code> <em class="replaceable"><code>newpin</code></em>,
 						<code class="option">--puk</code> <em class="replaceable"><code>puk</code></em>
 					</span></dt><dd><p>
 							These options can be used to specify the PIN/PUK values
@@ -2441,46 +2819,69 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					wait for a card insertion.</p></dd><dt><span class="term">
 						<code class="option">--use-pinpad</code>
 					</span></dt><dd><p>Do not prompt the user; if no PINs supplied, pinpad will be used.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.20.6"></a><h2>See also</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.22.6"></a><h2>See also</h2><p>
 			<span class="citerefentry"><span class="refentrytitle">pkcs15-init</span>(1)</span>,
 			<span class="citerefentry"><span class="refentrytitle">pkcs15-crypt</span>(1)</span>
-		</p></div><div class="refsect1"><a name="id-1.20.7"></a><h2>Authors</h2><p><span class="command"><strong>pkcs15-tool</strong></span> was written by
-		Juha Yrj�l� <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="sc-hsm-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>sc-hsm-tool &#8212; smart card utility for SmartCard-HSM</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">sc-hsm-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.21.4"></a><p>
+		</p></div><div class="refsect1"><a name="id-1.22.7"></a><h2>Authors</h2><p><span class="command"><strong>pkcs15-tool</strong></span> was written by
+		Juha Yrjölä <code class="email">&lt;<a class="email" href="mailto:juha.yrjola@iki.fi">juha.yrjola@iki.fi</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="sc-hsm-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>sc-hsm-tool — smart card utility for SmartCard-HSM</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">sc-hsm-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.23.4"></a><p>
 			The <span class="command"><strong>sc-hsm-tool</strong></span> utility can be used from the command line to perform
 			extended maintenance tasks not available via PKCS#11 or other tools in the OpenSC package.
 			It can be used to query the status of a SmartCard-HSM, initialize a device, generate and import
 			Device Key Encryption Key (DKEK) shares and to wrap and unwrap keys.
-		</p></div><div class="refsect1"><a name="id-1.21.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.23.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--initialize</code>,
 						<code class="option">-X</code>
 					</span></dt><dd><p>Initialize token, removing all existing keys, certificates and files.</p><p>Use <code class="option">--so-pin</code> to define SO-PIN for first initialization or to verify in subsequent
-					          initializations.</p><p>Use <code class="option">--pin</code> to define the initial user pin value.</p><p>Use <code class="option">--pin-retry</code> to define the maximum number of wrong user PIN presentations.</p><p>Use with <code class="option">--dkek-shares</code> to enable key wrap / unwrap.</p><p>Use with <code class="option">--label</code> to define a token label</p></dd><dt><span class="term">
+					          initializations.</p><p>Use <code class="option">--pin</code> to define the initial user pin value (use "ask:" to prompt the user to enter the PIN).</p><p>Use <code class="option">--transport-pin</code> to define the initial transport pin value (use "ask:" to prompt the user to enter the PIN).</p><p>Use <code class="option">--pin-retry</code> to define the maximum number of wrong user PIN presentations.</p><p>Use <code class="option">--no-rrc</code> to disable support for resetting the user pin retry counter.</p><p>Use <code class="option">--no-pin-reset</code> to allow resetting the user pin retry counter, but not setting a new pin.</p><p>Use with <code class="option">--dkek-shares</code> to enable key wrap / unwrap.</p><p>Use with <code class="option">-d</code> (<code class="option">--key-domain</code>) to define the number of key domains that should be allocated (available with version 3 and later).</p><p>Use with <code class="option">--label</code> to define a token label.</p><p>Use with <code class="option">--public-key-auth</code> and <code class="option">--required-pub-keys</code> to require public key authentication for login.</p></dd><dt><span class="term">
 						<code class="option">--create-dkek-share</code> <em class="replaceable"><code>filename</code></em>,
 						<code class="option">-C</code> <em class="replaceable"><code>filename</code></em>
 					</span></dt><dd><p>Create a DKEK share encrypted under a password and save it to the file
 						      given as parameter.</p><p>Use <code class="option">--password</code> to provide a password for encryption rather than prompting for one.</p><p>Use <code class="option">--pwd-shares-threshold</code> and <code class="option">--pwd-shares-total</code> to randomly generate a password and split is using a (t, n) threshold scheme.</p></dd><dt><span class="term">
-						<code class="option">--import-dkek-share</code> <em class="replaceable"><code>filename</code></em>, 
+						<code class="option">--create-dkek-key-domain</code> <em class="replaceable"><code>number-of-shares</code></em>
+					</span></dt><dd><p>Create a DKEK key domain in the key domain slot identified by <code class="option">-d</code> (<code class="option">--key-domain</code>).</p><p>Use <code class="option">--pin</code> to provide the user PIN on the command line.</p></dd><dt><span class="term">
+						<code class="option">--import-dkek-share</code> <em class="replaceable"><code>filename</code></em>,
 						<code class="option">-I</code> <em class="replaceable"><code>filename</code></em>
-					</span></dt><dd><p>Prompt for user password, read and decrypt DKEK share and import into SmartCard-HSM.</p><p>Use <code class="option">--password</code> to provide a password for decryption rather than prompting for one.</p><p>Use <code class="option">--pwd-shares-total</code> to specify the number of shares that should be entered to reconstruct the password.</p></dd><dt><span class="term">
-						<code class="option">--wrap-key</code> <em class="replaceable"><code>filename</code></em>, 
+					</span></dt><dd><p>Prompt for user password, read and decrypt DKEK share and import into SmartCard-HSM.</p><p>Use <code class="option">-d</code> (<code class="option">--key-domain</code>) to identify the key domain into which the DKEK share shall be imported.</p><p>Use <code class="option">--pin</code> to provide the user PIN on the command line.</p><p>Use <code class="option">--password</code> to provide a password for decryption rather than prompting for one.</p><p>Use <code class="option">--pwd-shares-total</code> to specify the number of shares that should be entered to reconstruct the password.</p></dd><dt><span class="term">
+						<code class="option">--clear-kek</code>
+					</span></dt><dd><p>Clear the key encryption key established in the key domain slot identified by <code class="option">-d</code> (<code class="option">--key-domain</code>).</p><p>Use <code class="option">--pin</code> to provide the user PIN on the command line.</p></dd><dt><span class="term">
+						<code class="option">--delete-key-domain</code>
+					</span></dt><dd><p>Delete the empty key domain identified by <code class="option">-d</code> (<code class="option">--key-domain</code>).</p><p>Use <code class="option">--pin</code> to provide the user PIN on the command line.</p></dd><dt><span class="term">
+						<code class="option">--generate-key</code> <em class="replaceable"><code>keyspec</code></em>,
+						<code class="option">-G</code> <em class="replaceable"><code>keyspec</code></em>
+					</span></dt><dd><p>Generate a new key where <em class="replaceable"><code>keyspec</code></em> describes the algorithm and the parameters
+							of the key to be created. For example, <code class="literal">rsa:2048</code> generates a RSA key
+							with 2048-bit modulus, default is 3072. If you are generating an EC key, the curve designation must
+							be specified, for example <code class="literal">ec:prime256v1</code>.</p><p>Use <code class="option">--label</code> to define the key label.</p><p>Use <code class="option">--key-use-counter</code> to optionally define the initial value or a key use counter in the range 1 to 2^32-1.</p><p>Use <code class="option">-d</code> (<code class="option">--key-domain</code>) to identify the key domain in which the key could be generated. If the
+							parameter is missing, the key is generated in the default key domain.</p><p>Use <code class="option">--pin</code> to provide the user PIN on the command line.</p></dd><dt><span class="term">
+						<code class="option">--wrap-key</code> <em class="replaceable"><code>filename</code></em>,
 						<code class="option">-W</code> <em class="replaceable"><code>filename</code></em>
-					</span></dt><dd><p>Wrap the key referenced in <code class="option">--key-reference</code> and save with it together with the key description
-						and certificate to the given file.</p><p>Use <code class="option">--pin</code> to provide the user PIN on the command line.</p></dd><dt><span class="term">
-						<code class="option">--unwrap-key</code> <em class="replaceable"><code>filename</code></em>, 
+					</span></dt><dd><p>Wrap the key referenced in <code class="option">--label</code> or
+						<code class="option">--key-reference</code> and save with it together with the key description
+						and certificate to the given file.</p><p>Determine the key reference or label using the output of <span class="command"><strong>pkcs15-tool -D</strong></span>.</p><p>Use <code class="option">--pin</code> to provide the user PIN on the command line.</p></dd><dt><span class="term">
+						<code class="option">--unwrap-key</code> <em class="replaceable"><code>filename</code></em>,
 						<code class="option">-U</code> <em class="replaceable"><code>filename</code></em>
-					</span></dt><dd><p>Read wrapped key, description and certificate from file and import into SmartCard-HSM
-						     under the key reference given in <code class="option">--key-reference</code>.</p><p>Determine the key reference using the output of <span class="command"><strong>pkcs15-tool -D</strong></span>.</p><p>Use <code class="option">--pin</code> to provide a user PIN on the command line.</p><p>Use <code class="option">--force</code> to remove any key, key description or certificate in the way.</p></dd><dt><span class="term">
-						<code class="option">--dkek-shares</code> <em class="replaceable"><code>number-of-shares</code></em>, 
+					</span></dt><dd><p>Read wrapped key, description and certificate from file and import into SmartCard-HSM.</p><p>Unless the key reference is defined in <code class="option">--key-reference</code>, it is automatically determined.</p><p>Use <code class="option">--pin</code> to provide a user PIN on the command line.</p><p>Use <code class="option">--force</code> to remove any key, key description or certificate in the way.</p></dd><dt><span class="term">
+						<code class="option">--dkek-shares</code> <em class="replaceable"><code>number-of-shares</code></em>,
 						<code class="option">-s</code> <em class="replaceable"><code>number-of-shares</code></em>
-					</span></dt><dd><p>Define the number of DKEK shares to use for recreating the DKEK.</p><p>This is an optional parameter. Using <code class="option">--initialize</code> without 
-						      <code class="option">--dkek-shares</code> will disable the DKEK completely.</p><p>Using <code class="option">--dkek-shares</code> with 0 shares requests the SmartCard-HSM to
+					</span></dt><dd><p>Define the number of DKEK shares to use for recreating the DKEK in the default key domain.</p><p>This is an optional parameter. Using <code class="option">--initialize</code> without
+						      <code class="option">--dkek-shares</code> will disable the DKEK completely.</p><p>When using this parameter in favour of <code class="option">--key-domain 1</code> there is
+						      a subtle difference: Using <code class="option">--dkek-shares</code> creates a single
+							  default key domain, in which all keys are allocated. Using <code class="option">--key-domain 1</code>
+							  creates a key domain in addition to the default key domain. The default key domain then does not
+							  allow key wrapping. Without further specification, all newly generated keys are
+							  placed in the default key domain.</p><p>Using <code class="option">--dkek-shares</code> with 0 shares requests the SmartCard-HSM to
 						      generate a random DKEK. Keys wrapped with this DKEK can only be unwrapped in the
 						      same SmartCard-HSM.</p><p>After using <code class="option">--initialize</code> with one or more DKEK shares, the
 						      SmartCard-HSM will remain in the initialized state until all DKEK shares have
 						      been imported. During this phase no new keys can be generated or imported.</p></dd><dt><span class="term">
+						<code class="option">--key-domain</code> <em class="replaceable"><code>number-of-key-domain(s)</code></em>,
+						<code class="option">-d</code> <em class="replaceable"><code>number-of-key-domain(s)</code></em>
+					</span></dt><dd><p>Define the number of the key domain on which the operation shall be performed
+						      or the number of key domain slots to be allocated (<code class="option">--initialize</code>).</p></dd><dt><span class="term">
 						<code class="option">--pin</code> <em class="replaceable"><code>pin</code></em>,
 						<code class="option">--so-pin</code> <em class="replaceable"><code>sopin</code></em>,
+						<code class="option">--transport-pin</code> <em class="replaceable"><code>tpin</code></em>,
 					</span></dt><dd><p>
 							These options can be used to specify the PIN values
 							on the command line. If the value is set to
@@ -2497,6 +2898,10 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 						</p></dd><dt><span class="term">
 						<code class="option">--pin-retry</code> <em class="replaceable"><code>value</code></em>
 					</span></dt><dd><p>Define number of PIN retries for user PIN during initialization. Default is 3.</p></dd><dt><span class="term">
+						<code class="option">--no-rrc</code>
+					</span></dt><dd><p>Disable the RESET RETRY COUNTER command used to unblock and reset the user PIN (Default is to allow unblock and reset using the SO-PIN).</p></dd><dt><span class="term">
+						<code class="option">--no-pin-reset</code>
+					</span></dt><dd><p>Enable the RESET RETRY COUNTER command, but disallow resetting the user PIN value (Unblock only).</p></dd><dt><span class="term">
 						<code class="option">--bio-server1</code> <em class="replaceable"><code>value</code></em>
 					</span></dt><dd><p>The hexadecimal AID of of the biometric server for template 1. Switches on the use of the user PIN as session PIN.</p></dd><dt><span class="term">
 						<code class="option">--bio-server2</code> <em class="replaceable"><code>value</code></em>
@@ -2514,7 +2919,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>Force removal of existing key, description and certificate.</p></dd><dt><span class="term">
 						<code class="option">--label</code> <em class="replaceable"><code>label</code></em>,
 						<code class="option">-l</code> <em class="replaceable"><code>label</code></em>
-					</span></dt><dd><p>Define the token label to be used in --initialize.</p></dd><dt><span class="term">
+					</span></dt><dd><p>Define the token label to be used in <code class="option">--initialize</code>.</p></dd><dt><span class="term">
 						<code class="option">--reader</code> <em class="replaceable"><code>arg</code></em>,
 						<code class="option">-r</code> <em class="replaceable"><code>arg</code></em>
 					</span></dt><dd><p>
@@ -2523,24 +2928,64 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 							<em class="replaceable"><code>arg</code></em> is an ATR, the
 							reader with a matching card will be chosen.
 						</p></dd><dt><span class="term">
+						<code class="option">--public-key-auth</code> <em class="replaceable"><code>total-number-of-public-keys</code></em>,
+						<code class="option">-K</code> <em class="replaceable"><code>total-number-of-public-keys</code></em>
+					</span></dt><dd><p>Define the total number of public keys to use for public key authentication when using <code class="option">--initialize</code>.
+							  <code class="option">--public-key-auth</code> is optional, but if it's present, it must be used with <code class="option">--required-pub-keys</code>.
+						</p><p>When the SmartCard-HSM is initialized with these options, it will require M-of-N public key authentication to be used, where
+							<code class="option">--required-pub-keys</code> sets the M and <code class="option">--public-key-auth</code> sets the N. After the initialization,
+							the user should use <code class="option">--register-public-key</code> to register the N public keys before the SmartCard-HSM can be used.
+						</p></dd><dt><span class="term">
+						<code class="option">--required-pub-keys</code> <em class="replaceable"><code>required-number-of-public-keys</code></em>,
+						<code class="option">-n</code> <em class="replaceable"><code>required-number-of-public-keys</code></em>
+					</span></dt><dd><p>Define the required number of public keys to use for public key authentication when using <code class="option">--initialize</code>.
+							  This is the M in M-of-N public key authentication. See <code class="option">--public-key-auth</code> for more information.
+						</p></dd><dt><span class="term">
+						<code class="option">--replace-key-allowed</code>
+					</span></dt><dd><p>Used in combination with <code class="option">--public-key-auth</code> to allow replacing a registered public key after
+					      successful authentication.
+					</p></dd><dt><span class="term">
+						<code class="option">--require-pka-and-pin</code>
+					</span></dt><dd><p>Used in combination with <code class="option">--public-key-auth</code> to enforce that both, public key authentication and pin
+					      verification are successfully performed for authentication (Default is or).
+					</p></dd><dt><span class="term">
+						<code class="option">--register-public-key</code> <em class="replaceable"><code>input-public-key-file</code></em>,
+						<code class="option">-g</code> <em class="replaceable"><code>input-public-key-file</code></em>
+					</span></dt><dd><p>Register a public key to be used for M-of-N public key authentication. The file can be exported from
+							  a different SmartCard-HSM with <code class="option">--export-for-pub-key-auth</code>. This can only be used when the
+							  SmartCard-HSM has been initialized with <code class="option">--public-key-auth</code> and <code class="option">--required-pub-keys</code>
+							  and fewer than N public keys have been registered. Use <code class="option">--public-key-auth-status</code> to check the
+							  how many public keys have been registered.
+						</p></dd><dt><span class="term">
+						<code class="option">--export-for-pub-key-auth</code> <em class="replaceable"><code>output-public-key-file</code></em>,
+						<code class="option">-e</code> <em class="replaceable"><code>output-public-key-file</code></em>
+					</span></dt><dd><p>Export a public key to be used for M-of-N public key authentication. This should be used with
+							  <code class="option">--key-reference</code> to choose the key to export. The file should be registered on
+							  another SmartCard-HSM using <code class="option">--register-public-key</code>.
+						</p></dd><dt><span class="term">
+						<code class="option">--public-key-auth-status</code>
+						<code class="option">-S</code>
+					</span></dt><dd><p>Print the public key authentication status. This is only valid if the SmartCard-HSM was initialized
+							  to use M-of-N public key authentication.
+						</p></dd><dt><span class="term">
 						<code class="option">--wait</code>,
 						<code class="option">-w</code>
-					</span></dt><dd><p>Wait for a card to be inserted</p></dd><dt><span class="term">
+					</span></dt><dd><p>Wait for a card to be inserted.</p></dd><dt><span class="term">
 						<code class="option">--verbose</code>,
 						<code class="option">-v</code>
 					</span></dt><dd><p>Causes <span class="command"><strong>sc-hsm-tool</strong></span> to be more verbose.
 					Specify this flag several times to enable debug output in the opensc
 					library.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.21.6"></a><h2>Examples</h2><p>Create a DKEK share:</p><p><span class="command"><strong>sc-hsm-tool --create-dkek-share dkek-share-1.pbe</strong></span></p><p>Create a DKEK share with random password split up using a (3, 5) threshold scheme:</p><p><span class="command"><strong>sc-hsm-tool --create-dkek-share dkek-share-1.pbe --pwd-shares-threshold 3 --pwd-shares-total 5</strong></span></p><p>Initialize SmartCard-HSM to use a single DKEK share:</p><p><span class="command"><strong>sc-hsm-tool --initialize --so-pin 3537363231383830 --pin 648219 --dkek-shares 1 --label mytoken</strong></span></p><p>Import DKEK share:</p><p><span class="command"><strong>sc-hsm-tool --import-dkek-share dkek-share-1.pbe</strong></span></p><p>Import DKEK share using a password split up using a (3, 5) threshold scheme for encryption:</p><p><span class="command"><strong>sc-hsm-tool --import-dkek-share dkek-share-1.pbe  --pwd-shares-total 3</strong></span></p><p>Wrap referenced key, description and certificate:</p><p><span class="command"><strong>sc-hsm-tool --wrap-key wrap-key.bin --key-reference 1 --pin 648219</strong></span></p><p>Unwrap key into same or in different SmartCard-HSM with the same DKEK:</p><p><span class="command"><strong>sc-hsm-tool --unwrap-key wrap-key.bin --key-reference 10 --pin 648219 --force</strong></span></p></div><div class="refsect1"><a name="id-1.21.7"></a><h2>See also</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.23.6"></a><h2>Examples</h2><p>Create a DKEK share:</p><p><span class="command"><strong>sc-hsm-tool --create-dkek-share dkek-share-1.pbe</strong></span></p><p>Create a DKEK share with random password split up using a (3, 5) threshold scheme:</p><p><span class="command"><strong>sc-hsm-tool --create-dkek-share dkek-share-1.pbe --pwd-shares-threshold 3 --pwd-shares-total 5</strong></span></p><p>Initialize SmartCard-HSM to use a single DKEK share:</p><p><span class="command"><strong>sc-hsm-tool --initialize --so-pin 3537363231383830 --pin 648219 --dkek-shares 1 --label mytoken</strong></span></p><p>Import DKEK share:</p><p><span class="command"><strong>sc-hsm-tool --import-dkek-share dkek-share-1.pbe</strong></span></p><p>Import DKEK share using a password split up using a (3, 5) threshold scheme for encryption:</p><p><span class="command"><strong>sc-hsm-tool --import-dkek-share dkek-share-1.pbe  --pwd-shares-total 3</strong></span></p><p>Wrap referenced key, description and certificate:</p><p><span class="command"><strong>sc-hsm-tool --wrap-key wrap-key.bin --key-reference 1 --pin 648219</strong></span></p><p>Unwrap key into same or in different SmartCard-HSM with the same DKEK:</p><p><span class="command"><strong>sc-hsm-tool --unwrap-key wrap-key.bin --key-reference 10 --pin 648219 --force</strong></span></p><p>Initialize SmartCard-HSM to use M-of-N public key authentication with M=2 and N=5</p><p><span class="command"><strong>sc-hsm-tool --initialize --required-pub-keys 2 --public-key-auth 5</strong></span></p><p>Export a public key for M-of-N public key authentication to a file</p><p><span class="command"><strong>sc-hsm-tool --key-reference 1 --export-for-pub-key-auth ./public_key1.asn1</strong></span></p><p>Register a public key for M-of-N public key authentication from a file</p><p><span class="command"><strong>sc-hsm-tool --register-public-key ./public_key1.asn1</strong></span></p></div><div class="refsect1"><a name="id-1.23.7"></a><h2>See also</h2><p>
 			<span class="citerefentry"><span class="refentrytitle">opensc-tool</span>(1)</span>
-		</p></div><div class="refsect1"><a name="id-1.21.8"></a><h2>Authors</h2><p><span class="command"><strong>sc-hsm-tool</strong></span> was written by
-		Andreas Schwier <code class="email">&lt;<a class="email" href="mailto:andreas.schwier@cardcontact.de">andreas.schwier@cardcontact.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="westcos-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>westcos-tool &#8212; utility for manipulating data structures
-			on westcos smart cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">westcos-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.22.4"></a><h2>Description</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.23.8"></a><h2>Authors</h2><p><span class="command"><strong>sc-hsm-tool</strong></span> was written by
+		Andreas Schwier <code class="email">&lt;<a class="email" href="mailto:andreas.schwier@cardcontact.de">andreas.schwier@cardcontact.de</a>&gt;</code>.</p></div></div><div class="refentry"><div class="refentry.separator"><hr></div><a name="westcos-tool"></a><div class="titlepage"></div><div class="refnamediv"><h2>Name</h2><p>westcos-tool — utility for manipulating data structures
+			on westcos smart cards</p></div><div class="refsynopsisdiv"><h2>Synopsis</h2><div class="cmdsynopsis"><p><code class="command">westcos-tool</code>  [<em class="replaceable"><code>OPTIONS</code></em>]</p></div></div><div class="refsect1"><a name="id-1.24.4"></a><h2>Description</h2><p>
 			The <span class="command"><strong>westcos-tool</strong></span> utility is used to manipulate
 			the westcos data structures on 2 Ko smart cards / tokens. Users can create PINs,
 			keys and certificates stored on the card / token. User PIN authentication is
 			performed for those operations that require it.
-		</p></div><div class="refsect1"><a name="id-1.22.5"></a><h2>Options</h2><p>
+		</p></div><div class="refsect1"><a name="id-1.24.5"></a><h2>Options</h2><p>
 			</p><div class="variablelist"><dl class="variablelist"><dt><span class="term">
 						<code class="option">--change-pin</code>,
 						<code class="option">-n</code>
@@ -2563,7 +3008,7 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					</span></dt><dd><p>Generate a private key on the card. The card must not have
 					been finalized and a PIN must be installed (i.e. the file for the PIN must
 					have been created, see option <code class="option">-i</code>).
-					By default the key length is 1536 bits. User authentication is required for
+					By default the key length is 2048 bits. User authentication is required for
 					this operation. </p></dd><dt><span class="term">
 						<code class="option">--help</code>,
 						<code class="option">-h</code>
@@ -2628,5 +3073,5 @@ to enable debug output in the opensc library.</p></dd></dl></div><p>
 					from disk to card.
 					On the card the file is written in <em class="replaceable"><code>filename</code></em>.
 					User authentication is required for this operation.</p></dd></dl></div><p>
-		</p></div><div class="refsect1"><a name="id-1.22.6"></a><h2>Authors</h2><p><span class="command"><strong>westcos-tool</strong></span> was written by
+		</p></div><div class="refsect1"><a name="id-1.24.6"></a><h2>Authors</h2><p><span class="command"><strong>westcos-tool</strong></span> was written by
 		Francois Leblanc <code class="email">&lt;<a class="email" href="mailto:francois.leblanc@cev-sa.com">francois.leblanc@cev-sa.com</a>&gt;</code>.</p></div></div></div></body></html>

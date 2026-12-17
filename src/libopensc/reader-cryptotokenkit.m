@@ -15,10 +15,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -180,7 +180,7 @@ static int cryptotokenkit_connect(sc_reader_t *reader)
 	}
 
 	if (!priv->tksmartcard || !priv->tksmartcard.valid)
-		return SC_ERROR_CARD_NOT_PRESENT;
+		return SC_ERROR_CARD_REMOVED;
 
 	/* if tksmartcard.context is set to nil, we know that the card has been
 	 * reset or acquired by a different session */
@@ -212,6 +212,8 @@ static int cryptotokenkit_lock(sc_reader_t *reader)
 
 	if (reader->ctx->flags & SC_CTX_FLAG_TERMINATE)
 		goto err;
+	if (!priv->tksmartcard)
+		return SC_ERROR_CARD_REMOVED;
 
 	if (priv->tksmartcard.context == nil) {
 		r = SC_ERROR_CARD_RESET;
@@ -239,8 +241,11 @@ static int cryptotokenkit_unlock(sc_reader_t *reader)
 
 	LOG_FUNC_CALLED(reader->ctx);
 
+
 	if (reader->ctx->flags & SC_CTX_FLAG_TERMINATE)
 		return SC_ERROR_NOT_ALLOWED;
+	if (!priv->tksmartcard)
+		return SC_ERROR_CARD_REMOVED;
 
 	[priv->tksmartcard endSession];
 
@@ -258,6 +263,9 @@ static int cryptotokenkit_transmit(sc_reader_t *reader, sc_apdu_t *apdu)
 	dispatch_semaphore_t sema = dispatch_semaphore_create(0);
 
 	LOG_FUNC_CALLED(reader->ctx);
+
+	if (!priv->tksmartcard)
+		return SC_ERROR_CARD_REMOVED;
 
 	r = sc_apdu_get_octets(reader->ctx, apdu, &sbuf, &ssize, reader->active_protocol);
 	if (r != SC_SUCCESS)
@@ -343,6 +351,8 @@ int cryptotokenkit_perform_verify(struct sc_reader *reader, struct sc_pin_cmd_da
 
 	if (reader->ctx->flags & SC_CTX_FLAG_TERMINATE)
 		return SC_ERROR_NOT_ALLOWED;
+	if (!priv->tksmartcard)
+		return SC_ERROR_CARD_REMOVED;
 
 	/* The APDU must be provided by the card driver */
 	if (!data->apdu) {
@@ -448,9 +458,9 @@ err:
 	LOG_FUNC_RETURN(reader->ctx, r);
 }
 
-void cryptotokenkit_detect_reader_features(struct sc_reader *reader, TKSmartCard* tksmartcard)
+void cryptotokenkit_detect_reader_features(struct sc_reader *reader, TKSmartCard* tksmartcard, int enable_pinpad)
 {
-	if (tksmartcard) {
+	if (tksmartcard && enable_pinpad) {
 		const u8 template[] = {tksmartcard.cla, 0x20, 0x00, 0x80, 0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 		NSData *data = [NSData dataWithBytes:template length:sizeof template];
 		TKSmartCardPINFormat *PINFormat = [[TKSmartCardPINFormat alloc] init];
@@ -467,6 +477,7 @@ int cryptotokenkit_use_reader(sc_context_t *ctx, void *pcsc_context_handle, void
 	struct cryptotokenkit_private_data *priv;
 	sc_reader_t *reader = NULL;
 	scconf_block *conf_block = NULL;
+	int enable_pinpad = 1;
 	TKSmartCardSlot* tksmartcardslot = (__bridge TKSmartCardSlot *)(pcsc_context_handle);
 	TKSmartCard* tksmartcard = (__bridge TKSmartCard *)(pcsc_card_handle);
 	const char* utf8String;
@@ -510,6 +521,7 @@ int cryptotokenkit_use_reader(sc_context_t *ctx, void *pcsc_context_handle, void
 	if (conf_block) {
 		reader->max_send_size = scconf_get_int(conf_block, "max_send_size", reader->max_send_size);
 		reader->max_recv_size = scconf_get_int(conf_block, "max_recv_size", reader->max_recv_size);
+		enable_pinpad = scconf_get_bool(conf_block, "enable_pinpad", enable_pinpad);
 	}
 
 	/* attempt to detect protocol in use T0/T1/RAW */
@@ -517,7 +529,7 @@ int cryptotokenkit_use_reader(sc_context_t *ctx, void *pcsc_context_handle, void
 
 	cryptotokenkit_detect_card_presence(reader);
 
-	cryptotokenkit_detect_reader_features(reader, tksmartcard);
+	cryptotokenkit_detect_reader_features(reader, tksmartcard, enable_pinpad);
 
 	r = _sc_add_reader(ctx, reader);
 

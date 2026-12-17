@@ -31,7 +31,8 @@
 #include "pkcs11/pkcs11.h"
 #include "libopensc/sc-ossl-compat.h"
 
-#define MAX_MECHS 200
+#define MAX_MECHS     256
+#define MAX_PSS_MECHS 1024
 
 #define debug_print(fmt, ...) \
 	do { \
@@ -51,6 +52,9 @@
 #define FLAGS_WRAP_SYM		0x040
 #define FLAGS_UNWRAP		0x080
 #define FLAGS_UNWRAP_SYM	0x100
+#define FLAGS_KEM		0x200
+#define FLAGS_KEM_OPENSSL	0x400
+#define FLAGS_KEM_ANY		(FLAGS_KEM | FLAGS_KEM_OPENSSL)
 
 typedef struct {
 	char *outfile;
@@ -70,12 +74,12 @@ typedef struct {
 	/* generic parameters used for example for secret keys */
 	void *params;
 	unsigned long params_len;
-	int usage_flags;
+	unsigned long usage_flags;
 	int result_flags;
 } test_mech_t;
 
 typedef struct {
-	CK_FUNCTION_LIST_PTR function_pointer;
+	CK_FUNCTION_LIST_3_2_PTR function_pointer;
 	CK_SLOT_ID slot_id;
 	CK_SESSION_HANDLE session_handle;
 	CK_UTF8CHAR* pin;
@@ -95,6 +99,12 @@ typedef struct {
 	size_t  num_ed_mechs;
 	test_mech_t	montgomery_mechs[MAX_MECHS];
 	size_t  num_montgomery_mechs;
+	test_mech_t	ml_dsa_mechs[MAX_MECHS];
+	size_t  num_ml_dsa_mechs;
+	test_mech_t	ml_kem_mechs[MAX_MECHS];
+	size_t  num_ml_kem_mechs;
+	test_mech_t	slh_dsa_mechs[MAX_MECHS];
+	size_t  num_slh_dsa_mechs;
 	test_mech_t	aes_mechs[MAX_MECHS];
 	size_t  num_aes_mechs;
 	test_mech_t	keygen_mechs[MAX_MECHS];

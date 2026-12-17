@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -23,7 +23,6 @@
 #include <sys/types.h>
 #include <stdlib.h>
 #include <string.h>
-#include <assert.h>
 #include <stdarg.h>
 
 #include "libopensc/log.h"
@@ -83,7 +82,7 @@ static int starcos_init_card(sc_profile_t *profile, sc_pkcs15_card_t *p15card)
 	sc_file_t	*mf_file, *isf_file, *ipf_file;
 	sc_path_t	tpath;
 	u8		*p = mf_data.data.mf.header, tmp = 0;
-	sc_pkcs15_auth_info_t sopin;
+	sc_pkcs15_auth_info_t sopin = {0};
 
 	/* test if we already have a MF */
 	memset(&tpath, 0, sizeof(sc_path_t));
@@ -158,7 +157,7 @@ static int starcos_init_card(sc_profile_t *profile, sc_pkcs15_card_t *p15card)
 	*p = ipf_file->size & 0xff;
 	ret  = sc_card_ctl(card, SC_CARDCTL_STARCOS_CREATE_FILE, &ipf_data);
 	if (ret != SC_SUCCESS) {
-		free(ipf_file);
+		sc_file_free(ipf_file);
 		return ret;
 	}
 	/* init IPF */
@@ -180,7 +179,10 @@ static int starcos_create_dir(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	sc_starcos_create_data df_data, ipf_data;
 	sc_file_t	*isf_file, *ipf_file;
 	u8		*p = df_data.data.df.header, tmp = 0;
-	sc_pkcs15_auth_info_t sopin;
+	sc_pkcs15_auth_info_t sopin = {0};
+
+	if (!df || df->namelen > 16)
+		return SC_ERROR_INVALID_ARGUMENTS;
 
 	sc_profile_get_pin_info(profile, SC_PKCS15INIT_SO_PIN, &sopin);
 
@@ -239,7 +241,7 @@ static int starcos_create_dir(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	*p = ipf_file->size & 0xff;
 	ret  = sc_card_ctl(card, SC_CARDCTL_STARCOS_CREATE_FILE, &ipf_data);
 	if (ret != SC_SUCCESS) {
-		free(ipf_file);
+		sc_file_free(ipf_file);
 		return ret;
 	}
 	/* init IPF */
@@ -255,7 +257,7 @@ static int starcos_create_dir(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 
 static int have_onepin(sc_profile_t *profile)
 {
-	sc_pkcs15_auth_info_t sopin;
+	sc_pkcs15_auth_info_t sopin = {0};
 
 	sc_profile_get_pin_info(profile, SC_PKCS15INIT_SO_PIN, &sopin);
 
@@ -355,13 +357,14 @@ static int starcos_create_pin(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	size_t	akd;
 	sc_file_t            *tfile;
 	const sc_acl_entry_t *acl_entry;
-	sc_pkcs15_auth_info_t *auth_info = (sc_pkcs15_auth_info_t *) pin_obj->data;
-	sc_starcos_wkey_data  pin_d, puk_d;
+	sc_pkcs15_auth_info_t *auth_info;
+	sc_starcos_wkey_data pin_d = {0}, puk_d = {0};
 	u8		      tpin[8];
 
-	if (!pin || !pin_len || pin_len > 8)
+	if (!pin_obj || !pin_obj->data || !pin || !pin_len || pin_len > 8)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
+	auth_info = (sc_pkcs15_auth_info_t *)pin_obj->data;
 	if (auth_info->auth_type != SC_PKCS15_PIN_AUTH_TYPE_PIN)
 		return SC_ERROR_OBJECT_NOT_VALID;
 
@@ -374,8 +377,8 @@ static int starcos_create_pin(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 		return r;
 	/* get and verify sopin if necessary */
 	r = sc_profile_get_file(profile, "p15_isf", &tfile);
-        if (r < 0)
-                return r;
+	if (r < 0)
+		return r;
 	acl_entry = sc_file_get_acl_entry(tfile, SC_AC_OP_WRITE);
 	if (acl_entry->method != SC_AC_NONE) {
 		if ((auth_info->attrs.pin.flags & SC_PKCS15_PIN_FLAG_SO_PIN) || have_onepin(profile))
@@ -425,13 +428,15 @@ static int starcos_create_pin(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	/* create/write PIN */
 	r = sc_card_ctl(card, SC_CARDCTL_STARCOS_WRITE_KEY, &pin_d);
 	if (r != SC_SUCCESS)
-		return r;
+		goto err;
 
 	if (puk && puk_len) {
-		sc_pkcs15_auth_info_t puk_info;
+		sc_pkcs15_auth_info_t puk_info = {0};
 
-		if (puk_len > 8)
-			return SC_ERROR_INVALID_ARGUMENTS;
+		if (puk_len > 8) {
+			r = SC_ERROR_INVALID_ARGUMENTS;
+			goto err;
+		}
 		memset(tpin, 0, 8);
 		memcpy(tpin, puk, puk_len);
 
@@ -457,14 +462,14 @@ static int starcos_create_pin(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 		/* create/write PUK */
 		r = sc_card_ctl(card, SC_CARDCTL_STARCOS_WRITE_KEY, &puk_d);
 		if (r != SC_SUCCESS)
-			return r;
+			goto err;
 	}
 
 	/* in case of a global pin: write dummy entry in df isf */
 	if (!is_local) {
 		r = sc_select_file(card, &df->path, NULL);
 		if (r < 0)
-			return r;
+			goto err;
 		pin_d.key     = NULL;
 		pin_d.key_len = 0;
 		pin_d.key_header[1] = 0;
@@ -472,7 +477,7 @@ static int starcos_create_pin(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 		/* create/write dummy PIN */
 		r = sc_card_ctl(card, SC_CARDCTL_STARCOS_WRITE_KEY, &pin_d);
 		if (r != SC_SUCCESS)
-			return r;
+			goto err;
 	}
 
 	/* in case of a SOPIN: if AC WRITE KEY is protected by the
@@ -480,6 +485,10 @@ static int starcos_create_pin(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 	if (need_finalize)
 		 r = starcos_finalize_card(card);
 
+err:
+	sc_mem_clear(tpin, sizeof(tpin));
+	sc_mem_clear(&pin_d, sizeof(pin_d));
+	sc_mem_clear(&puk_d, sizeof(puk_d));
 	return r;
 }
 
@@ -500,11 +509,13 @@ static int starcos_key_reference(sc_profile_t *profile, sc_pkcs15_card_t *p15car
 	return SC_SUCCESS;
 }
 
+/* FIXME This buffer does not fit the 2k nor 3k RSA key components. For them to work,
+ * this constant needs to be bumped to 1024 but we do not have a way to test it */
 #define STARCOS_MAX_PR_KEYSIZE	370
 
 static int starcos_encode_prkey(struct sc_pkcs15_prkey_rsa *rsa, u8 *buf)
 {
-	size_t	i = 0;
+	size_t	i = 0, len;
 	u8	*p = buf;
 
 	/* clear key buffer */
@@ -512,10 +523,15 @@ static int starcos_encode_prkey(struct sc_pkcs15_prkey_rsa *rsa, u8 *buf)
 
 	if (rsa->p.len && rsa->q.len && rsa->dmp1.len &&
 		rsa->dmq1.len && rsa->iqmp.len) {
+		if (!rsa->p.data || !rsa->q.data || !rsa->dmp1.data || !rsa->dmq1.data || !rsa->iqmp.data)
+			return SC_ERROR_INVALID_ARGUMENTS;
 		/* CRT RSA key     */
+		len = 13 + rsa->q.len + rsa->p.len + 16 + rsa->dmq1.len + 16 + rsa->dmp1.len + rsa->p.len;
+		if (len > STARCOS_MAX_PR_KEYSIZE) {
+			return SC_ERROR_INTERNAL;
+		}
 		/* get number of 0x00 bytes */
-		i = STARCOS_MAX_PR_KEYSIZE - rsa->p.len - rsa->q.len -
-		    rsa->dmp1.len - rsa->dmq1.len - 45 - rsa->p.len;
+		i = STARCOS_MAX_PR_KEYSIZE - len;
 
 		/* key format list */
 		*p++ = 0x0c;
@@ -538,20 +554,28 @@ static int starcos_encode_prkey(struct sc_pkcs15_prkey_rsa *rsa, u8 *buf)
 			*p++ = rsa->p.data[i - 1];
 		for (i = 16; i != 0; i--)
 			*p++ = 0x00;
-		for (i = rsa->dmp1.len; i != 0; i--)
+		for (i = rsa->dmq1.len; i != 0; i--)
 			*p++ = rsa->dmq1.data[i - 1];
 		for (i = 16; i != 0; i--)
 			*p++ = 0x00;
-		for (i = rsa->dmq1.len; i != 0; i--)
+		for (i = rsa->dmp1.len; i != 0; i--)
 			*p++ = rsa->dmp1.data[i - 1];
+		if (rsa->p.len < rsa->iqmp.len)
+			return SC_ERROR_INVALID_ARGUMENTS;
 		for (i = rsa->iqmp.len; i != 0; i--)
 			*p++ = rsa->iqmp.data[i - 1];
 		for (i = rsa->p.len - rsa->iqmp.len; i != 0; i--)
 			*p++ = 0x00;
 	} else if (rsa->modulus.len && rsa->d.len) {
+		if (!rsa->modulus.data || !rsa->d.data)
+			return SC_ERROR_INVALID_ARGUMENTS;
 		/* normal RSA key  */
-		i = STARCOS_MAX_PR_KEYSIZE - 7 - rsa->modulus.len
-                    - rsa->d.len - 16;
+		len = 7 + rsa->modulus.len + 16 + rsa->d.len;
+		if (len > STARCOS_MAX_PR_KEYSIZE) {
+			return SC_ERROR_INTERNAL;
+		}
+		/* get number of 0x00 bytes */
+		i = STARCOS_MAX_PR_KEYSIZE - len;
 		/* key format list */
 		*p++ = 6;
 		*p++ = 0x90;
@@ -611,7 +635,7 @@ static int starcos_encode_pukey(struct sc_pkcs15_prkey_rsa *rsa, u8 *buf,
 	if (!rsa) {
 		if (!buf)
 			/* if buf == NULL return length of the encoded key */
-			return (int) 12 + (kinfo->modulus_length >> 3);
+			return 12 + (int)(kinfo->modulus_length >> 3);
 		*p++ = 0x06;			/* length key header */
 		*p++ = 0x01; 			/* CHA byte */
 		*p++ = 0x01;
@@ -622,11 +646,11 @@ static int starcos_encode_pukey(struct sc_pkcs15_prkey_rsa *rsa, u8 *buf,
 		*p = (u8) kinfo->key_reference;	/* CHA byte */
 	} else {
 		/* encode normal public key  */
-		size_t	mod_len = rsa->modulus.len  & 0xff,
-			exp_len = rsa->exponent.len & 0xff;
+		int	mod_len = (int)rsa->modulus.len  & 0xff,
+			exp_len = (int)rsa->exponent.len & 0xff;
 
 		if (!buf)
-			return (int) 8 + mod_len + exp_len + 1;
+			return 8 + mod_len + exp_len + 1;
 
 		*p++ = 0x06;			/* length key header */
 		*p++ = 0x01; 			/* CHA byte */
@@ -652,7 +676,7 @@ static int starcos_write_pukey(sc_profile_t *profile, sc_card_t *card,
 {
 	int		r;
 	size_t		len, keylen, endpos;
-	u8		*buf, key[280], *p, num_keys;
+	u8		*buf, key[512], *p, num_keys;
 	sc_file_t	*tfile = NULL;
 	sc_path_t	tpath;
 
@@ -670,20 +694,29 @@ static int starcos_write_pukey(sc_profile_t *profile, sc_card_t *card,
 		return r;
 	len = tfile->size;
 	sc_file_free(tfile);
+	if (len == 0)
+		return SC_ERROR_INTERNAL;
 	buf = malloc(len);
 	if (!buf)
 		return SC_ERROR_OUT_OF_MEMORY;
 	/* read the complete IPF */
 	r = sc_read_binary(card, 0, buf, len, 0);
-	if (r < 0 || r != (int)len)
+	if (r < 0 || r != (int)len) {
+		free(buf);
 		return r;
+	}
 	/* get/fix number of keys */
 	num_keys = buf[0];
 	if (num_keys == 0xff)
 		num_keys = 0;
 	/* encode public key */
-	keylen  = starcos_encode_pukey(rsa, NULL, kinfo);
+	keylen = starcos_encode_pukey(rsa, NULL, kinfo);
 	if (!keylen) {
+		free(buf);
+		return SC_ERROR_INTERNAL;
+	}
+	/* The fixed buffer `key` should fit 3k RSA key + the header and footer added in this function */
+	if (keylen + 12 > sizeof(key)) {
 		free(buf);
 		return SC_ERROR_INTERNAL;
 	}
@@ -708,12 +741,16 @@ static int starcos_write_pukey(sc_profile_t *profile, sc_card_t *card,
 	*p = (u8) kinfo->key_reference;	/* CHA */
 	/* updated IPF (XXX: currently append only) */
 	num_keys++;
+	endpos = starcos_ipf_get_lastpos(buf, len);
+	free(buf);
+	if (endpos == 0)
+		return SC_ERROR_INVALID_DATA;
+	if (endpos + keylen + 12 > len)
+		return SC_ERROR_NOT_ENOUGH_MEMORY;
 	r = sc_update_binary(card, 0, &num_keys, 1, 0);
 	if (r < 0)
 		return r;
-	endpos = starcos_ipf_get_lastpos(buf, len);
-	free(buf);
-	return sc_update_binary(card, endpos, key, keylen + 12, 0);
+	return sc_update_binary(card, (unsigned)endpos, key, keylen + 12, 0);
 }
 
 static int starcos_create_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
@@ -725,13 +762,18 @@ static int starcos_create_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 
 	sc_file_t              *tfile;
 	const sc_acl_entry_t   *acl_entry;
-	sc_pkcs15_prkey_info_t *kinfo = (sc_pkcs15_prkey_info_t *)obj->data;
-	sc_starcos_wkey_data    tkey;
+	sc_pkcs15_prkey_info_t *kinfo;
+	sc_starcos_wkey_data tkey = {0};
+
+	if (!obj || !obj->data)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
+	kinfo = (sc_pkcs15_prkey_info_t *)obj->data;
 
 	/* get and verify sopin if necessary */
 	r = sc_profile_get_file(profile, "p15_isf", &tfile);
-        if (r < 0)
-                return r;
+	if (r < 0)
+		return r;
 	acl_entry = sc_file_get_acl_entry(tfile, SC_AC_OP_WRITE);
 	if (acl_entry->method  != SC_AC_NONE) {
 		r = sc_pkcs15init_authenticate(profile, p15card, tfile, SC_AC_OP_WRITE);
@@ -790,32 +832,37 @@ static int starcos_store_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 {
 	int     r;
 	u8	key_buf[STARCOS_MAX_PR_KEYSIZE];
-
-	sc_pkcs15_prkey_info_t *kinfo = (sc_pkcs15_prkey_info_t *) obj->data;
+	sc_pkcs15_prkey_info_t *kinfo;
 	const sc_acl_entry_t   *acl_entry;
-	sc_file_t              *tfile;
-	struct sc_pkcs15_prkey_rsa *rsa = &key->u.rsa;
-	sc_starcos_wkey_data tkey;
+	sc_file_t *tfile = NULL;
+	struct sc_pkcs15_prkey_rsa *rsa;
+	sc_starcos_wkey_data tkey = {0};
+
+	if (!obj || !obj->data || !key)
+		return SC_ERROR_INVALID_ARGUMENTS;
 
 	if (key->algorithm != SC_ALGORITHM_RSA)
 		/* ignore non-RSA keys */
 		return SC_ERROR_INVALID_ARGUMENTS;
 
+	kinfo = (sc_pkcs15_prkey_info_t *)obj->data;
+	rsa = &key->u.rsa;
+
 	/* create sc_starcos_wkey_data */
-	if (starcos_encode_prkey(rsa, key_buf))
-		return SC_ERROR_INTERNAL;
+	r = starcos_encode_prkey(rsa, key_buf);
+	if (r != SC_SUCCESS)
+		goto err;
 
 	/* get and verify sopin if necessary */
 	r = sc_profile_get_file(profile, "p15_isf", &tfile);
-        if (r < 0)
-                return r;
+	if (r < 0)
+		goto err;
 	acl_entry = sc_file_get_acl_entry(tfile, SC_AC_OP_WRITE);
 	if (acl_entry->method  != SC_AC_NONE) {
 		r = sc_pkcs15init_authenticate(profile, p15card, tfile, SC_AC_OP_WRITE);
 	}
-	sc_file_free(tfile);
 	if (r < 0)
-		return r;
+		goto err;
 
 	tkey.mode    = 0x01;	/* update key */
 	tkey.kid     = (u8) kinfo->key_reference;
@@ -824,9 +871,15 @@ static int starcos_store_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
 
 	r = sc_card_ctl(p15card->card, SC_CARDCTL_STARCOS_WRITE_KEY, &tkey);
 	if (r != SC_SUCCESS)
-		return r;
+		goto err;
 	/* store public key in the IPF */
-	return starcos_write_pukey(profile, p15card->card, rsa, kinfo);
+	r = starcos_write_pukey(profile, p15card->card, rsa, kinfo);
+
+err:
+	sc_file_free(tfile);
+	sc_mem_clear(key_buf, sizeof(key_buf));
+	sc_mem_clear(&tkey, sizeof(tkey));
+	return r;
 }
 
 static int starcos_generate_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card,
@@ -835,11 +888,16 @@ static int starcos_generate_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card
 	int r;
 	const sc_acl_entry_t   *acl_entry;
 	sc_file_t              *tfile;
-	sc_starcos_gen_key_data	gendat;
-	sc_pkcs15_prkey_info_t *kinfo = (sc_pkcs15_prkey_info_t *) obj->data;
+	sc_starcos_gen_key_data gendat = {0};
+	sc_pkcs15_prkey_info_t *kinfo;
+
+	if (!obj || !obj->data)
+		return SC_ERROR_INVALID_ARGUMENTS;
 
 	if (obj->type != SC_PKCS15_TYPE_PRKEY_RSA)
 		return SC_ERROR_NOT_SUPPORTED;
+
+	kinfo = (sc_pkcs15_prkey_info_t *)obj->data;
 
 	/* get and verify sopin if necessary */
 	r = sc_profile_get_file(profile, "p15_isf", &tfile);
@@ -873,23 +931,28 @@ static int starcos_generate_key(sc_profile_t *profile, sc_pkcs15_card_t *p15card
 	if (pubkey) {
 		u8 *buf;
 		struct sc_pkcs15_pubkey_rsa *rsa = &pubkey->u.rsa;
-		/* set the modulus */
-		rsa->modulus.data = gendat.modulus;
-		rsa->modulus.len  = kinfo->modulus_length >> 3;
 		/* set the exponent (always 0x10001) */
 		buf = malloc(3);
-		if (!buf)
+		if (!buf) {
+			free(gendat.modulus);
+			gendat.modulus = NULL;
 			return SC_ERROR_OUT_OF_MEMORY;
+		}
 		buf[0] = 0x01;
 		buf[1] = 0x00;
 		buf[2] = 0x01;
 		rsa->exponent.data = buf;
 		rsa->exponent.len  = 3;
+		/* set the modulus */
+		rsa->modulus.data = gendat.modulus;
+		rsa->modulus.len = kinfo->modulus_length >> 3;
 
 		pubkey->algorithm = SC_ALGORITHM_RSA;
-	} else
+	} else {
 		/* free public key */
 		free(gendat.modulus);
+		gendat.modulus = NULL;
+	}
 
 	return SC_SUCCESS;
 }

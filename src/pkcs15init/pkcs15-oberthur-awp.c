@@ -16,7 +16,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  *
  *  best view with tabstop=4
  *
@@ -51,21 +51,21 @@ awp_get_commonName(X509 *x)
    	r = X509_NAME_get_index_by_NID(X509_get_subject_name(x),
 		   NID_commonName, -1);
 	if (r >= 0)   {
-		X509_NAME_ENTRY *ne;
-		ASN1_STRING *a_str;
+		const X509_NAME_ENTRY *ne;
+		const ASN1_STRING *a_str;
 
 		if (!(ne = X509_NAME_get_entry(X509_get_subject_name(x), r)))
 			;
 		else if (!(a_str = X509_NAME_ENTRY_get_data(ne)))
 			;
-		else if (a_str->type == 0x0C)   {
-			ret = malloc(a_str->length + 1);
+		else if (ASN1_STRING_type(a_str) == V_ASN1_UTF8STRING) {
+			ret = malloc(ASN1_STRING_length(a_str) + 1);
 			if (ret)   {
-				memcpy(ret, a_str->data, a_str->length);
-				*(ret + a_str->length) = '\0';
+				memcpy(ret, ASN1_STRING_get0_data(a_str), ASN1_STRING_length(a_str));
+
+				*(ret + ASN1_STRING_length(a_str)) = '\0';
 			}
-		}
-		else    {
+		} else {
 			unsigned char *tmp = NULL;
 
 			r = ASN1_STRING_to_UTF8(&tmp, a_str);
@@ -171,9 +171,8 @@ awp_new_file(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 				ifile->path.value[ifile->path.len-2] |= 0x01;
 			}
 
-			sc_log(ctx, 
-				 "info_file(id:%04X,size:%"SC_FORMAT_LEN_SIZE_T"u,rlen:%"SC_FORMAT_LEN_SIZE_T"u)",
-				 ifile->id, ifile->size, ifile->record_length);
+			sc_log(ctx, "info_file(id:%04X,size:%zu,rlen:%zu)",
+					ifile->id, ifile->size, ifile->record_length);
 			*info_out = ifile;
 		}
 		else   {
@@ -182,9 +181,7 @@ awp_new_file(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 	}
 
 	if (ofile)   {
-		sc_log(ctx, 
-			 "obj file %04X; size %"SC_FORMAT_LEN_SIZE_T"u; ",
-			 ofile->id, ofile->size);
+		sc_log(ctx, "obj file %04X; size %zu; ", ofile->id, ofile->size);
 		if (obj_out)
 			*obj_out = ofile;
 		else
@@ -209,14 +206,14 @@ awp_update_blob(struct sc_context *ctx,
 			return SC_ERROR_OUT_OF_MEMORY;
 		*(pp + *blob_size) = (lv->len >> 8) & 0xFF;
 		*(pp + *blob_size + 1) = lv->len & 0xFF;
-		memcpy(pp + *blob_size + 2, lv->value, (lv->len & 0xFF));
+		memcpy(pp + *blob_size + 2, lv->value, lv->len);
 		*blob_size += 2 + lv->len;
 		break;
 	case TLV_TYPE_LV :
 		if (!(pp = realloc(*blob, *blob_size + 1 + lv->len)))
 			return SC_ERROR_OUT_OF_MEMORY;
 		*(pp + *blob_size) = lv->len & 0xFF;
-		memcpy(pp + *blob_size + 1, lv->value, (lv->len & 0xFF));
+		memcpy(pp + *blob_size + 1, lv->value, lv->len);
 		*blob_size += 1 + lv->len;
 		break;
 	case TLV_TYPE_V :
@@ -277,7 +274,7 @@ awp_create_container_record (struct sc_pkcs15_card *p15card, struct sc_profile *
 	unsigned char *buff = NULL;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,  "container file(file-id:%X,rlen:%"SC_FORMAT_LEN_SIZE_T"u,rcount:%"SC_FORMAT_LEN_SIZE_T"u)",
+	sc_log(ctx, "container file(file-id:%X,rlen:%zu,rcount:%zu)",
 			list_file->id, list_file->record_length, list_file->record_count);
 
 	buff = malloc(list_file->record_length);
@@ -325,14 +322,14 @@ awp_create_container(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 
 	rv = awp_new_file(p15card, profile, COSM_CONTAINER_LIST, 0, &clist, NULL);
 	LOG_TEST_RET(ctx, rv, "Create container failed");
-	sc_log(ctx,  "contaner cfile(rcount:%"SC_FORMAT_LEN_SIZE_T"u,rlength:%"SC_FORMAT_LEN_SIZE_T"u)", clist->record_count, clist->record_length);
+	sc_log(ctx, "container cfile(rcount:%zu,rlength:%zu)", clist->record_count, clist->record_length);
 
 	rv = sc_select_file(p15card->card, &clist->path, &file);
 	LOG_TEST_RET(ctx, rv, "Create container failed: cannot select container's list");
 	file->record_length = clist->record_length;
 
-	sc_log(ctx,  "contaner file(rcount:%"SC_FORMAT_LEN_SIZE_T"u,rlength:%"SC_FORMAT_LEN_SIZE_T"u)", file->record_count, file->record_length);
-	sc_log(ctx,  "Append new record %"SC_FORMAT_LEN_SIZE_T"u for private key", file->record_count + 1);
+	sc_log(ctx, "container file(rcount:%zu,rlength:%zu)", file->record_count, file->record_length);
+	sc_log(ctx, "Append new record %zu for private key", file->record_count + 1);
 
 	rv = awp_create_container_record(p15card, profile, file, acc);
 
@@ -353,10 +350,8 @@ awp_update_container_entry (struct sc_pkcs15_card *p15card, struct sc_profile *p
 	unsigned char *buff = NULL;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, 
-		 "update container entry(type:%X,id %i,rec %"SC_FORMAT_LEN_SIZE_T"u,offs %i",
-		 type, file_id, rec, offs);
-	sc_log(ctx,  "container file(file-id:%X,rlen:%"SC_FORMAT_LEN_SIZE_T"u,rcount:%"SC_FORMAT_LEN_SIZE_T"u)",
+	sc_log(ctx, "update container entry(type:%X,id %i,rec %zu,offs %i", type, file_id, rec, offs);
+	sc_log(ctx, "container file(file-id:%X,rlen:%zu,rcount:%zu)",
 			list_file->id, list_file->record_length, list_file->record_count);
 
 	buff = malloc(list_file->record_length);
@@ -371,7 +366,7 @@ awp_update_container_entry (struct sc_pkcs15_card *p15card, struct sc_profile *p
 	else   {
 		rv = sc_select_file(p15card->card, &list_file->path, NULL);
 		if (!rv)
-			rv = sc_read_record(p15card->card, rec, buff, list_file->record_length, SC_RECORD_BY_REC_NR);
+			rv = sc_read_record(p15card->card, (unsigned int)rec, 0, buff, list_file->record_length, SC_RECORD_BY_REC_NR);
 	}
 	if (rv < 0)   {
 		free(buff);
@@ -415,7 +410,7 @@ awp_update_container_entry (struct sc_pkcs15_card *p15card, struct sc_profile *p
 			rv = sc_append_record(p15card->card, buff, list_file->record_length, SC_RECORD_BY_REC_NR);
 	}
 	else   {
-		rv = sc_update_record(p15card->card, rec, buff, list_file->record_length, SC_RECORD_BY_REC_NR);
+		rv = sc_update_record(p15card->card, (unsigned int)rec, 0, buff, list_file->record_length, SC_RECORD_BY_REC_NR);
 	}
 
 	free(buff);
@@ -431,7 +426,8 @@ awp_update_container(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 	struct sc_file *clist = NULL, *file = NULL;
 	struct sc_path  private_path;
 	int rv = 0;
-	size_t rec, rec_offs;
+	size_t rec;
+	int rec_offs;
 	unsigned char *list = NULL;
 
 	LOG_FUNC_CALLED(ctx);
@@ -447,6 +443,10 @@ awp_update_container(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 	if (rv)
 		goto done;
 	private_path = file->path;
+	if (private_path.len < 2) {
+		rv = SC_ERROR_INVALID_DATA;
+		goto done;
+	}
 	sc_file_free(file), file=NULL;
 
 	rv = awp_new_file(p15card, profile, COSM_CONTAINER_LIST, 0, &clist, NULL);
@@ -477,7 +477,7 @@ awp_update_container(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 	for (rec=0; rec < file->record_count; rec++)   {
 		unsigned char tmp[256];
 
-		rv = sc_read_record(p15card->card, rec + 1, tmp, sizeof(tmp), SC_RECORD_BY_REC_NR);
+		rv = sc_read_record(p15card->card, (unsigned int)rec + 1, 0, tmp, sizeof(tmp), SC_RECORD_BY_REC_NR);
 		if (rv >= AWP_CONTAINER_RECORD_LEN)
 			memcpy(list + rec*AWP_CONTAINER_RECORD_LEN, tmp, AWP_CONTAINER_RECORD_LEN);
 		else
@@ -488,8 +488,8 @@ awp_update_container(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 		for (rec_offs=0; !rv && rec_offs<12; rec_offs+=6)   {
 			int offs;
 
-			sc_log(ctx,  "rec %"SC_FORMAT_LEN_SIZE_T"u; rec_offs %"SC_FORMAT_LEN_SIZE_T"u", rec, rec_offs);
-			offs = rec*AWP_CONTAINER_RECORD_LEN + rec_offs;
+			sc_log(ctx, "rec %zu; rec_offs %d", rec, rec_offs);
+			offs = (int)rec*AWP_CONTAINER_RECORD_LEN + rec_offs;
 			if (*(list + offs + 2))   {
 				unsigned char *buff = NULL;
 				int id_offs;
@@ -508,6 +508,12 @@ awp_update_container(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 					break;
 				}
 
+				if (ff->size < 4) {
+					rv = SC_ERROR_INVALID_DATA;
+					sc_file_free(ff);
+					break;
+				}
+
 				buff = malloc(ff->size);
 				if (!buff)
 					rv = SC_ERROR_OUT_OF_MEMORY;
@@ -518,8 +524,10 @@ awp_update_container(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 						rv = 0;
 						id_offs = 5 + *(buff+3);
 
-						if (key_id->len == *(buff + id_offs) &&
-								!memcmp(key_id->value, buff + id_offs + 1, key_id->len))  {
+						if (id_offs + 1 + key_id->len > ff->size) {
+							rv = SC_ERROR_INVALID_DATA;
+						} else if (key_id->len == *(buff + id_offs) &&
+								!memcmp(key_id->value, buff + id_offs + 1, key_id->len)) {
 							sc_log(ctx,  "found key file friend");
 							if (!rv)
 								rv = awp_update_container_entry(p15card, profile, file, type, obj_id, rec + 1, rec_offs);
@@ -643,6 +651,7 @@ awp_update_object_list(struct sc_pkcs15_card *p15card, struct sc_profile *profil
 	unsigned char *buff = NULL;
 	int rv;
 	unsigned ii;
+	unsigned long flags;
 
 	LOG_FUNC_CALLED(ctx);
 	sc_log(ctx,  "type %i, num %i", type, num);
@@ -722,11 +731,17 @@ awp_update_object_list(struct sc_pkcs15_card *p15card, struct sc_profile *profil
 	if (rv < 0)
 		goto done;
 
-	rv = sc_read_binary(p15card->card, 0, buff, lst_file->size, lst_file->ef_structure);
+	if (lst_file->size < 5) {
+		rv = SC_ERROR_UNKNOWN_DATA_RECEIVED;
+		goto done;
+	}
+
+	flags = lst_file->ef_structure;
+	rv = sc_read_binary(p15card->card, 0, buff, lst_file->size, &flags);
 	if (rv < 0)
 		goto done;
 
-	for (ii=0; ii < lst_file->size; ii+=5)
+	for (ii=0; ii <= lst_file->size-5; ii+=5)
 		if (*(buff + ii) != COSM_LIST_TAG)
 			break;
 	if (ii>=lst_file->size)   {
@@ -734,9 +749,7 @@ awp_update_object_list(struct sc_pkcs15_card *p15card, struct sc_profile *profil
 		goto done;
 	}
 
-	sc_log(ctx, 
-		 "ii %i, rv %i; %X; %"SC_FORMAT_LEN_SIZE_T"u",
-		 ii, rv, file->id, file->size);
+	sc_log(ctx, "ii %i, rv %i; %X; %zu", ii, rv, file->id, file->size);
 	*(buff + ii) = COSM_LIST_TAG;
 	*(buff + ii + 1) = (file->id >> 8) & 0xFF;
 	*(buff + ii + 2) = file->id & 0xFF;
@@ -785,16 +798,14 @@ awp_encode_key_info(struct sc_pkcs15_card *p15card, struct sc_pkcs15_object *obj
 
 	ki->label.value = (unsigned char *)strdup(obj->label);
 	ki->label.len = strlen(obj->label);
-	sc_log(ctx, 
-		 "cosm_encode_key_info() label(%u):%s",
+	sc_log(ctx,
+		 "cosm_encode_key_info() label(%zu):%s",
 		 ki->label.len, ki->label.value);
 
 	/*
 	 * Oberthur saves modulus value without tag and length.
 	 */
-	sc_log(ctx, 
-		 "pubkey->modulus.len %"SC_FORMAT_LEN_SIZE_T"u",
-		 pubkey->modulus.len);
+	sc_log(ctx, "pubkey->modulus.len %zu", pubkey->modulus.len);
 	ki->modulus.value = malloc(pubkey->modulus.len);
 	if (!ki->modulus.value)   {
 		r = SC_ERROR_OUT_OF_MEMORY;
@@ -934,22 +945,24 @@ awp_encode_cert_info(struct sc_pkcs15_card *p15card, struct sc_pkcs15_object *ob
 
 	cert_info = (struct sc_pkcs15_cert_info *)obj->data;
 
-	sc_log(ctx, 
-		 "Encode cert(%s,id:%s,der(%p,%"SC_FORMAT_LEN_SIZE_T"u))",
-		 obj->label, sc_pkcs15_print_id(&cert_info->id),
-		 obj->content.value, obj->content.len);
+	sc_log(ctx, "Encode cert(%s,id:%s,der(%p,%zu))", obj->label, sc_pkcs15_print_id(&cert_info->id),
+			obj->content.value, obj->content.len);
 	memset(&pubkey, 0, sizeof(pubkey));
 
 	ci->label.value = (unsigned char *)strdup(obj->label);
 	ci->label.len = strlen(obj->label);
 
-	mem = BIO_new_mem_buf(obj->content.value, obj->content.len);
-	if (!mem)
+	mem = BIO_new_mem_buf(obj->content.value, (int)obj->content.len);
+	if (!mem) {
+		sc_log_openssl(ctx);
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "AWP encode cert failed: invalid data");
+	}
 
 	x = d2i_X509_bio(mem, NULL);
-	if (!x)
+	if (!x) {
+		sc_log_openssl(ctx);
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "AWP encode cert failed: x509 parse error");
+	}
 
 	buff = OPENSSL_malloc(i2d_X509(x,NULL) + EVP_MAX_MD_SIZE);
 	if (!buff)
@@ -972,6 +985,7 @@ awp_encode_cert_info(struct sc_pkcs15_card *p15card, struct sc_pkcs15_object *ob
 	ptr = buff;
 	r = i2d_X509_NAME(X509_get_subject_name(x),&ptr);
 	if (r<=0) {
+		sc_log_openssl(ctx);
 		r = SC_ERROR_INTERNAL;
 		LOG_TEST_GOTO_ERR(ctx, r, "AWP encode cert failed: cannot get SubjectName");
 	}
@@ -990,6 +1004,7 @@ awp_encode_cert_info(struct sc_pkcs15_card *p15card, struct sc_pkcs15_object *ob
 	ptr = buff;
 	r = i2d_X509_NAME(X509_get_issuer_name(x),&ptr);
 	if (r <= 0) {
+		sc_log_openssl(ctx);
 		r = SC_ERROR_INTERNAL;
 		LOG_TEST_GOTO_ERR(ctx, r, "AWP encode cert failed: cannot get IssuerName");
 	}
@@ -1016,14 +1031,6 @@ awp_encode_cert_info(struct sc_pkcs15_card *p15card, struct sc_pkcs15_object *ob
 	/*
 	 * serial number
 	 */
-#if OPENSSL_VERSION_NUMBER >= 0x10100000L
-	
-	/* TODO the der encoding of a ANS1_INTEGER is a TLV, the original code only as using the 
-	 * i2c_ASN1_INTEGER which is not in OpenSSL 1.1  
-	 * It was adding the tag V_ASN1_INTEGER and the one byte length back in in effect creating
-	 * a DER encoded ASN1_INTEGER
-	 * So we can simplify the code and make compatible with OpenSSL 1.1. This needs to be tested
-	 */
 	ci->serial.len = 0;
 	ci->serial.value = NULL;
 	/* get length */
@@ -1037,29 +1044,7 @@ awp_encode_cert_info(struct sc_pkcs15_card *p15card, struct sc_pkcs15_object *ob
 		ci->serial.len = i2d_ASN1_INTEGER(X509_get_serialNumber(x), &ci->serial.value);
 	}
 	/* if len == 0, and value == NULL, then the cert did not have a serial number.*/
-	sc_log(ctx,  "cert. serial encoded length %i", ci->serial.len);
-
-#else
-	do   {
-		int encoded_len;
-		unsigned char encoded[0x40], *encoded_ptr;
-
-		encoded_ptr = encoded;
-		encoded_len = i2c_ASN1_INTEGER(X509_get_serialNumber(x), &encoded_ptr);
-
-		if (!(ci->serial.value = malloc(encoded_len + 3)))   {
-			r = SC_ERROR_OUT_OF_MEMORY;
-			goto err;
-		}
-
-		memcpy(ci->serial.value + 2, encoded, encoded_len);
-		*(ci->serial.value + 0) = V_ASN1_INTEGER;
-		*(ci->serial.value + 1) = encoded_len;
-		ci->serial.len = encoded_len + 2;
-
-		sc_log(ctx,  "cert. serial encoded length %i", encoded_len);
-	} while (0);
-#endif
+	sc_log(ctx,  "cert. serial encoded length %zu", ci->serial.len);
 
 	ci->x509 = X509_dup(x);
 err:
@@ -1116,10 +1101,8 @@ awp_encode_data_info(struct sc_pkcs15_card *p15card, struct sc_pkcs15_object *ob
 
 	data_info = (struct sc_pkcs15_data_info *)obj->data;
 
-	sc_log(ctx, 
-		 "Encode data(%s,id:%s,der(%p,%"SC_FORMAT_LEN_SIZE_T"u))",
-		 obj->label, sc_pkcs15_print_id(&data_info->id),
-		 obj->content.value, obj->content.len);
+	sc_log(ctx, "Encode data(%s,id:%s,der(%p,%zu))", obj->label, sc_pkcs15_print_id(&data_info->id),
+			obj->content.value, obj->content.len);
 
 	di->flags = 0x0000;
 
@@ -1318,14 +1301,14 @@ awp_update_key_info(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 {
 	struct sc_context *ctx = p15card->card->ctx;
 	struct sc_file *key_file=NULL, *info_file=NULL, *file=NULL;
-	struct awp_key_info ikey;
+	struct awp_key_info ikey = {0};
 	int rv = 0;
-	unsigned char *buf;
+	unsigned char *buf = NULL;
 	size_t buf_len;
 
 	LOG_FUNC_CALLED(ctx);
 
-    	rv = awp_new_file(p15card, profile, SC_PKCS15_TYPE_PRKEY_RSA, prvkey_id & 0xFF, &info_file, &key_file);
+	rv = awp_new_file(p15card, profile, SC_PKCS15_TYPE_PRKEY_RSA, prvkey_id & 0xFF, &info_file, &key_file);
 	LOG_TEST_RET(ctx, rv, "AWP update key info failed: instantiation error");
 	sc_log(ctx,  "key id %X; info id%X", key_file->id, info_file->id);
 
@@ -1342,8 +1325,11 @@ awp_update_key_info(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 	}
 
 	buf = calloc(1,file->size);
-	if (!buf)
-		LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "AWP update key info failed: allocation error");
+	if (!buf) {
+		rv = SC_ERROR_OUT_OF_MEMORY;
+		sc_log(ctx, "AWP update key info failed: allocation error");
+		goto done;
+	}
 
 	rv = sc_read_binary(p15card->card, 0, buf, file->size, 0);
 	if (rv < 0)    {
@@ -1352,17 +1338,18 @@ awp_update_key_info(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 	}
 	buf_len = rv;
 
-	memset(&ikey, 0, sizeof(ikey));
 	rv = awp_parse_key_info(ctx, buf, buf_len, &ikey);
 	if (rv < 0)   {
 		sc_log(ctx,  "AWP update key info failed: parse key info error");
 		goto done;
 	}
-	free(buf);
 
 	rv = awp_set_key_info(p15card, profile, info_file, &ikey, ci);
-	LOG_TEST_RET(ctx, rv, "AWP update key info failed: set key info error");
+	if (rv < 0)
+		sc_log(ctx, "AWP update key info failed: set key info error");
 done:
+	free(buf);
+	awp_free_key_info(&ikey);
 	sc_file_free(file);
 	sc_file_free(key_file);
 	sc_file_free(info_file);
@@ -1387,14 +1374,15 @@ awp_update_df_create_cert(struct sc_pkcs15_card *p15card, struct sc_profile *pro
 
 	der = obj->content;
 	path = ((struct sc_pkcs15_cert_info *)obj->data)->path;
+	if (path.len < 2)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid path length");
 	obj_id = (path.value[path.len-1] & 0xFF) + (path.value[path.len-2] & 0xFF) * 0x100;
 
 	rv = awp_new_file(p15card, profile, SC_PKCS15_TYPE_CERT_X509, obj_id & 0xFF, &info_file, &obj_file);
 	LOG_TEST_RET(ctx, rv, "COSM new file error");
 
 	memset(&icert, 0, sizeof(icert));
-	sc_log(ctx, 
-		 "Cert Der(%p,%"SC_FORMAT_LEN_SIZE_T"u)", der.value, der.len);
+	sc_log(ctx, "Cert Der(%p,%zu)", der.value, der.len);
 	rv = awp_encode_cert_info(p15card, obj, &icert);
 	SC_TEST_GOTO_ERR(ctx, SC_LOG_DEBUG_VERBOSE, rv, "'Create Cert' update DF failed: cannot encode info");
 
@@ -1407,7 +1395,7 @@ awp_update_df_create_cert(struct sc_pkcs15_card *p15card, struct sc_profile *pro
 	rv = awp_update_container(p15card, profile, SC_PKCS15_TYPE_CERT_X509, &icert.id, obj_id, &prvkey_id);
 	SC_TEST_GOTO_ERR(ctx, SC_LOG_DEBUG_VERBOSE, rv, "'Create Cert' update DF failed: cannot update container");
 
-	sc_log(ctx,  "PrvKeyID:%04X", prvkey_id);
+	sc_log(ctx, "PrvKeyID:%04X", prvkey_id);
 
 	if (prvkey_id)
 		rv = awp_update_key_info(p15card, profile, prvkey_id, &icert);
@@ -1450,16 +1438,21 @@ awp_update_df_create_prvkey(struct sc_pkcs15_card *p15card, struct sc_profile *p
 
 	memset(&cc, 0, sizeof(cc));
 	path = key_info->path;
+	if (path.len < 2)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid private key path");
 	cc.prkey_id = (path.value[path.len-1] & 0xFF) + (path.value[path.len-2] & 0xFF) * 0x100;
 
 	rv = sc_pkcs15_find_cert_by_id(p15card, &key_info->id, &cert_obj);
 	if (!rv)   {
 		struct sc_pkcs15_cert_info *cert_info = (struct sc_pkcs15_cert_info *) cert_obj->data;
+		int private_obj = cert_obj->flags & SC_PKCS15_CO_FLAG_PRIVATE;
 
 		path = cert_info->path;
+		if (path.len < 2)
+			LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid cert path");
 		cc.cert_id = (path.value[path.len-1] & 0xFF) + (path.value[path.len-2] & 0xFF) * 0x100;
 
-		rv = sc_pkcs15_read_certificate(p15card, cert_info, &p15cert);
+		rv = sc_pkcs15_read_certificate(p15card, cert_info, private_obj, &p15cert);
 		SC_TEST_GOTO_ERR(ctx, SC_LOG_DEBUG_VERBOSE, rv, "AWP 'update private key' DF failed:  cannot get certificate");
 
 		rv = sc_pkcs15_allocate_object_content(ctx, cert_obj, p15cert->data.value, p15cert->data.len);
@@ -1474,7 +1467,11 @@ awp_update_df_create_prvkey(struct sc_pkcs15_card *p15card, struct sc_profile *p
 
 	rv = sc_pkcs15_find_pubkey_by_id(p15card, &key_info->id, &pubkey_obj);
 	if (!rv)   {
-		path = ((struct sc_pkcs15_cert_info *)pubkey_obj->data)->path;
+		path = ((struct sc_pkcs15_pubkey_info *)pubkey_obj->data)->path;
+		if (path.len < 2 || path.len > sizeof(path.value)) {
+			rv = SC_ERROR_INVALID_DATA;
+			goto err;
+		}
 		cc.pubkey_id = (path.value[path.len-1] & 0xFF) + (path.value[path.len-2] & 0xFF) * 0x100;
 	}
 
@@ -1482,8 +1479,7 @@ awp_update_df_create_prvkey(struct sc_pkcs15_card *p15card, struct sc_profile *p
 	SC_TEST_GOTO_ERR(ctx, SC_LOG_DEBUG_VERBOSE, rv, "New private key info file error");
 
 	pubkey.algorithm = SC_ALGORITHM_RSA;
-	sc_log(ctx, 
-		 "PrKey Der(%p,%"SC_FORMAT_LEN_SIZE_T"u)", der.value, der.len);
+	sc_log(ctx, "PrKey Der(%p,%zu)", der.value, der.len);
 	rv = sc_pkcs15_decode_pubkey(ctx, &pubkey, der.value, der.len);
 	SC_TEST_GOTO_ERR(ctx, SC_LOG_DEBUG_VERBOSE, rv, "AWP 'update private key' DF failed: decode public key error");
 
@@ -1528,6 +1524,8 @@ awp_update_df_create_pubkey(struct sc_pkcs15_card *p15card, struct sc_profile *p
 
 	path = ((struct sc_pkcs15_pubkey_info *)obj->data)->path;
 	der = obj->content;
+	if (path.len < 2)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid path length");
 	index = path.value[path.len-1] & 0xFF;
 	obj_id = (path.value[path.len-1] & 0xFF) + (path.value[path.len-2] & 0xFF) * 0x100;
 
@@ -1537,8 +1535,7 @@ awp_update_df_create_pubkey(struct sc_pkcs15_card *p15card, struct sc_profile *p
 	SC_TEST_GOTO_ERR(ctx, SC_LOG_DEBUG_VERBOSE, rv, "New public key info file error");
 
 	pubkey.algorithm = SC_ALGORITHM_RSA;
-	sc_log(ctx, 
-		 "PrKey Der(%p,%"SC_FORMAT_LEN_SIZE_T"u)", der.value, der.len);
+	sc_log(ctx, "PrKey Der(%p,%zu)", der.value, der.len);
 	rv = sc_pkcs15_decode_pubkey(ctx, &pubkey, der.value, der.len);
 	SC_TEST_GOTO_ERR(ctx, SC_LOG_DEBUG_VERBOSE, rv, "AWP 'update public key' DF failed: decode public key error");
 
@@ -1576,6 +1573,8 @@ awp_update_df_create_data(struct sc_pkcs15_card *p15card, struct sc_profile *pro
 	memset(&idata, 0, sizeof(idata));
 
 	path = ((struct sc_pkcs15_data_info *)obj->data)->path;
+	if (path.len < 2)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid path length");
 	obj_id = (path.value[path.len-1] & 0xFF) + (path.value[path.len-2] & 0xFF) * 0x100;
 
 	rv = awp_new_file(p15card, profile, obj_type, obj_id & 0xFF, &info_file, &obj_file);
@@ -1648,19 +1647,19 @@ awp_delete_from_container(struct sc_pkcs15_card *p15card,
 	sc_log(ctx,  "update container entry (type:%X,file-id:%X)", type, file_id);
 
 	rv = awp_new_file(p15card, profile, COSM_CONTAINER_LIST, 0, &clist, NULL);
-	LOG_TEST_RET(ctx, rv, "AWP update contaner entry: cannot get allocate AWP file");
+	LOG_TEST_RET(ctx, rv, "AWP update container entry: cannot get allocate AWP file");
 
 	rv = sc_select_file(p15card->card, &clist->path, &file);
-	LOG_TEST_RET(ctx, rv, "AWP update contaner entry: cannot select container list file");
+	LOG_TEST_RET(ctx, rv, "AWP update container entry: cannot select container list file");
 
 	buff = malloc(file->record_length);
 	if (!buff)
 		LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "AWP update container entry: allocation error");
 
 	for (rec = 1; rec <= (unsigned)file->record_count; rec++)   {
-		rv = sc_read_record(p15card->card, rec, buff, file->record_length, SC_RECORD_BY_REC_NR);
+		rv = sc_read_record(p15card->card, rec, 0, buff, file->record_length, SC_RECORD_BY_REC_NR);
 		if (rv < 0)   {
-			sc_log(ctx,  "AWP update contaner entry: read record error %i", rv);
+			sc_log(ctx,  "AWP update container entry: read record error %i", rv);
 			break;
 		}
 		rec_len = rv;
@@ -1679,26 +1678,26 @@ awp_delete_from_container(struct sc_pkcs15_card *p15card,
 		if (!memcmp(buff,"\0\0\0\0\0\0\0\0\0\0\0\0",12))   {
 			rv = sc_pkcs15init_authenticate(profile, p15card, file, SC_AC_OP_ERASE);
 			if (rv < 0)   {
-				sc_log(ctx,  "AWP update contaner entry: 'erase' authentication error %i", rv);
+				sc_log(ctx,  "AWP update container entry: 'erase' authentication error %i", rv);
 				break;
 			}
 
 			rv = sc_delete_record(p15card->card, rec);
 			if (rv < 0)   {
-				sc_log(ctx,  "AWP update contaner entry: delete record error %i", rv);
+				sc_log(ctx,  "AWP update container entry: delete record error %i", rv);
 				break;
 			}
 		}
 		else   {
 			rv = sc_pkcs15init_authenticate(profile, p15card, file, SC_AC_OP_UPDATE);
 			if (rv < 0)   {
-				sc_log(ctx,  "AWP update contaner entry: 'update' authentication error %i", rv);
+				sc_log(ctx,  "AWP update container entry: 'update' authentication error %i", rv);
 				break;
 			}
 
-			rv = sc_update_record(p15card->card, rec, buff, rec_len, SC_RECORD_BY_REC_NR);
+			rv = sc_update_record(p15card->card, rec, 0, buff, rec_len, SC_RECORD_BY_REC_NR);
 			if (rv < 0)   {
-				sc_log(ctx,  "AWP update contaner entry: update record error %i", rv);
+				sc_log(ctx,  "AWP update container entry: update record error %i", rv);
 				break;
 			}
 		}
@@ -1803,6 +1802,8 @@ awp_update_df_delete_cert(struct sc_pkcs15_card *p15card, struct sc_profile *pro
 	LOG_FUNC_CALLED(ctx);
 
 	path = ((struct sc_pkcs15_cert_info *) obj->data)->path;
+	if (path.len < 2)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid path length");
 	file_id = path.value[path.len-2] * 0x100 + path.value[path.len-1];
 	sc_log(ctx,  "file-id:%X", file_id);
 
@@ -1811,6 +1812,7 @@ awp_update_df_delete_cert(struct sc_pkcs15_card *p15card, struct sc_profile *pro
 	sc_log(ctx,  "info file-id:%X", info_file->id);
 
 	rv = cosm_delete_file(p15card, profile, info_file);
+	sc_file_free(info_file);
 	if (rv != SC_ERROR_FILE_NOT_FOUND)
 		LOG_TEST_RET(ctx, rv, "AWP 'delete cert' update DF failed: delete info file error");
 
@@ -1837,6 +1839,8 @@ awp_update_df_delete_prvkey(struct sc_pkcs15_card *p15card, struct sc_profile *p
 	LOG_FUNC_CALLED(ctx);
 
 	path = ((struct sc_pkcs15_prkey_info *) obj->data)->path;
+	if (path.len < 2)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid path length");
 	file_id = path.value[path.len-2] * 0x100 + path.value[path.len-1];
 	sc_log(ctx,  "file-id:%X", file_id);
 
@@ -1845,6 +1849,7 @@ awp_update_df_delete_prvkey(struct sc_pkcs15_card *p15card, struct sc_profile *p
 	sc_log(ctx,  "info file-id:%X", info_file->id);
 
 	rv = cosm_delete_file(p15card, profile, info_file);
+	sc_file_free(info_file);
 	if (rv != SC_ERROR_FILE_NOT_FOUND)
 		LOG_TEST_RET(ctx, rv, "AWP 'delete prkey' update DF failed: delete info file error");
 
@@ -1871,6 +1876,8 @@ awp_update_df_delete_pubkey(struct sc_pkcs15_card *p15card, struct sc_profile *p
 	LOG_FUNC_CALLED(ctx);
 
 	path = ((struct sc_pkcs15_pubkey_info *) obj->data)->path;
+	if (path.len < 2)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid path length");
 	file_id = path.value[path.len-2] * 0x100 + path.value[path.len-1];
 	sc_log(ctx,  "file-id:%X", file_id);
 
@@ -1879,6 +1886,7 @@ awp_update_df_delete_pubkey(struct sc_pkcs15_card *p15card, struct sc_profile *p
 	sc_log(ctx,  "info file-id:%X", info_file->id);
 
 	rv = cosm_delete_file(p15card, profile, info_file);
+	sc_file_free(info_file);
 	if (rv != SC_ERROR_FILE_NOT_FOUND)
 		LOG_TEST_RET(ctx, rv, "AWP 'delete pubkey' update DF failed: delete info file error");
 
@@ -1905,6 +1913,8 @@ awp_update_df_delete_data(struct sc_pkcs15_card *p15card, struct sc_profile *pro
 	LOG_FUNC_CALLED(ctx);
 
 	path = ((struct sc_pkcs15_data_info *) obj->data)->path;
+	if (path.len < 2)
+		LOG_TEST_RET(ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid path length");
 	file_id = path.value[path.len-2] * 0x100 + path.value[path.len-1];
 	sc_log(ctx,  "file-id:%X", file_id);
 
@@ -1913,6 +1923,7 @@ awp_update_df_delete_data(struct sc_pkcs15_card *p15card, struct sc_profile *pro
 	sc_log(ctx,  "info file-id:%X", info_file->id);
 
 	rv = cosm_delete_file(p15card, profile, info_file);
+	sc_file_free(info_file);
 	if (rv != SC_ERROR_FILE_NOT_FOUND)
 		LOG_TEST_RET(ctx, rv, "AWP 'delete DATA' update DF failed: delete info file error");
 

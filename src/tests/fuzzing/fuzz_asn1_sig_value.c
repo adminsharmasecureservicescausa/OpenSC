@@ -13,10 +13,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -38,6 +38,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size)
         if (p) {
             out = p;
             outlen = Size*2;
+        } else {
+            return 0;
         }
     }
 
@@ -45,6 +47,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size)
         unsigned char *p = realloc(in, Size);
         if (p) {
             in = p;
+            inlen = Size;
+        } else {
+            return 0;
         }
     }
     memcpy(in, Data, Size);

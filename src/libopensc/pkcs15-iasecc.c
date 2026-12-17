@@ -18,10 +18,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -51,24 +51,37 @@ _iasecc_md_update_keyinfo(struct sc_pkcs15_card *p15card, struct sc_pkcs15_objec
 	struct sc_pkcs15_id id;
 	int rv, offs;
 	unsigned flags;
+	int private_obj;
 
 	LOG_FUNC_CALLED(ctx);
 
 	if (!dobj)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
 
-	rv = sc_pkcs15_read_data_object(p15card, (struct sc_pkcs15_data_info *)dobj->data, &ddata);
+	private_obj = dobj->flags & SC_PKCS15_CO_FLAG_PRIVATE;
+	rv = sc_pkcs15_read_data_object(p15card, (struct sc_pkcs15_data_info *)dobj->data, private_obj, &ddata);
 	LOG_TEST_RET(ctx, rv, "Failed to read container DATA object data");
 
+	/* [0] = 0x01
+	 * [1] = length
+	 * [2 .. 2 + length] = ID
+	 * [2 + length] = 0x02
+	 * [2 + length + 1] = 0x01
+	 * [3 + length + 2] = flags
+	 */
 	offs = 0;
-	if (*(ddata->data + offs++) != 0x01)   {
+	if (ddata->data_len < 2 || *(ddata->data + offs++) != 0x01)   {
 		sc_pkcs15_free_data_object(ddata);
 		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_DATA);
 	}
 
 	id.len = *(ddata->data + offs++);
+	if (id.len > sizeof(id.value) || ddata->data_len < offs + id.len + 3) {
+		sc_pkcs15_free_data_object(ddata);
+		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_DATA);
+	}
 	memcpy(id.value, ddata->data + offs, id.len);
-	offs += (int) id.len;
+	offs += (int)id.len;
 
 	if (*(ddata->data + offs++) != 0x02)  {
 		sc_pkcs15_free_data_object(ddata);
@@ -184,13 +197,14 @@ _iasecc_parse_df(struct sc_pkcs15_card *p15card, struct sc_pkcs15_df *df)
 	count = rv;
 	for(ii=0; ii<count; ii++)   {
 		struct sc_pkcs15_data_info *dinfo = (struct sc_pkcs15_data_info *)dobjs[ii]->data;
+		int private_obj = dobjs[ii]->flags & SC_PKCS15_CO_FLAG_PRIVATE;
 
 		if (strcmp(dinfo->app_label, IASECC_GEMALTO_MD_APPLICATION_NAME))
 			continue;
 
 		if (!strcmp(dobjs[ii]->label, IASECC_GEMALTO_MD_DEFAULT_CONT_LABEL))   {
-			rv = sc_pkcs15_read_data_object(p15card, (struct sc_pkcs15_data_info *)dobjs[ii]->data, &default_guid);
-			LOG_TEST_RET(ctx, rv, "Failed to read 'default container' DATA object data");
+			rv = sc_pkcs15_read_data_object(p15card, (struct sc_pkcs15_data_info *)dobjs[ii]->data, private_obj, &default_guid);
+			LOG_TEST_GOTO_ERR(ctx, rv, "Failed to read 'default container' DATA object data");
 			break;
 		}
 	}
@@ -211,9 +225,10 @@ _iasecc_parse_df(struct sc_pkcs15_card *p15card, struct sc_pkcs15_df *df)
 					default_cont = 1;
 
 		rv = _iasecc_md_update_keyinfo(p15card, dobjs[ii], default_cont);
-		LOG_TEST_RET(ctx, rv, "Cannot update key MD info");
+		LOG_TEST_GOTO_ERR(ctx, rv, "Cannot update key MD info");
 	}
 
+err:
 	sc_pkcs15_free_data_object(default_guid);
 
 	LOG_FUNC_RETURN(ctx, rv);

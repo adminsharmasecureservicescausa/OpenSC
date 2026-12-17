@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  *
  * Random notes
  *  -	the "key" command should go away, it's obsolete
@@ -34,7 +34,6 @@
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
-#include <assert.h>
 #include <stdlib.h>
 
 #ifdef _WIN32
@@ -43,16 +42,19 @@
 #endif
 
 #include "common/compat_strlcpy.h"
-#include "scconf/scconf.h"
+#include "common/libscdl.h"
 #include "libopensc/log.h"
 #include "libopensc/pkcs15.h"
 #include "pkcs15-init.h"
 #include "profile.h"
+#include "scconf/scconf.h"
 
 #define DEF_PRKEY_RSA_ACCESS	0x1D
 #define DEF_PUBKEY_ACCESS	0x12
 
 #define TEMPLATE_FILEID_MIN_DIFF	0x20
+
+#define WORD_SIZE	64
 
 /*
 #define DEBUG_PROFILE
@@ -259,8 +261,9 @@ static struct auth_info *	new_key(struct sc_profile *,
 				unsigned int, unsigned int);
 static void		set_pin_defaults(struct sc_profile *,
 				struct pin_info *);
-static void		new_macro(sc_profile_t *, const char *, scconf_list *);
+static int		new_macro(sc_profile_t *, const char *, scconf_list *);
 static sc_macro_t *	find_macro(sc_profile_t *, const char *);
+static int		is_macro_character(char c);
 
 static sc_file_t *
 init_file(unsigned int type)
@@ -341,7 +344,7 @@ sc_profile_load(struct sc_profile *profile, const char *filename)
 	if (!profile_dir) {
 #ifdef _WIN32
 		temp_len = PATH_MAX - 1;
-		res = sc_ctx_win32_get_config_value(NULL, "ProfileDir", "Software\\OpenSC Project\\OpenSC",
+		res = sc_ctx_win32_get_config_value(NULL, "ProfileDir", "Software\\" OPENSC_VS_FF_COMPANY_NAME "\\OpenSC" OPENSC_ARCH_SUFFIX,
 				temp_path, &temp_len);
 		if (res)
 			LOG_FUNC_RETURN(ctx, res);
@@ -354,10 +357,12 @@ sc_profile_load(struct sc_profile *profile, const char *filename)
 	sc_log(ctx, "Using profile directory '%s'.", profile_dir);
 
 #ifdef _WIN32
-	snprintf(path, sizeof(path), "%s\\%s.%s", profile_dir, filename, SC_PKCS15_PROFILE_SUFFIX);
+	res = snprintf(path, sizeof(path), "%s\\%s.%s", profile_dir, filename, SC_PKCS15_PROFILE_SUFFIX);
 #else /* _WIN32 */
-	snprintf(path, sizeof(path), "%s/%s.%s", profile_dir, filename, SC_PKCS15_PROFILE_SUFFIX);
+	res = snprintf(path, sizeof(path), "%s/%s.%s", profile_dir, filename, SC_PKCS15_PROFILE_SUFFIX);
 #endif /* _WIN32 */
+	if (res < 0 || (size_t)res >= sizeof(path))
+		LOG_FUNC_RETURN(ctx, SC_ERROR_BUFFER_TOO_SMALL);
 
 	sc_log(ctx, "Trying profile file %s", path);
 
@@ -489,6 +494,10 @@ sc_profile_free(struct sc_profile *profile)
 
 	if (profile->p15_spec)
 		sc_pkcs15_card_free(profile->p15_spec);
+
+	if (profile->dll)
+		sc_dlclose(profile->dll);
+
 	free(profile);
 }
 
@@ -589,8 +598,7 @@ sc_profile_get_file_instance(struct sc_profile *profile, const char *name,
 		if (r < 0)
 			sc_file_free(file);
 		LOG_TEST_RET(ctx, r, "Profile error: cannot add BSO file");
-	}
-	else if (file->path.len)   {
+	} else if (file->path.len >= 2) {
 		file->path.value[file->path.len - 2] = (file->id >> 8) & 0xFF;
 		file->path.value[file->path.len - 1] = file->id & 0xFF;
 
@@ -598,6 +606,9 @@ sc_profile_get_file_instance(struct sc_profile *profile, const char *name,
 		if (r < 0)
 			sc_file_free(file);
 		LOG_TEST_RET(ctx, r, "Profile error: cannot add file");
+	} else if (file->path.len != 0) {
+		sc_file_free(file);
+		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
 	}
 
 	if (ret)
@@ -644,10 +655,11 @@ sc_profile_add_file(sc_profile_t *profile, const char *name, sc_file_t *file)
 	LOG_FUNC_CALLED(ctx);
 	if (!path.len)   {
 		parent = profile->df_info;
-		        }
-        else   {
+	} else if (path.len >= 2) {
 		path.len -= 2;
 		parent = sc_profile_find_file_by_path(profile, &path);
+	} else {
+		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
 	}
 	if (!parent)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_FILE_NOT_FOUND);
@@ -713,7 +725,8 @@ sc_profile_instantiate_template(sc_profile_t *profile,
 	/* This loop relies on the fact that new files are always
 	 * appended to the list, after the parent files they refer to
 	 */
-	assert(base_file->instance);
+	if (base_file->instance == NULL)
+		return SC_ERROR_INTERNAL;
 	for (fi = tmpl->ef_list; fi; fi = fi->next) {
 		struct file_info	*parent, *instance;
 		unsigned int	skew = 0;
@@ -985,6 +998,10 @@ do_key_value(struct state *cur, int argc, char **argv)
 	if (key[0] == '=') {
 		++key;
 		key_len = strlen(key);
+		if (key_len > sizeof(keybuf)) {
+		    parse_error(cur, "Key value too long (%zu > %zu)\n", key_len, sizeof(keybuf));
+		    return 1;
+		}
 		memcpy(keybuf, key, key_len);
 	} else {
 		key_len = sizeof(keybuf);
@@ -1266,7 +1283,8 @@ new_file(struct state *cur, const char *name, unsigned int type)
 		profile->df[df_type] = file;
 		free_file = 1;
 	}
-	assert(file);
+	if (!file)
+		return NULL;
 	if (file->type != type) {
 		parse_error(cur, "inconsistent file type (should be %s)",
 			file->type == SC_FILE_TYPE_DF
@@ -1469,7 +1487,7 @@ do_aid(struct state *cur, int argc, char **argv)
 {
 	struct sc_file	*file = NULL;
 	const char	*name = argv[0];
-	unsigned int	len;
+	size_t len;
 	int		res = 0;
 
 	if (!cur->file) {
@@ -1499,7 +1517,7 @@ do_exclusive_aid(struct state *cur, int argc, char **argv)
 {
 	struct sc_file	*file = NULL;
 	const char	*name = argv[0];
-	unsigned int	len;
+	size_t len;
 	int		res = 0;
 
 	if (!cur->file) {
@@ -1575,7 +1593,10 @@ do_acl(struct state *cur, int argc, char **argv)
 	while (argc--) {
 		unsigned int	op, method, id;
 
+		if (strlen(*argv) >= sizeof(oper))
+			goto bad;
 		strlcpy(oper, *argv++, sizeof(oper));
+
 		if ((what = strchr(oper, '=')) == NULL)
 			goto bad;
 		*what++ = '\0';
@@ -1694,6 +1715,7 @@ static void set_pin_defaults(struct sc_profile *profile, struct pin_info *pi)
 static int
 do_pin_file(struct state *cur, int argc, char **argv)
 {
+	free(cur->pin->file_name);
 	cur->pin->file_name = strdup(argv[0]);
 	return 0;
 }
@@ -1803,7 +1825,7 @@ do_pin_storedlength(struct state *cur, int argc, char **argv)
 static int
 do_pin_flags(struct state *cur, int argc, char **argv)
 {
-	unsigned int	flags;
+	unsigned int flags = 0;
 	int		i, r;
 
 	if (cur->pin->pin.auth_type != SC_PKCS15_PIN_AUTH_TYPE_PIN)
@@ -1825,35 +1847,55 @@ process_macros(struct state *cur, struct block *info,
 {
 	scconf_item	*item;
 	const char	*name;
+	int		 r;
 
 	for (item = blk->items; item; item = item->next) {
+		char *s = item->key;
 		name = item->key;
 		if (item->type != SCCONF_ITEM_TYPE_VALUE || !name)
 			continue;
+
+		/* make sure the macro name consist only of allowed characters.
+		 * This is not guaranteed by the tokenizer */
+		while (is_macro_character(*s)) {
+			s++;
+		}
+		if (*s != '\0') {
+#ifdef DEBUG_PROFILE
+			printf("Invalid macro name %s\n", name);
+#endif
+			return SC_ERROR_SYNTAX_ERROR;
+		}
 #ifdef DEBUG_PROFILE
 		printf("Defining %s\n", name);
 #endif
-		new_macro(cur->profile, name, item->value.list);
+		r = new_macro(cur->profile, name, item->value.list);
+		if (r != SC_SUCCESS)
+			return r;
 	}
 
-	return 0;
+	return SC_SUCCESS;
 }
 
-static void
+static int
 new_macro(sc_profile_t *profile, const char *name, scconf_list *value)
 {
 	sc_macro_t	*mac;
 
+	if (!profile || !name || !value)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	if ((mac = find_macro(profile, name)) == NULL) {
 		mac = calloc(1, sizeof(*mac));
 		if (mac == NULL)
-			return;
+			return SC_ERROR_OUT_OF_MEMORY;
 		mac->name = strdup(name);
 		mac->next = profile->macro_list;
 		profile->macro_list = mac;
 	}
 
 	mac->value = value;
+	return SC_SUCCESS;
 }
 
 static sc_macro_t *
@@ -1975,12 +2017,77 @@ static struct block	root_ops = {
 };
 
 static int
+is_macro_character(char c)
+{
+	if (isalnum(c) || c == '-' || c == '_')
+		return 1;
+	return 0;
+}
+
+static int
+get_inner_word(const char *str, char word[WORD_SIZE])
+{
+	const char *inner = NULL;
+	size_t len = 0;
+
+	inner = str;
+
+	while (is_macro_character(*inner)) {
+		inner++;
+		len++;
+	}
+	if (len >= WORD_SIZE)
+		return 1;
+	memcpy(word, str, len);
+	word[len] = '\0';
+	return 0;
+}
+
+/*
+ * Checks for a reference loop for macro named start_name in macro definitions.
+ * Function returns 1 if a reference loop is detected, 0 otherwise.
+ */
+static int
+check_macro_reference_loop(const char *start_name, sc_macro_t *macro, sc_profile_t *profile, int depth)
+{
+	scconf_list *value;
+	const char *name = NULL;
+	sc_macro_t	*m;
+	char word[WORD_SIZE];
+
+	if (!start_name || !macro || !profile || depth == 16)
+		return 1;
+
+	/* For some reason, the macro value is a list where we need to check for references */
+	for (value = macro->value; value != NULL; value = value->next) {
+		/* Find name in macro value */
+		char *macro_value = value->data;
+		if (!(name = strchr(macro_value, '$')))
+			continue;
+		/* Extract the macro name from the string */
+		if (get_inner_word(name + 1, word))
+			return 1;
+		/* Find whether name corresponds to some other macro */
+		if (!(m = find_macro(profile, word)))
+			continue;
+		/* Check for loop */
+		if (!strcmp(m->name, start_name))
+			return 1;
+		/* Reference loop was found to the original macro name */
+		if (check_macro_reference_loop(start_name, m, profile, depth + 1) == 1) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int
 build_argv(struct state *cur, const char *cmdname,
 		scconf_list *list, char **argv, unsigned int max)
 {
 	unsigned int	argc;
 	const char	*str;
-	sc_macro_t	*mac;
+	sc_macro_t	*macro;
 	int		r;
 
 	for (argc = 0; list; list = list->next) {
@@ -1991,31 +2098,48 @@ build_argv(struct state *cur, const char *cmdname,
 
 		str = list->data;
 		if (str[0] != '$') {
+			/* When str contains macro inside, macro reference loop needs to be checked */
+			const char *macro_name = NULL;
+			if ((macro_name = strchr(str, '$'))) {
+				/* Macro does not have to start at the first position */
+				char word[WORD_SIZE];
+				if (get_inner_word(macro_name + 1, word) != 0) {
+					return SC_ERROR_SYNTAX_ERROR;
+				}
+				if ((macro = find_macro(cur->profile, word))
+				    && check_macro_reference_loop(macro->name, macro, cur->profile, 0)) {
+					return SC_ERROR_SYNTAX_ERROR;
+				}
+			}
+
 			argv[argc++] = list->data;
 			continue;
 		}
 
 		/* Expand macro reference */
-		if (!(mac = find_macro(cur->profile, str + 1))) {
+		if (!(macro = find_macro(cur->profile, str + 1))) {
 			parse_error(cur, "%s: unknown macro \"%s\"",
 					cmdname, str);
 			return SC_ERROR_SYNTAX_ERROR;
 		}
 
-		if (list == mac->value) {
+		if (list == macro->value) {
+			return SC_ERROR_SYNTAX_ERROR;
+		}
+		if (check_macro_reference_loop(macro->name, macro, cur->profile, 0)) {
 			return SC_ERROR_SYNTAX_ERROR;
 		}
 #ifdef DEBUG_PROFILE
 		{
 			scconf_list *list;
 
-			printf("Expanding macro %s:", mac->name);
-			for (list = mac->value; list; list = list->next)
+			printf("Expanding macro %s:", macro->name);
+			for (list = macro->value; list; list = list->next)
 				printf(" %s", list->data);
 			printf("\n");
 		}
 #endif
-		r = build_argv(cur, cmdname, mac->value,
+		r = build_argv(cur, cmdname, macro->value,
 				argv + argc, max - argc);
 		if (r < 0)
 			return r;
@@ -2141,7 +2265,7 @@ sc_profile_find_file(struct sc_profile *pro,
 		const sc_path_t *path, const char *name)
 {
 	struct file_info	*fi;
-	unsigned int		len;
+	size_t				len;
 	const u8			*value;
 
 	value = path ? path->value : (const u8*) "";
@@ -2248,6 +2372,9 @@ get_authid(struct state *cur, const char *value,
 		return get_uint(cur, value, type);
 	}
 
+	if (strlen(value) >= sizeof(temp))
+		return 1;
+
 	n = strcspn(value, "0123456789x");
 	strlcpy(temp, value, (sizeof(temp) > n) ? n + 1 : sizeof(temp));
 
@@ -2263,17 +2390,23 @@ static int
 get_uint(struct state *cur, const char *value, unsigned int *vp)
 {
 	char	*ep;
+	unsigned long tmp;
 
 	if (strstr(value, "0x") == value)
-		*vp = strtoul(value + 2, &ep, 16);
+		tmp = strtoul(value + 2, &ep, 16);
 	else if (strstr(value, "x") == value)
-		*vp = strtoul(value + 1, &ep, 16);
+		tmp = strtoul(value + 1, &ep, 16);
 	else
-		*vp = strtoul(value, &ep, 0);
+		tmp = strtoul(value, &ep, 0);
 	if (*ep != '\0') {
 		parse_error(cur, "invalid integer argument \"%s\"\n", value);
 		return 1;
 	}
+	if (tmp > INT_MAX) {
+		parse_error(cur, "the number \"%s\" is too large\n", value);
+		return 1;
+	}
+	*vp = (int)tmp;
 	return 0;
 }
 
@@ -2344,7 +2477,7 @@ struct num_exp_ctx {
 	jmp_buf		error;
 
 	int		j;
-	char		word[64];
+	char		word[WORD_SIZE];
 
 	char *		unget;
 	char *		str;
@@ -2352,7 +2485,7 @@ struct num_exp_ctx {
 	char **		argv;
 };
 
-static void	expr_eval(struct num_exp_ctx *, unsigned int *, unsigned int);
+static void	expr_eval(struct num_exp_ctx *, unsigned int *, unsigned int, int);
 
 static void
 expr_fail(struct num_exp_ctx *ctx)
@@ -2401,7 +2534,7 @@ __expr_get(struct num_exp_ctx *ctx, int eof_okay)
 	}
 	else if (*s == '$') {
 		expr_put(ctx, *s++);
-		while (isalnum((unsigned char)*s) || *s == '-' || *s == '_')
+		while (is_macro_character(*s))
 			expr_put(ctx, *s++);
 	}
 	else if (strchr("*/+-()|&", *s)) {
@@ -2440,22 +2573,31 @@ expr_expect(struct num_exp_ctx *ctx, int c)
 		expr_fail(ctx);
 }
 
+#define MAX_BRACKETS 32
 static void
-expr_term(struct num_exp_ctx *ctx, unsigned int *vp)
+expr_term(struct num_exp_ctx *ctx, unsigned int *vp, int opening_brackets)
 {
 	char	*tok;
 
 	tok = expr_get(ctx);
 	if (*tok == '(') {
-		expr_eval(ctx, vp, 1);
+		if (opening_brackets + 1 > MAX_BRACKETS) {
+			parse_error(ctx->state, "Too many \"%s\" in expression", tok);
+			expr_fail(ctx);
+		}
+		expr_eval(ctx, vp, 1, opening_brackets + 1);
 		expr_expect(ctx, ')');
 	}
 	else if (isdigit((unsigned char)*tok)) {
 		char	*ep;
+		unsigned long tmp;
 
-		*vp = strtoul(tok, &ep, 0);
+		tmp = strtoul(tok, &ep, 0);
 		if (*ep)
 			expr_fail(ctx);
+		if (tmp > UINT_MAX)
+			expr_fail(ctx);
+		*vp = (unsigned int)tmp;
 	}
 	else if (*tok == '$') {
 		sc_macro_t	*mac;
@@ -2475,12 +2617,12 @@ expr_term(struct num_exp_ctx *ctx, unsigned int *vp)
 }
 
 static void
-expr_eval(struct num_exp_ctx *ctx, unsigned int *vp, unsigned int pri)
+expr_eval(struct num_exp_ctx *ctx, unsigned int *vp, unsigned int pri, int opening_brackets)
 {
 	unsigned int	left, right, new_pri;
 	char		*tok, op;
 
-	expr_term(ctx, &left);
+	expr_term(ctx, &left, opening_brackets);
 
 	while (1) {
 		tok = __expr_get(ctx, 1);
@@ -2517,7 +2659,7 @@ expr_eval(struct num_exp_ctx *ctx, unsigned int *vp, unsigned int pri)
 		}
 		pri = new_pri;
 
-		expr_eval(ctx, &right, new_pri + 1);
+		expr_eval(ctx, &right, new_pri + 1, opening_brackets);
 		switch (op) {
 		case '*': left *= right; break;
 		case '/':
@@ -2550,7 +2692,7 @@ get_uint_eval(struct state *cur, int argc, char **argv, unsigned int *vp)
 		return SC_ERROR_SYNTAX_ERROR;
 	}
 
-	expr_eval(&ctx, vp, 0);
+	expr_eval(&ctx, vp, 0, 0);
 	if (ctx.str[0] || ctx.argc)
 		expr_fail(&ctx);
 

@@ -19,7 +19,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -35,7 +35,7 @@
 /* Rename main for calling in fuzz target */
 #define main _main
 /* Connect to virtual reader instead of real card*/
-#define util_connect_card(ctx, card, id, do_wait, verbose) fuzz_util_connect_card(ctx, card)
+#define util_connect_card(ctx, card, id, do_wait) fuzz_util_connect_card(ctx, card)
 # include "tools/piv-tool.c"
 #undef main
 
@@ -57,7 +57,6 @@ void initilize_global()
 	ctx = NULL;
 	card = NULL;
 	bp = NULL;
-	evpkey = NULL;
 	opt_reader = NULL;
 	opt_apdus = NULL;
 	opt_apdu_count = 0;
@@ -65,6 +64,9 @@ void initilize_global()
 	optind = 0;
 	opterr = 0; /* do not print out error messages */
 	optopt = 0;
+
+	verbose = 0;
+	opt_wait = 0;
 }
 
 void test_load(char *op, const uint8_t *data, size_t size)

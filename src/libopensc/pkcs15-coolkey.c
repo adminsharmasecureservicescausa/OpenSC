@@ -23,10 +23,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -209,7 +209,7 @@ coolkey_get_attribute_bytes_alloc(sc_card_t *card, sc_cardctl_coolkey_object_t *
 	int r;
 
 	r = coolkey_get_attribute(card, obj, type, &val, &val_len, NULL);
-	if (r < 0) {
+	if (r < 0 || val_len < 1) {
 		return r;
 	}
 	*data = malloc(val_len);
@@ -423,7 +423,8 @@ coolkey_get_public_key_from_certificate(sc_pkcs15_card_t *p15card, sc_cardctl_co
 	sc_pkcs15_cert_info_t cert_info;
 	sc_pkcs15_cert_t *cert_out = NULL;
 	sc_pkcs15_pubkey_t *key = NULL;
-	int r;
+	int r, private_obj;
+	unsigned int flags;
 
 	memset(&cert_info, 0, sizeof(cert_info));
 
@@ -431,7 +432,10 @@ coolkey_get_public_key_from_certificate(sc_pkcs15_card_t *p15card, sc_cardctl_co
 	if (r < 0) {
 		goto fail;
 	}
-	r = sc_pkcs15_read_certificate(p15card, &cert_info, &cert_out);
+
+	coolkey_get_flags(p15card->card, obj, &flags);
+	private_obj = flags & SC_PKCS15_CO_FLAG_PRIVATE;
+	r = sc_pkcs15_read_certificate(p15card, &cert_info, private_obj, &cert_out);
 	if (r < 0) {
 		goto fail;
 	}
@@ -542,9 +546,9 @@ static int sc_pkcs15emu_coolkey_init(sc_pkcs15_card_t *p15card)
 	for (i = 0; i < count; i++) {
 		struct sc_cardctl_coolkey_object     coolkey_obj;
 		struct sc_pkcs15_object    obj_obj;
-		struct sc_pkcs15_cert_info cert_info;
-		struct sc_pkcs15_pubkey_info pubkey_info;
-		struct sc_pkcs15_prkey_info prkey_info;
+		struct sc_pkcs15_cert_info cert_info = {0};
+		struct sc_pkcs15_pubkey_info pubkey_info = {0};
+		struct sc_pkcs15_prkey_info prkey_info = {0};
 		sc_pkcs15_pubkey_t *key = NULL;
 		void *obj_info = NULL;
 		int obj_type = 0;
@@ -582,10 +586,9 @@ static int sc_pkcs15emu_coolkey_init(sc_pkcs15_card_t *p15card)
 			}
 			/* set the info values */
 			obj_info = &prkey_info;
-			memset(&prkey_info, 0, sizeof(prkey_info));
 			coolkey_get_id(card, &coolkey_obj, &prkey_info.id);
 			prkey_info.path = coolkey_obj.path;
-			prkey_info.key_reference = coolkey_obj.id;
+			prkey_info.key_reference = (int)coolkey_obj.id;
 			prkey_info.native = 1;
 			coolkey_get_usage(card, &coolkey_obj, &prkey_info.usage);
 			coolkey_get_access(card, &coolkey_obj, &prkey_info.access_flags);
@@ -622,7 +625,6 @@ static int sc_pkcs15emu_coolkey_init(sc_pkcs15_card_t *p15card)
 			}
 			/* set the info values */
 			obj_info = &pubkey_info;
-			memset(&pubkey_info, 0, sizeof(pubkey_info));
 			r = sc_pkcs15_encode_pubkey_as_spki(card->ctx, key, &pubkey_info.direct.spki.value,
 				&pubkey_info.direct.spki.len);
 			if (r < 0)
@@ -630,7 +632,7 @@ static int sc_pkcs15emu_coolkey_init(sc_pkcs15_card_t *p15card)
 			coolkey_get_id(card, &coolkey_obj, &pubkey_info.id);
 			pubkey_info.path = coolkey_obj.path;
 			pubkey_info.native = 1;
-			pubkey_info.key_reference = coolkey_obj.id;
+			pubkey_info.key_reference = (int)coolkey_obj.id;
 			coolkey_get_usage(card, &coolkey_obj, &pubkey_info.usage);
 			coolkey_get_access(card, &coolkey_obj, &pubkey_info.access_flags);
 			if (key_type == CKK_RSA) {
@@ -640,7 +642,6 @@ static int sc_pkcs15emu_coolkey_init(sc_pkcs15_card_t *p15card)
 				obj_type = SC_PKCS15_TYPE_PUBKEY_EC;
 				pubkey_info.field_length = key->u.ec.params.field_length;
 			} else {
-				free(pubkey_info.direct.spki.value);
 				goto fail;
 			}
 			/* set the obj values */
@@ -651,7 +652,6 @@ static int sc_pkcs15emu_coolkey_init(sc_pkcs15_card_t *p15card)
 		case CKO_CERTIFICATE:
 			sc_log(card->ctx, "Processing certificate object %d", i);
 			obj_info = &cert_info;
-			memset(&cert_info, 0, sizeof(cert_info));
 			coolkey_get_id(card, &coolkey_obj, &cert_info.id);
 			cert_info.path = coolkey_obj.path;
 			obj_type = SC_PKCS15_TYPE_CERT_X509;
@@ -674,8 +674,11 @@ static int sc_pkcs15emu_coolkey_init(sc_pkcs15_card_t *p15card)
 		if (r != SC_SUCCESS)
 			sc_log(card->ctx, "sc_pkcs15emu_object_add() returned %d", r);
 fail:
-		if (key) { sc_pkcs15_free_pubkey(key); }
-
+		if (key) {
+			sc_pkcs15_free_pubkey(key);
+		}
+		free(cert_info.value.value);
+		free(pubkey_info.direct.spki.value);
 	}
 	r = (card->ops->card_ctl)(card, SC_CARDCTL_COOLKEY_FINAL_GET_OBJECTS, &count);
 	LOG_TEST_GOTO_ERR(card->ctx, r, "Can not finalize objects.");

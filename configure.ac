@@ -2,25 +2,18 @@ dnl -*- mode: m4; -*-
 
 AC_PREREQ(2.68)
 
-define([PRODUCT_NAME], [OpenSC])
-define([PRODUCT_TARNAME], [opensc])
-define([PRODUCT_BUGREPORT], [https://github.com/OpenSC/OpenSC/issues])
-define([PRODUCT_URL], [https://github.com/OpenSC/OpenSC])
-define([PACKAGE_VERSION_MAJOR], [0])
-define([PACKAGE_VERSION_MINOR], [22])
-define([PACKAGE_VERSION_FIX], [0])
-define([PACKAGE_SUFFIX], [])
+m4_esyscmd([awk -F= '
+  /^[[:space:]]*#/      { next }
+  /^[[:space:]]*$/      { next }
+  {
+    key = $1; val = $2;
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", key);
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", val);
+    printf("m4_define([%s],[%s])\n", key, val);
+  }
+' "VERSION.mk"])
 
-define([VS_FF_LEGAL_COPYRIGHT], [OpenSC Project])
-define([VS_FF_LEGAL_COMPANY_NAME], [OpenSC Project])
-define([VS_FF_LEGAL_COMPANY_URL], [https://github.com/OpenSC])
-define([VS_FF_COMMENTS], [Provided under the terms of the GNU Lesser General Public License (LGPLv2.1+).])
-define([VS_FF_PRODUCT_NAME], [OpenSC smartcard framework])
-define([VS_FF_PRODUCT_UPDATES], [https://github.com/OpenSC/OpenSC/releases])
-define([VS_FF_PRODUCT_URL], [https://github.com/OpenSC/OpenSC])
-
-m4_sinclude(m4/version.m4.ci)
-
+# Hint: MacOSX/build contains minimum OpenSSL reference
 m4_define([openssl_minimum_version], [1.1.1])
 
 AC_INIT([PRODUCT_NAME],[PACKAGE_VERSION_MAJOR.PACKAGE_VERSION_MINOR.PACKAGE_VERSION_FIX[]PACKAGE_SUFFIX],[PRODUCT_BUGREPORT],[PRODUCT_TARNAME],[PRODUCT_URL])
@@ -39,16 +32,14 @@ OPENSC_VS_FF_COMPANY_URL="VS_FF_LEGAL_COMPANY_URL"
 OPENSC_VS_FF_COMMENTS="VS_FF_COMMENTS"
 OPENSC_VS_FF_PRODUCT_NAME="VS_FF_PRODUCT_NAME"
 OPENSC_VS_FF_PRODUCT_UPDATES="VS_FF_PRODUCT_UPDATES"
-OPENSC_VS_FF_PRODUCT_URL="VS_FF_PRODUCT_URL"
 
 # LT Version numbers, remember to change them just *before* a release.
 #   (Code changed:                      REVISION++)
 #   (Oldest interface changed/removed:  OLDEST++)
 #   (Interfaces added:                  CURRENT++, REVISION=0)
-OPENSC_LT_CURRENT="8"
-OPENSC_LT_OLDEST="8"
+OPENSC_LT_CURRENT="13"
+OPENSC_LT_OLDEST="13"
 OPENSC_LT_REVISION="0"
-OPENSC_LT_AGE="0"
 OPENSC_LT_AGE="$((${OPENSC_LT_CURRENT}-${OPENSC_LT_OLDEST}))"
 
 AC_CONFIG_SRCDIR([src/libopensc/sc.c])
@@ -84,7 +75,6 @@ fi
 
 dnl Check for some target-specific stuff
 test -z "${WIN32}" && WIN32="no"
-test -z "${CYGWIN}" && CYGWIN="no"
 
 case "${host}" in
 	*-*-solaris*)
@@ -97,17 +87,14 @@ case "${host}" in
 		WIN_LIBPREFIX="lib"
 	;;
 	*-cygwin*)
+		CPPFLAGS="${CPPFLAGS} -DWIN32_LEAN_AND_MEAN"
 		AC_MSG_CHECKING([cygwin mode to use])
-		CYGWIN="yes"
 		if test "${with_cygwin_native}" = "yes"; then
 			AC_MSG_RESULT([Using native win32])
-			CPPFLAGS="${CPPFLAGS} -DWIN32_LEAN_AND_MEAN"
-			CFLAGS="${CFLAGS} -mno-cygwin"
 			WIN32="yes"
 		else
 			AC_MSG_RESULT([Using cygwin])
 			WIN_LIBPREFIX="cyg"
-			AC_DEFINE([USE_CYGWIN], [1], [Define if you are on Cygwin])
 		fi
 	;;
 esac
@@ -148,6 +135,16 @@ AX_CODE_COVERAGE()
 
 AX_CHECK_COMPILE_FLAG([-Wunknown-warning-option], [have_unknown_warning_option="yes"], [have_unknown_warning_option="no"])
 AM_CONDITIONAL([HAVE_UNKNOWN_WARNING_OPTION], [test "${have_unknown_warning_option}" = "yes"])
+AX_CHECK_COMPILE_FLAG([-Wshorten-64-to-32], [have_shorten_warning_option="yes"], [have_shorten_warning_option="no"])
+AM_CONDITIONAL([HAVE_SHORTEN_WARNING_OPTION], [test "${have_shorten_warning_option}" = "yes"])
+
+AX_VALGRIND_CHECK()
+
+if test ${VALGRIND_ENABLED} = "yes"; then
+	# to avoid false positive leaks from pcsclite
+	PCSCLITE_PATH=$(ldconfig -p | grep libpcsclite.so.1 |  tr ' ' '\n' | grep / | head -n 1)
+	AC_SUBST([PCSCLITE_PATH])
+fi
 
 AC_ARG_ENABLE(
 	[fuzzing],
@@ -257,6 +254,13 @@ AC_ARG_ENABLE(
 )
 
 AC_ARG_ENABLE(
+	[piv-sm],
+	[AS_HELP_STRING([--enable-piv-sm],[enable SM in PIV card driver linkage @<:@disabled@:>@])],
+	,
+	[enable_piv_sm="no"]
+)
+
+AC_ARG_ENABLE(
 	[man],
 	[AS_HELP_STRING([--disable-man],[disable installation of manuals @<:@enabled for none Windows@:>@])],
 	,
@@ -268,6 +272,20 @@ AC_ARG_ENABLE(
 	[AS_HELP_STRING([--enable-doc],[enable installation of documents @<:@disabled@:>@])],
 	,
 	[enable_doc="no"]
+)
+
+AC_ARG_ENABLE(
+	[tests],
+	[AS_HELP_STRING([--enable-tests],[enable tests @<:@enabled@:>@])],
+	,
+	[enable_tests="yes"]
+)
+
+AC_ARG_ENABLE(
+	[integration_tests],
+	[AS_HELP_STRING([--enable-integration-tests],[enable integration tests with software token @<:@enabled@:>@])],
+	,
+	[enable_integration_tests="yes"]
 )
 
 AC_ARG_ENABLE(
@@ -288,7 +306,7 @@ AC_ARG_ENABLE(
 	[autostart-items],
 	[AS_HELP_STRING([--enable-autostart-items],[enable autostart items @<:@enabled@:>@])],
 	,
-	[enable_autostart="yes"]
+	[enable_autostart="no"]
 )
 
 AC_ARG_ENABLE(
@@ -331,8 +349,8 @@ reader_count=""
 for rdriver in "${enable_pcsc}" "${enable_cryptotokenkit}" "${enable_openct}" "${enable_ctapi}"; do
 	test "${rdriver}" = "yes" && reader_count="${reader_count}x"
 done
-if test "${reader_count}" != "x"; then
-	AC_MSG_ERROR([Only one of --enable-pcsc, --enable-cryptotokenkit, --enable-openct, --enable-ctapi can be specified!])
+if test -n "${reader_count}" && test "${reader_count}" != "x"; then
+	AC_MSG_ERROR([At most one of --enable-pcsc, --enable-cryptotokenkit, --enable-openct, --enable-ctapi can be specified!])
 fi
 
 dnl Checks for programs.
@@ -399,8 +417,8 @@ if test "${GIT_CHECKOUT}" = "yes"; then
 	OPENSC_SCM_REVISION="OpenSC-${REVISION_DESCRIPTION}, ${HASH_COMMIT_DATE}"
 	OPENSC_VERSION_REVISION="$(${GIT} rev-list ${GIT_TAG_COMMIT}..HEAD --count || echo 0)"
 else
-	OPENSC_SCM_REVISION="No Git revision info available"
-	OPENSC_VERSION_REVISION="0"
+	OPENSC_SCM_REVISION="PACKAGE_SCM_REVISION"
+	OPENSC_VERSION_REVISION="PACKAGE_VERSION_REVISION"
 fi
 
 dnl C Compiler features
@@ -417,7 +435,6 @@ AC_CHECK_HEADERS([ \
 ])
 
 dnl Checks for typedefs, structures, and compiler characteristics.
-AC_C_CONST
 AC_TYPE_UID_T
 AC_TYPE_SIZE_T
 
@@ -430,6 +447,21 @@ AC_CHECK_FUNCS([ \
 	strdup strerror memset_s explicit_bzero \
 	strnlen sigaction
 ])
+
+#
+# Check for __builtin_uadd_overflow
+#
+AC_MSG_CHECKING([compiler support for __builtin_*_overflow()])
+AC_LINK_IFELSE(
+    [AC_LANG_PROGRAM(
+         [[#include <limits.h>]],
+         [[return (__builtin_uadd_overflow(UINT_MAX, UINT_MAX, &(unsigned int){ 0 }));]]
+     )],
+    [AC_MSG_RESULT([yes])
+     AC_DEFINE([HAVE_BUILTIN_OVERFLOW], [1], [define if the compiler supports __builtin_*_overflow().])
+    ],
+    [AC_MSG_RESULT([no])
+    ])
 
 # Do not check for strlcpy and strlcat in Linux because it is not implemented
 # and autotools can not detect it in AC_CHECK_DECLS because build does not fail
@@ -466,9 +498,20 @@ AC_CHECK_LIB(
 
 if test "${WIN32}" = "no"; then
 	dnl dl support
-	AC_SEARCH_LIBS([dlopen], [dl dld], [], [
-		AC_MSG_ERROR([unable to find the dlopen() function])
-	])
+	AC_ARG_VAR([LDL_LIBS], [linker flags for ldl])
+	if test -z "${LDL_LIBS}"; then
+		AC_CHECK_LIB(
+			[dl],
+			[dlopen],
+			[LDL_LIBS="-ldl"],
+			AC_CHECK_LIB(
+				[dld],
+				[dlopen],
+				[LDL_LIBS="-ldld"],
+				AC_MSG_ERROR([unable to find the dlopen() function])
+			)
+		)
+	fi
 
 	dnl Special check for pthread support.
 	AX_PTHREAD(
@@ -519,7 +562,7 @@ if test "${enable_dnie_ui}" = "yes"; then
 fi
 
 case "${host}" in
-	*-*-darwin*)
+	*-*-darwin*|*-mingw*|*-winnt*|*-cygwin*)
 			have_notify="yes"
 		;;
 	*)
@@ -543,6 +586,8 @@ case "${host}" in
 							   have_notify="no"
 							   have_gio2="no"  ])
 			LIBS="$saved_LIBS"
+			# we do not need glib-2.0
+			GIO2_LIBS=$(echo "$GIO2_LIBS" | sed 's/-lglib-2.0//g')
 		;;
 esac
 
@@ -665,7 +710,7 @@ PKG_CHECK_MODULES(
 	[have_openssl="yes"],
 	[AC_CHECK_LIB(
 		[crypto],
-		[RSA_version],
+		[RSA_get_version],
 		[
 			have_openssl="yes"
 			OPENSSL_LIBS="-lcrypto"
@@ -816,6 +861,14 @@ else
 	OPENPACE_LIBS=""
 fi
 
+if  test "${enable_piv_sm}" = "yes"; then
+	if test "${enable_sm}" = "yes" -a "${enable_openssl}" = "yes" ; then
+		AC_DEFINE([ENABLE_PIV_SM], [1], [Enable PIV SM])
+	else
+		AC_MSG_ERROR([ENABLE_PIV_SM requires ENABLE_SM and ENABLE_OPENSSL])
+	fi
+fi
+
 if test "${enable_openct}" = "yes"; then
 	PKG_CHECK_MODULES(
 		[OPENCT],
@@ -831,13 +884,6 @@ fi
 
 if test "${enable_pcsc}" = "yes"; then
 	if test "${WIN32}" != "yes"; then
-		PKG_CHECK_EXISTS(
-			[libpcsclite],
-			[PKG_CHECK_MODULES([PCSC], [libpcsclite >= 1.8.22],
-				[AC_DEFINE([PCSCLITE_GOOD], [1], [Sufficient version of PCSC-Lite with all the required features])],
-				[:]
-			)]
-		)
 		if test -z "${PCSC_CFLAGS}"; then
 			case "${host}" in
 				*-*-darwin*)
@@ -901,6 +947,17 @@ if test "${completiondir}" = "detect"; then
 fi
 AC_SUBST([completiondir])
 
+AC_ARG_ENABLE(p11_system_config_modules,
+              AS_HELP_STRING([--enable-p11_system_config_modules=DIR],
+							 [directory containing P11-Kit configuration files (default is determined by libp11-kit)]),
+                             [p11_system_config_modules="${enableval}"],
+                             [p11_system_config_modules=false])
+if test "${p11_system_config_modules}" = false ; then
+    p11_system_config_modules="`$PKG_CONFIG p11-kit-1 --variable=p11_system_config_modules`"
+fi
+AM_CONDITIONAL([ENABLE_P11KIT], [test -n "${p11_system_config_modules}"])
+P11_SYSTEM_CONFIG_MODULES="${p11_system_config_modules}"
+AC_SUBST(P11_SYSTEM_CONFIG_MODULES)
 
 AC_SUBST(DYN_LIB_EXT)
 AC_SUBST(LIBDIR)
@@ -1032,8 +1089,8 @@ AC_DEFINE_UNQUOTED([OPENSC_VS_FF_COMPANY_NAME], ["${OPENSC_VS_FF_COMPANY_NAME}"]
 AC_DEFINE_UNQUOTED([OPENSC_VS_FF_COMMENTS], ["${OPENSC_VS_FF_COMMENTS}"], [OpenSC version-info Comments])
 AC_DEFINE_UNQUOTED([OPENSC_VS_FF_PRODUCT_NAME], ["${OPENSC_VS_FF_PRODUCT_NAME}"], [OpenSC version-info ProductName])
 AC_DEFINE_UNQUOTED([OPENSC_VS_FF_PRODUCT_UPDATES], ["${OPENSC_VS_FF_PRODUCT_UPDATES}"], [OpenSC version-info UpdateURL])
-AC_DEFINE_UNQUOTED([OPENSC_VS_FF_PRODUCT_URL], ["${OPENSC_VS_FF_PRODUCT_URL}"], [OpenSC version-info ProductURL])
 AC_DEFINE_UNQUOTED([OPENSC_VS_FF_COMPANY_URL], ["${OPENSC_VS_FF_COMPANY_URL}"], [OpenSC version-info UpdateURL])
+AC_DEFINE_UNQUOTED([OPENSC_ARCH_SUFFIX], [""], [OpenSC architecture suffix])
 
 pkcs11dir="\$(libdir)/pkcs11"
 
@@ -1049,7 +1106,6 @@ AC_SUBST([OPENSC_VS_FF_COMPANY_NAME])
 AC_SUBST([OPENSC_VS_FF_COMMENTS])
 AC_SUBST([OPENSC_VS_FF_PRODUCT_NAME])
 AC_SUBST([OPENSC_VS_FF_PRODUCT_UPDATES])
-AC_SUBST([OPENSC_VS_FF_PRODUCT_URL])
 AC_SUBST([OPENSC_VS_FF_COMPANY_URL])
 AC_SUBST([OPENSC_LT_CURRENT])
 AC_SUBST([OPENSC_LT_REVISION])
@@ -1059,6 +1115,7 @@ AC_SUBST([WIN_LIBPREFIX])
 AC_SUBST([DEFAULT_PCSC_PROVIDER])
 AC_SUBST([DEFAULT_PKCS11_PROVIDER])
 AC_SUBST([DEFAULT_ONEPIN_PKCS11_PROVIDER])
+AC_SUBST([PKCS11_REGISTER_SKIP_FIREFOX])
 AC_SUBST([OPTIONAL_ZLIB_CFLAGS])
 AC_SUBST([OPTIONAL_ZLIB_LIBS])
 AC_SUBST([OPTIONAL_READLINE_CFLAGS])
@@ -1084,11 +1141,13 @@ AM_CONDITIONAL([ENABLE_ZLIB], [test "${enable_zlib}" = "yes"])
 AM_CONDITIONAL([ENABLE_READLINE], [test "${enable_readline}" = "yes"])
 AM_CONDITIONAL([ENABLE_OPENSSL], [test "${enable_openssl}" = "yes"])
 AM_CONDITIONAL([ENABLE_OPENPACE], [test "${enable_openpace}" = "yes"])
+AM_CONDITIONAL([ENABLE_NOTIFY], [test "${enable_notify}" = "yes"])
 AM_CONDITIONAL([ENABLE_CRYPTOTOKENKIT], [test "${enable_cryptotokenkit}" = "yes"])
 AM_CONDITIONAL([ENABLE_OPENCT], [test "${enable_openct}" = "yes"])
 AM_CONDITIONAL([ENABLE_DOC], [test "${enable_doc}" = "yes"])
+AM_CONDITIONAL([ENABLE_TESTS], [test "${enable_tests}" = "yes"])
+AM_CONDITIONAL([ENABLE_INTEGRATION_TESTS], [test "${enable_integration_tests}" = "yes"])
 AM_CONDITIONAL([WIN32], [test "${WIN32}" = "yes"])
-AM_CONDITIONAL([CYGWIN], [test "${CYGWIN}" = "yes"])
 AM_CONDITIONAL([ENABLE_MINIDRIVER], [test "${enable_minidriver}" = "yes"])
 AM_CONDITIONAL([ENABLE_MINIDRIVER_SETUP_CUSTOMACTION], [test "${enable_minidriver_ca}" = "yes"])
 AM_CONDITIONAL([ENABLE_SM], [test "${enable_sm}" = "yes"])
@@ -1124,9 +1183,8 @@ AC_CONFIG_FILES([
 	src/libopensc/Makefile
 	src/sm/Makefile
 	src/pkcs11/Makefile
-	src/pkcs11/versioninfo-pkcs11.rc
-	src/pkcs11/versioninfo-pkcs11-spy.rc
 	src/pkcs11/opensc-pkcs11.pc
+	src/pkcs11/opensc.module
 	src/pkcs15init/Makefile
 	src/scconf/Makefile
 	src/tests/Makefile
@@ -1135,20 +1193,12 @@ AC_CONFIG_FILES([
 	src/tests/fuzzing/Makefile
 	src/tests/unittests/Makefile
 	src/tools/Makefile
-	src/tools/versioninfo-tools.rc
-	src/tools/versioninfo-opensc-notify.rc
 	src/smm/Makefile
 	src/minidriver/Makefile
-	src/minidriver/versioninfo-minidriver.rc
 	src/minidriver/opensc-minidriver.inf
 	win32/Makefile
-	win32/versioninfo.rc
-	win32/versioninfo-customactions.rc
-	win32/winconfig.h
 	win32/OpenSC.iss
-	win32/OpenSC.wxs
 	MacOSX/Makefile
-	MacOSX/build-package
 	MacOSX/Distribution.xml
 	MacOSX/resources/Welcome.html
 ])
@@ -1171,15 +1221,18 @@ Company URL:             ${OPENSC_VS_FF_COMPANY_URL}
 Comments:                ${OPENSC_VS_FF_COMMENTS}
 Product name:            ${OPENSC_VS_FF_PRODUCT_NAME}
 Product updates:         ${OPENSC_VS_FF_PRODUCT_UPDATES}
-Product URL:             ${OPENSC_VS_FF_PRODUCT_URL}
+Product URL:             ${PACKAGE_URL}
 
 User binaries:           $(eval eval eval echo "${bindir}")
 Configuration files:     $(eval eval eval echo "${sysconfdir}")
 Bash completion:         ${completiondir}
 XSL stylesheets:         ${xslstylesheetsdir}
+p11_system_config:       ${p11_system_config_modules}
 
 man support:             ${enable_man}
 doc support:             ${enable_doc}
+tests:                   ${enable_tests}
+integration tests:       ${enable_integration_tests}
 thread locking support:  ${enable_thread_locking}
 zlib support:            ${enable_zlib}
 readline support:        ${enable_readline}
@@ -1193,6 +1246,7 @@ minidriver support:      ${enable_minidriver}
 SM support:              ${enable_sm}
 SM default module:       ${DEFAULT_SM_MODULE}
 SM default path:         $(eval eval eval echo "${DEFAULT_SM_MODULE_PATH}")
+PIV SM support:          ${enable_piv_sm}
 DNIe UI support:         ${enable_dnie_ui}
 Notification support:    ${enable_notify}
 Code coverage:           ${enable_code_coverage}
@@ -1208,6 +1262,7 @@ Compiler flags:          ${CFLAGS}
 Linker flags:            ${LDFLAGS}
 Libraries:               ${LIBS}
 
+LDL_LIBS:                ${LDL_LIBS}
 READLINE_CFLAGS:         ${READLINE_CFLAGS}
 READLINE_LIBS:           ${READLINE_LIBS}
 ZLIB_CFLAGS:             ${ZLIB_CFLAGS}
@@ -1223,6 +1278,7 @@ CRYPTOTOKENKIT_CFLAGS:   ${CRYPTOTOKENKIT_CFLAGS}
 GIO2_CFLAGS:             ${GIO2_CFLAGS}
 GIO2_LIBS:               ${GIO2_LIBS}
 FUZZING_LIBS:            ${FUZZING_LIBS}
+PCSCLITE_PATH:           ${PCSCLITE_PATH}
 
 EOF
 

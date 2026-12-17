@@ -15,16 +15,15 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <assert.h>
 #include <string.h>
 
 #include "internal.h"
@@ -128,6 +127,7 @@ sc_sm_single_transmit(struct sc_card *card, struct sc_apdu *apdu)
 {
 	struct sc_context *ctx  = card->ctx;
 	struct sc_apdu *sm_apdu = NULL;
+	int retries = 1;
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
@@ -135,6 +135,7 @@ sc_sm_single_transmit(struct sc_card *card, struct sc_apdu *apdu)
 	if (!card->sm_ctx.ops.get_sm_apdu || !card->sm_ctx.ops.free_sm_apdu)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
 
+retry:
 	/* get SM encoded APDU */
 	rv = card->sm_ctx.ops.get_sm_apdu(card, apdu, &sm_apdu);
 	if (rv == SC_ERROR_SM_NOT_APPLIED)   {
@@ -156,9 +157,10 @@ sc_sm_single_transmit(struct sc_card *card, struct sc_apdu *apdu)
 		LOG_TEST_RET(ctx, rv, "cannot validate SM encoded APDU");
 	}
 
-	/* send APDU flagged as NO_SM */
-	sm_apdu->flags |= SC_APDU_FLAGS_NO_SM | SC_APDU_FLAGS_NO_RETRY_WL;
+	sm_apdu->flags |= SC_APDU_FLAGS_NO_RETRY_WL;
+	card->sm_ctx.sm_mode = SM_MODE_NONE;
 	rv = sc_transmit_apdu(card, sm_apdu);
+	card->sm_ctx.sm_mode = SM_MODE_TRANSMIT;
 	if (rv < 0) {
 		card->sm_ctx.ops.free_sm_apdu(card, apdu, &sm_apdu);
 		sc_sm_stop(card);
@@ -167,6 +169,23 @@ sc_sm_single_transmit(struct sc_card *card, struct sc_apdu *apdu)
 
 	/* decode SM answer and free temporary SM related data */
 	rv = card->sm_ctx.ops.free_sm_apdu(card, apdu, &sm_apdu);
+
+	/*
+	 * Multiple processes may have reset our SM session.
+	 * sm_ctx.ops.free_sm_apdu can detect SM failure
+	 * try again with new SM session using current pcsc lock
+	 */
+	if (rv == SC_ERROR_INCORRECT_SM_OBJECTS && retries > 0 &&
+			apdu->flags & SC_APDU_FLAGS_RETRY_WITH_SM_OPEN) {
+		sc_log(ctx, "Retry apdu with new SM session");
+		retries--;
+		if (card->sm_ctx.ops.open) {
+			rv = card->sm_ctx.ops.open(card);
+			if (rv == SC_SUCCESS)
+				goto retry;
+		}
+	}
+
 	if (rv < 0)
 		sc_sm_stop(card);
 

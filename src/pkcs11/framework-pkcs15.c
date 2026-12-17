@@ -15,9 +15,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "common/constant-time.h"
 #include "config.h"
 #include <stdlib.h>
 #include <string.h>
@@ -68,7 +69,7 @@ struct pkcs15_fw_data {
 	struct pkcs15_any_object *	objects[MAX_OBJECTS];
 	unsigned int			num_objects;
 	unsigned int			locked;
-	unsigned char user_puk[64];
+	unsigned char *user_puk;
 	unsigned int user_puk_len;
 };
 
@@ -162,6 +163,15 @@ const unsigned int gostr3410_paramset_B_oid[] = {1, 2, 643, 2, 2, 35, 2, (unsign
 const CK_BYTE gostr3410_paramset_C_encoded_oid[] = { 0x06, 0x07, 0x2a, 0x85, 0x03, 0x02, 0x02, 0x23, 0x03 };
 const unsigned int gostr3410_paramset_C_oid[] = {1, 2, 643, 2, 2, 35, 3, (unsigned int)-1};
 
+#ifdef ENABLE_OPENSSL
+// clang-format off
+static const struct sc_object_id oid_ED25519 = { { 1, 3, 101, 112, -1 } };
+static const struct sc_object_id oid_ED448 = { { 1, 3, 101, 113, -1 } };
+static const struct sc_object_id oid_X25519 = { { 1, 3, 101, 110, -1 } };
+static const struct sc_object_id oid_X448 = { { 1, 3, 101, 111, -1 } };
+// clang-format on
+#endif /* ENABLE_OPENSSL */
+
 static const struct {
 	const CK_BYTE *encoded_oid;
 	const unsigned int encoded_oid_size;
@@ -217,7 +227,6 @@ static CK_RV	get_ec_pubkey_point(struct sc_pkcs15_pubkey *, CK_ATTRIBUTE_PTR);
 static CK_RV	get_ec_pubkey_params(struct sc_pkcs15_pubkey *, CK_ATTRIBUTE_PTR);
 static int	lock_card(struct pkcs15_fw_data *);
 static int	unlock_card(struct pkcs15_fw_data *);
-static int	reselect_app_df(sc_pkcs15_card_t *p15card);
 
 #ifdef USE_PKCS15_INIT
 static CK_RV	set_gost3410_params(struct sc_pkcs15init_prkeyargs *,
@@ -226,54 +235,10 @@ static CK_RV	set_gost3410_params(struct sc_pkcs15init_prkeyargs *,
 static CK_RV	pkcs15_create_slot(struct sc_pkcs11_card *p11card, struct pkcs15_fw_data *fw_data,
 			struct sc_pkcs15_object *auth, struct sc_app_info *app,
 			struct sc_pkcs11_slot **out);
-static int pkcs11_get_pin_callback(struct sc_profile *profile, int id,
-		const struct sc_pkcs15_auth_info *info, const char *label,
-		unsigned char *pinbuf, size_t *pinsize);
-
-static struct sc_pkcs15init_callbacks pkcs15init_callbacks = {
-	pkcs11_get_pin_callback,       /* get_pin() */
-	NULL
-};
-static char *pkcs15init_sopin = NULL;
-static size_t pkcs15init_sopin_len = 0;
-
-static int pkcs11_get_pin_callback(struct sc_profile *profile, int id,
-		const struct sc_pkcs15_auth_info *info, const char *label,
-		unsigned char *pinbuf, size_t *pinsize)
-{
-	char	*secret = NULL;
-	size_t	len = 0;
-
-	if (info->auth_type != SC_PKCS15_PIN_AUTH_TYPE_PIN)
-		return SC_ERROR_NOT_SUPPORTED;
-
-	sc_log(context, "pkcs11_get_pin_callback() auth-method %X", info->auth_method);
-	if (info->auth_method == SC_AC_CHV)   {
-		unsigned int flags = info->attrs.pin.flags;
-
-		sc_log(context, "pkcs11_get_pin_callback() PIN flags %X", flags);
-		if ((flags & SC_PKCS15_PIN_FLAG_SO_PIN) && !(flags & SC_PKCS15_PIN_FLAG_UNBLOCKING_PIN))    {
-			if (pkcs15init_sopin_len)
-				secret = pkcs15init_sopin;
-		}
-	}
-	if (secret)
-		len = strlen(secret);
-
-	sc_log(context, "pkcs11_get_pin_callback() secret '%s'", secret ? secret : "<null>");
-
-	if (!secret)
-		return SC_ERROR_OBJECT_NOT_FOUND;
-	if (len > *pinsize)
-		return SC_ERROR_BUFFER_TOO_SMALL;
-	memcpy(pinbuf, secret, len + 1);
-	*pinsize = len;
-	return 0;
-}
 #endif
 
-/* Returns WF data corresponding to the given application or,
- * if application info is not supplied, returns first available WF data. */
+/* Returns FW data corresponding to the given application or,
+ * if application info is not supplied, returns first available FW data. */
 static struct pkcs15_fw_data *
 get_fw_data(struct sc_pkcs11_card *p11card, struct sc_app_info *app_info, int *out_idx)
 {
@@ -350,12 +315,6 @@ pkcs15_bind(struct sc_pkcs11_card *p11card, struct sc_app_info *app_info)
 		}
 	}
 
-	if (idx == 0) {
-		/* send a notification only for the first application that's bound */
-		sc_notify_id(p11card->card->ctx, &p11card->reader->atr, fw_data->p15_card,
-				NOTIFY_CARD_INSERTED);
-	}
-
 	return CKR_OK;
 }
 
@@ -386,17 +345,6 @@ pkcs15_unbind(struct sc_pkcs11_card *p11card)
 		unlock_card(fw_data);
 
 		if (fw_data->p15_card) {
-			if (fw_data->p15_card->card && idx == 0) {
-				int rc = sc_detect_card_presence(fw_data->p15_card->card->reader);
-				if (rc <= 0 || rc & SC_READER_CARD_CHANGED) {
-					/* send a notification only if the card was removed/changed
-					 * and only for the first application that's unbound */
-					sc_notify_id(fw_data->p15_card->card->ctx,
-							&fw_data->p15_card->card->reader->atr,
-							fw_data->p15_card,
-							NOTIFY_CARD_REMOVED);
-				}
-			}
 			rv = sc_pkcs15_unbind(fw_data->p15_card);
 		}
 		fw_data->p15_card = NULL;
@@ -431,6 +379,8 @@ pkcs15_init_token_info(struct sc_pkcs15_card *p15card, CK_TOKEN_INFO_PTR pToken)
 	}
 
 	if (model)
+		strcpy_bp(pToken->model, model, sizeof(pToken->model));
+	else if (sc_card_ctl(p15card->card, SC_CARDCTL_GET_MODEL, &model) == SC_SUCCESS)
 		strcpy_bp(pToken->model, model, sizeof(pToken->model));
 	else if (p15card->flags & SC_PKCS15_CARD_FLAG_EMULATED)
 		strcpy_bp(pToken->model, "PKCS#15 emulated", sizeof(pToken->model));
@@ -552,13 +502,13 @@ CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo)
 	const char *name;
 	CK_RV rv;
 
-	sc_log(context, "C_GetTokenInfo(%lx)", slotID);
 	if (pInfo == NULL_PTR)
 		return CKR_ARGUMENTS_BAD;
 
 	rv = sc_pkcs11_lock();
 	if (rv != CKR_OK)
 		return rv;
+	sc_log(context, "C_GetTokenInfo(%lx)", slotID);
 
 	rv = slot_get_token(slotID, &slot);
 	if (rv != CKR_OK)   {
@@ -581,7 +531,7 @@ CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo)
 		goto out;
 	}
 	/* User PIN flags are cleared before re-calculation */
-	slot->token_info.flags &= ~(CKF_USER_PIN_COUNT_LOW|CKF_USER_PIN_FINAL_TRY|CKF_USER_PIN_LOCKED);
+	slot->token_info.flags &= ~(CKF_USER_PIN_COUNT_LOW | CKF_USER_PIN_FINAL_TRY | CKF_USER_PIN_LOCKED | CKF_USER_PIN_TO_BE_CHANGED);
 	auth = slot_data_auth(slot->fw_data);
 	sc_log(context,
 		"C_GetTokenInfo() auth. object %p, token-info flags 0x%lX", auth,
@@ -608,16 +558,20 @@ CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo)
 			else if (pin_info->max_tries > 1 && pin_info->tries_left < pin_info->max_tries)
 				slot->token_info.flags |= CKF_USER_PIN_COUNT_LOW;
 		}
+		if (pin_info->logged_in & SC_PIN_STATE_NEEDS_CHANGE) {
+			slot->token_info.flags |= CKF_USER_PIN_TO_BE_CHANGED;
+		}
 	}
 	memcpy(pInfo, &slot->token_info, sizeof(CK_TOKEN_INFO));
-out:
-	sc_pkcs11_unlock();
 
+out:
 	name = lookup_enum(RV_T, rv);
 	if (name)
 		sc_log(context, "C_GetTokenInfo(%lx) returns %s", slotID, name);
 	else
 		sc_log(context, "C_GetTokenInfo(%lx) returns 0x%08lX", slotID, rv);
+	sc_pkcs11_unlock();
+
 	return rv;
 }
 
@@ -693,7 +647,7 @@ __pkcs15_create_cert_object(struct pkcs15_fw_data *fw_data, struct sc_pkcs15_obj
 		p15_cert = NULL;			/* will read cert when needed */
 	}
 	else    {
-		rv = sc_pkcs15_read_certificate(fw_data->p15_card, p15_info, &p15_cert);
+		rv = sc_pkcs15_read_certificate(fw_data->p15_card, p15_info, 0, &p15_cert);
 		if (rv < 0)
 			return rv;
 	}
@@ -881,9 +835,9 @@ __pkcs15_create_secret_key_object(struct pkcs15_fw_data *fw_data,
 
 	rv = __pkcs15_create_object(fw_data, &any_object,
 			object, &pkcs15_skey_ops, sizeof(struct pkcs15_skey_object));
-        skey = (struct pkcs15_skey_object *) any_object;
+	skey = (struct pkcs15_skey_object *)any_object;
 	if (rv >= 0)
-		skey->info = (struct sc_pkcs15_skey_info *) object->data;
+		skey->info = (struct sc_pkcs15_skey_info *)object->data;
 
 	if (skey_object != NULL)
 		*skey_object = any_object;
@@ -1028,13 +982,15 @@ check_cert_data_read(struct pkcs15_fw_data *fw_data, struct pkcs15_cert_object *
 {
 	struct pkcs15_pubkey_object *obj2;
 	int rv;
+	int private_obj;
 
 	if (!cert)
 		return SC_ERROR_OBJECT_NOT_FOUND;
 
 	if (cert->cert_data)
 		return 0;
-	rv = sc_pkcs15_read_certificate(fw_data->p15_card, cert->cert_info, &cert->cert_data);
+	private_obj = cert->cert_flags & SC_PKCS15_CO_FLAG_PRIVATE;
+	rv = sc_pkcs15_read_certificate(fw_data->p15_card, cert->cert_info, private_obj, &cert->cert_data);
 	if (rv < 0)
 		return rv;
 
@@ -1122,6 +1078,17 @@ pkcs15_add_object(struct sc_pkcs11_slot *slot, struct pkcs15_any_object *obj,
 	obj->base.flags &= ~SC_PKCS11_OBJECT_RECURS;
 }
 
+static unsigned int
+get_num_slots(struct sc_card *card)
+{
+	unsigned int i;
+	for (i = 0; i < list_size(&virtual_slots); i++) {
+		sc_pkcs11_slot_t *slot = (sc_pkcs11_slot_t *)list_get_at(&virtual_slots, i);
+		if (slot && slot->p11card && slot->p11card->card == card)
+			return slot->p11card->num_slots;
+	}
+	return 0;
+}
 
 static void
 pkcs15_init_slot(struct sc_pkcs15_card *p15card, struct sc_pkcs11_slot *slot,
@@ -1173,8 +1140,7 @@ pkcs15_init_slot(struct sc_pkcs15_card *p15card, struct sc_pkcs11_slot *slot,
 			size_t pin_len = 0;
 			if (auth->label[0] && strncmp(auth->label, "PIN", 4) != 0)
 				pin_len = strlen(auth->label);
-
-			if (pin_len) {
+			if (pin_len && get_num_slots(p15card->card) > 1) {
 				size_t tokeninfo_len = 0;
 				if (p15card->tokeninfo && p15card->tokeninfo->label)
 					tokeninfo_len = strlen(p15card->tokeninfo->label);
@@ -1204,6 +1170,13 @@ pkcs15_init_slot(struct sc_pkcs15_card *p15card, struct sc_pkcs11_slot *slot,
 				strcpy_bp(slot->token_info.label,
 						p15card->tokeninfo ? p15card->tokeninfo->label : "",
 						32);
+			}
+			/* Some applications (NSS) do not like the colons in the
+			 * TOKEN_INFO label so replace them here */
+			for (int i = 0; i < 32; i++) {
+				if (slot->token_info.label[i] == ':') {
+					slot->token_info.label[i] = '.';
+				}
 			}
 			slot->token_info.flags |= CKF_LOGIN_REQUIRED;
 		}
@@ -1329,7 +1302,7 @@ _pkcs15_create_typed_objects(struct pkcs15_fw_data *fw_data)
 
 	/* Match up related keys and certificates */
 	pkcs15_bind_related_objects(fw_data);
-	sc_log(context, "found %i FW objects", fw_data->num_objects);
+	sc_log(context, "found %u FW objects", fw_data->num_objects);
 
 	return rv;
 }
@@ -1387,20 +1360,52 @@ int slot_get_logged_in_state(struct sc_pkcs11_slot *slot)
 	if (!pin_info)
 		goto out;
 	sc_pkcs15_get_pin_info(p15card, pin_obj);
-	logged_in = pin_info->logged_in;
+	logged_in = pin_info->logged_in & ~SC_PIN_STATE_NEEDS_CHANGE;
 out:
 	return logged_in;
 }
 
+int slot_get_card_state(struct sc_pkcs11_slot *slot)
+{
+	struct pkcs15_fw_data *fw_data = NULL;
+	struct sc_pkcs15_card *p15card = NULL;
+	int rv = 0;
+
+	if (slot->p11card == NULL) {
+		return 0;
+	}
+
+	fw_data = (struct pkcs15_fw_data *) slot->p11card->fws_data[slot->fw_data_idx];
+	if (!fw_data)
+		return 0;
+	p15card = fw_data->p15_card;
+	if (!p15card)
+		return 0;
+
+	if ((rv = sc_detect_card_presence(p15card->card->reader)) <= 0)
+		return 0;
+	return rv;
+}
+
 
 struct sc_pkcs15_object *
-_get_auth_object_by_name(struct sc_pkcs15_card *p15card, char *name)
+_get_auth_object_by_name(struct sc_pkcs15_card *p15card, char *name, char *label)
 {
 	struct sc_pkcs15_object *out = NULL;
 	int rv = SC_ERROR_OBJECT_NOT_FOUND;
 
 	/* please keep me in sync with md_get_pin_by_role() in minidriver */
-	if (!strcmp(name, "UserPIN"))   {
+
+	/* If 'label' is set, then search for PIN with that label */
+	if (label) {
+		struct sc_pkcs15_id id;
+		strncpy((char*)id.value, label, sizeof(id.value) - 1);
+		id.len = strlen(label);
+		if (id.len > sizeof(id.value))
+			id.len = sizeof(id.value);
+		rv = sc_pkcs15_find_pin_by_auth_id(p15card, &id, &out);
+	}
+	else if (!strcmp(name, "UserPIN"))   {
 		/* Try to get 'global' PIN; if no, get the 'local' one */
 		rv = sc_pkcs15_find_pin_by_flags(p15card, SC_PKCS15_PIN_TYPE_FLAGS_PIN_GLOBAL,
 				SC_PKCS15_PIN_TYPE_FLAGS_MASK, NULL, &out);
@@ -1450,16 +1455,42 @@ _get_auth_object_by_name(struct sc_pkcs15_card *p15card, char *name)
 	return rv ? NULL : out;
 }
 
+/* If all certificates and public keys are visible, we can claim conformance
+ * to Public Certificate Token profile, making life easier for many applications
+ * saying, they do not need to login to see all keys available */
+static void _add_profile_object(struct sc_pkcs11_slot *slot, struct pkcs15_fw_data *fw_data, int public_certificates)
+{
+	/* Public Certificates Token in PKCS #11 3.0 */
+	struct pkcs15_any_object *any_pobj = NULL;
+	int rv;
+
+	if (slot->profile) {
+		struct pkcs15_profile_object *pobj = (struct pkcs15_profile_object *)slot->profile;
+		/* already exists -- downgrade if we found some non-public certificates */
+		if (pobj->profile_id == CKP_PUBLIC_CERTIFICATES_TOKEN && !public_certificates) {
+			pobj->profile_id = CKP_AUTHENTICATION_TOKEN;
+		}
+		return;
+	}
+
+	rv = __pkcs15_create_profile_object(fw_data, public_certificates, &any_pobj);
+	if (rv != CKR_OK || any_pobj == NULL) {
+		return;
+	}
+	pkcs15_add_object(slot, any_pobj, NULL);
+	slot->profile = any_pobj;
+}
 
 static void
 _add_pin_related_objects(struct sc_pkcs11_slot *slot, struct sc_pkcs15_object *pin_obj,
 		struct pkcs15_fw_data *fw_data, struct pkcs15_fw_data *move_to_fw)
 {
 	struct sc_pkcs15_auth_info *pin_info = (struct sc_pkcs15_auth_info *)pin_obj->data;
-	unsigned i;
+	int public_certificates = 1;
+	unsigned int i;
 
 	sc_log(context, "Add objects related to PIN('%.*s',ID:%s)", (int) sizeof pin_obj->label, pin_obj->label, sc_pkcs15_print_id(&pin_info->auth_id));
-	for (i=0; i < fw_data->num_objects; i++) {
+	for (i = 0; i < fw_data->num_objects; i++) {
 		struct pkcs15_any_object *obj = fw_data->objects[i];
 
 		/* "Fake" objects we've generated */
@@ -1472,28 +1503,29 @@ _add_pin_related_objects(struct sc_pkcs11_slot *slot, struct sc_pkcs15_object *p
 		sc_log(context, "ObjID(%p,%.*s,%x):%s", obj, (int) sizeof obj->p15_object->label, obj->p15_object->label,
 				obj->p15_object->type, sc_pkcs15_print_id(&obj->p15_object->auth_id));
 		if (!sc_pkcs15_compare_id(&pin_info->auth_id, &obj->p15_object->auth_id))   {
-			sc_log(context, "Ignoring object %d", i);
+			sc_log(context, "Ignoring object %u", i);
 			continue;
 		}
 
 		if (is_privkey(obj)) {
-			sc_log(context, "Slot:%p, obj:%p  Adding private key %d to PIN '%.*s'", slot, obj, i, (int) sizeof pin_obj->label, pin_obj->label);
+			sc_log(context, "Slot:%p, obj:%p  Adding private key %u to PIN '%.*s'", slot, obj, i, (int)sizeof pin_obj->label, pin_obj->label);
 			pkcs15_add_object(slot, obj, NULL);
 		}
 		else if (is_data(obj)) {
-			sc_log(context, "Slot:%p Adding data object %d to PIN '%.*s'", slot, i, (int) sizeof pin_obj->label, pin_obj->label);
+			sc_log(context, "Slot:%p Adding data object %u to PIN '%.*s'", slot, i, (int)sizeof pin_obj->label, pin_obj->label);
 			pkcs15_add_object(slot, obj, NULL);
 		}
 		else if (is_cert(obj)) {
-			sc_log(context, "Slot:%p Adding cert object %d to PIN '%.*s'", slot, i, (int) sizeof pin_obj->label, pin_obj->label);
+			sc_log(context, "Slot:%p Adding cert object %u to PIN '%.*s'", slot, i, (int)sizeof pin_obj->label, pin_obj->label);
 			pkcs15_add_object(slot, obj, NULL);
+			public_certificates = 0;
 		}
 		else if (is_skey(obj)) {
-			sc_log(context, "Slot:%p Adding secret key object %d to PIN '%.*s'", slot, i, (int) sizeof pin_obj->label, pin_obj->label);
+			sc_log(context, "Slot:%p Adding secret key object %u to PIN '%.*s'", slot, i, (int)sizeof pin_obj->label, pin_obj->label);
 			pkcs15_add_object(slot, obj, NULL);
 		}
 		else   {
-			sc_log(context, "Slot:%p Object %d skipped", slot, i);
+			sc_log(context, "Slot:%p Object %u skipped", slot, i);
 			continue;
 		}
 
@@ -1501,28 +1533,26 @@ _add_pin_related_objects(struct sc_pkcs11_slot *slot, struct sc_pkcs15_object *p
 			int tail = fw_data->num_objects - i - 1;
 
 			move_to_fw->objects[move_to_fw->num_objects++] = obj;
-			if (tail)
-				memcpy(&fw_data->objects[i], &fw_data->objects[i + 1], sizeof(fw_data->objects[0]) * tail);
+			if (tail > 0)
+				memmove(&fw_data->objects[i], &fw_data->objects[i + 1], sizeof(fw_data->objects[0]) * tail);
 			i--;
 			fw_data->num_objects--;
 		}
 	}
+	_add_profile_object(slot, fw_data, public_certificates);
 }
 
 
 static void
 _add_public_objects(struct sc_pkcs11_slot *slot, struct pkcs15_fw_data *fw_data)
 {
-	/* Public Certificates Token in PKCS #11 3.0 */
-	struct pkcs15_any_object *pobj = NULL;
 	int public_certificates = 1;
-	CK_RV rv;
 	unsigned i;
 
 	if (slot == NULL || fw_data == NULL)
 		return;
 
-	sc_log(context, "%i public objects to process", fw_data->num_objects);
+	sc_log(context, "%u public objects to process", fw_data->num_objects);
 	for (i=0; i < fw_data->num_objects; i++) {
 		struct pkcs15_any_object *obj = fw_data->objects[i];
 
@@ -1535,9 +1565,9 @@ _add_public_objects(struct sc_pkcs11_slot *slot, struct pkcs15_fw_data *fw_data)
 		/* Ignore 'private' object */
 		if (obj->p15_object->flags & SC_PKCS15_CO_FLAG_PRIVATE) {
 			/* If we found some non-accessible public object,
-			 * we can no longer claim Public Ceritificate Token conformance */
-			if (obj->p15_object->type & SC_PKCS15_TYPE_PUBKEY ||
-				obj->p15_object->type & SC_PKCS15_TYPE_CERT) {
+			 * we can no longer claim Public Certificate Token conformance */
+			if ((obj->p15_object->type & SC_PKCS15_TYPE_CLASS_MASK) == SC_PKCS15_TYPE_PUBKEY ||
+				(obj->p15_object->type & SC_PKCS15_TYPE_CLASS_MASK) == SC_PKCS15_TYPE_CERT) {
 				public_certificates = 0;
 			}
 			continue;
@@ -1555,17 +1585,8 @@ _add_public_objects(struct sc_pkcs11_slot *slot, struct pkcs15_fw_data *fw_data)
 			obj->p15_object->type);
 		pkcs15_add_object(slot, obj, NULL);
 	}
-
-	/* If all certificates and public keys are visible, we can claim conformance
-	 * to Public Certificate Token profile, making life easier for many applications
-	 * saying, they do not need to login to see all keys available */
-	rv = __pkcs15_create_profile_object(fw_data, public_certificates, &pobj);
-	if (rv != CKR_OK || pobj == NULL) {
-		return;
-	}
-	pkcs15_add_object(slot, pobj, NULL);
+	_add_profile_object(slot, fw_data, public_certificates);
 }
-
 
 static CK_RV
 pkcs15_create_tokens(struct sc_pkcs11_card *p11card, struct sc_app_info *app_info)
@@ -1576,11 +1597,17 @@ pkcs15_create_tokens(struct sc_pkcs11_card *p11card, struct sc_app_info *app_inf
 	unsigned int cs_flags = sc_pkcs11_conf.create_slots_flags;
 	CK_RV rv;
 	int rc, i, idx;
+	scconf_block *conf_block = NULL;
+	char *user_pin = NULL, *sign_pin = NULL;
 
 	if (p11card) {
 		sc_log(context, "create PKCS#15 tokens; fws:%p,%p,%p", p11card->fws_data[0], p11card->fws_data[1], p11card->fws_data[2]);
 	}
 	sc_log(context, "create slots flags 0x%X", cs_flags);
+
+	if (p11card) {
+		p11card->num_slots = 0;
+	}
 
 	/* Find out framework data corresponding to the given application */
 	fw_data = get_fw_data(p11card, app_info, &idx);
@@ -1593,17 +1620,34 @@ pkcs15_create_tokens(struct sc_pkcs11_card *p11card, struct sc_app_info *app_inf
 	}
 	sc_log(context, "Use FW data with index %i; fw_data->p15_card %p", idx, fw_data->p15_card);
 
+	conf_block = sc_get_conf_block(p11card->card->ctx, "framework", "pkcs15", 1);
+	if (conf_block && app_info)   {
+		scconf_block **blocks = NULL;
+		char str_path[SC_MAX_AID_STRING_SIZE];
+
+		memset(str_path, 0, sizeof(str_path));
+		sc_bin_to_hex(app_info->path.value, app_info->path.len, str_path, sizeof(str_path), 0);
+		blocks = scconf_find_blocks(p11card->card->ctx->conf, conf_block, "application", str_path);
+		if (blocks)   {
+			if (blocks[0]) {
+				user_pin = (char *)scconf_get_str(blocks[0], "user_pin", NULL);
+				sign_pin = (char *)scconf_get_str(blocks[0], "sign_pin", NULL);
+			}
+			free(blocks);
+		}
+	}
+
 	/* Try to identify UserPIN and SignPIN by their symbolic name */
-	auth_user_pin = _get_auth_object_by_name(fw_data->p15_card, "UserPIN");
+	auth_user_pin = _get_auth_object_by_name(fw_data->p15_card, "UserPIN", user_pin);
 	if (cs_flags & SC_PKCS11_SLOT_FOR_PIN_SIGN)
-		auth_sign_pin = _get_auth_object_by_name(fw_data->p15_card, "SignPIN");
+		auth_sign_pin = _get_auth_object_by_name(fw_data->p15_card, "SignPIN", sign_pin);
 	sc_log(context, "Flags:0x%X; Auth User/Sign PINs %p/%p", cs_flags, auth_user_pin, auth_sign_pin);
 
 	/* Add PKCS#15 objects of the known types to the framework data */
 	rc = _pkcs15_create_typed_objects(fw_data);
 	if (rc < 0)
 		return sc_to_cryptoki_error(rc, NULL);
-	sc_log(context, "Found %d FW objects objects", fw_data->num_objects);
+	sc_log(context, "Found %u FW objects objects", fw_data->num_objects);
 
 	/* Create slots for all non-unblock, non-so PINs if:
 	 *  - 'UserPIN' cannot be identified (VT: for some cards with incomplete PIN flags);
@@ -1620,6 +1664,13 @@ pkcs15_create_tokens(struct sc_pkcs11_card *p11card, struct sc_app_info *app_inf
 			return sc_to_cryptoki_error(rc, NULL);
 		auth_count = rc;
 		sc_log(context, "Found %d authentication objects", auth_count);
+
+		for (i = 0; i < auth_count; i++) {
+			struct sc_pkcs15_auth_info *pin_info = (struct sc_pkcs15_auth_info *)auths[i]->data;
+			if (!_is_slot_auth_object(pin_info))
+				continue;
+			p11card->num_slots++;
+		}
 
 		for (i = 0; i < auth_count; i++) {
 			struct sc_pkcs15_auth_info *pin_info = (struct sc_pkcs15_auth_info*)auths[i]->data;
@@ -1644,6 +1695,10 @@ pkcs15_create_tokens(struct sc_pkcs11_card *p11card, struct sc_app_info *app_inf
 		}
 	}
 	else   {
+		if (auth_user_pin && (cs_flags & SC_PKCS11_SLOT_FOR_PIN_USER))
+			p11card->num_slots++;
+		if (auth_sign_pin && (cs_flags & SC_PKCS11_SLOT_FOR_PIN_SIGN))
+			p11card->num_slots++;
 		sc_log(context, "User/Sign PINs %p/%p", auth_user_pin, auth_sign_pin);
 		if (auth_user_pin && (cs_flags & SC_PKCS11_SLOT_FOR_PIN_USER)) {
 			/* For the UserPIN of the first slot create slot */
@@ -1737,9 +1792,16 @@ pkcs15_login(struct sc_pkcs11_slot *slot, CK_USER_TYPE userType,
 				rc = lock_card(fw_data);
 
 			if (sc_pkcs11_conf.pin_unblock_style == SC_PKCS11_PIN_UNBLOCK_SO_LOGGED_INITPIN)   {
-				if (ulPinLen && ulPinLen < sizeof(fw_data->user_puk))   {
-					memcpy(fw_data->user_puk, pPin, ulPinLen);
-					fw_data->user_puk_len = (unsigned int) ulPinLen;
+				if (ulPinLen)   {
+					unsigned char *user_puk = sc_mem_secure_alloc(ulPinLen);
+					if (user_puk) {
+						memcpy(user_puk, pPin, ulPinLen);
+
+						sc_mem_secure_clear_free(fw_data->user_puk, fw_data->user_puk_len);
+
+						fw_data->user_puk = user_puk;
+						fw_data->user_puk_len = (unsigned int) ulPinLen;
+					}
 				}
 			}
 
@@ -1867,13 +1929,26 @@ pkcs15_login(struct sc_pkcs11_slot *slot, CK_USER_TYPE userType,
 }
 
 
+/**
+ * Unlike OpenSC minidriver and OpenSCToken, the OpenSC PKCS#11 module does
+ * not benefit on an external PIN status tracking. Since the OpenSC module is
+ * incapable of detecting whether or not it is executed in concurrently
+ * running processes, it cannot simply logout of a token as it may conflict
+ * with a login session of a different process. If `SW_PIN_LOGOUT_ONLY` is
+ * set to `1`, the OpenSC PKCS#11 module will rely on its PIN tracking in
+ * software only without actually logging out of the token.
+ */
+#define SW_PIN_LOGOUT_ONLY 1
+
 static CK_RV
 pkcs15_logout(struct sc_pkcs11_slot *slot)
 {
 	struct sc_pkcs11_card *p11card = slot->p11card;
 	struct pkcs15_fw_data *fw_data = NULL;
 	CK_RV ret = CKR_OK;
+#if !(defined(SW_PIN_LOGOUT_ONLY) && SW_PIN_LOGOUT_ONLY == 1)
 	int rc;
+#endif
 
 	if (!p11card)
 		return sc_to_cryptoki_error(SC_ERROR_INVALID_CARD, "C_Logout");
@@ -1883,11 +1958,15 @@ pkcs15_logout(struct sc_pkcs11_slot *slot)
 	if (!fw_data->p15_card)
 		return sc_to_cryptoki_error(SC_ERROR_INVALID_CARD, "C_Logout");
 
-	memset(fw_data->user_puk, 0, sizeof(fw_data->user_puk));
+	sc_mem_secure_clear_free(fw_data->user_puk, fw_data->user_puk_len);
+	fw_data->user_puk = NULL;
 	fw_data->user_puk_len = 0;
 
 	sc_pkcs15_pincache_clear(fw_data->p15_card);
 
+#if defined(SW_PIN_LOGOUT_ONLY) && SW_PIN_LOGOUT_ONLY == 1
+	sc_log(context, "Clearing PIN state without calling sc_logout()");
+#else
 	rc = sc_logout(fw_data->p15_card->card);
 
 	/* Ignore missing card specific logout functions. #302 */
@@ -1902,6 +1981,7 @@ pkcs15_logout(struct sc_pkcs11_slot *slot)
 		if (rc != SC_SUCCESS)
 			ret = sc_to_cryptoki_error(rc, "C_Logout");
 	}
+#endif
 
 	/* TODO DEE free any session objects ? */
 
@@ -2027,11 +2107,6 @@ pkcs15_initialize(struct sc_pkcs11_slot *slot, void *ptr,
 			return sc_to_cryptoki_error(rc, "C_InitToken");
 		}
 
-		sc_log(context, "set pkcs15init callbacks");
-		pkcs15init_sopin = (char *)pPin;
-		pkcs15init_sopin_len = ulPinLen;
-		sc_pkcs15init_set_callbacks(&pkcs15init_callbacks);
-
 		if (p15card)   {
 			sc_log(context, "pkcs15init erase card");
 			sc_pkcs15init_erase_card(p15card, profile, NULL);
@@ -2042,14 +2117,12 @@ pkcs15_initialize(struct sc_pkcs11_slot *slot, void *ptr,
 			rc = sc_pkcs15init_bind(p11card->card, "pkcs15", NULL, NULL, &profile);
 			if (rc < 0) {
 				sc_log(context, "pkcs15init bind error %i", rc);
-				sc_pkcs15init_set_callbacks(NULL);
 				sc_unlock(p11card->card);
 				return sc_to_cryptoki_error(rc, "C_InitToken");
 			}
 
 			rc = sc_pkcs15init_finalize_profile(p11card->card, profile, NULL);
 			if (rc) {
-				sc_pkcs15init_set_callbacks(NULL);
 				sc_log(context, "Cannot finalize profile: %i", rc);
 				return sc_to_cryptoki_error(rc, "C_InitToken");
 			}
@@ -2070,12 +2143,6 @@ pkcs15_initialize(struct sc_pkcs11_slot *slot, void *ptr,
 			rc = sc_pkcs15init_add_app(p11card->card, profile, &init_args);
 			sc_log(context, "pkcs15init: create application returns %i", rc);
 		}
-
-		pkcs15init_sopin = NULL;
-		pkcs15init_sopin_len = 0;
-
-		sc_log(context, "pkcs15init: unset callbacks");
-		sc_pkcs15init_set_callbacks(NULL);
 
 		sc_log(context, "pkcs15init: unbind");
 		sc_pkcs15init_unbind(profile);
@@ -2255,12 +2322,12 @@ pkcs15_create_private_key(struct sc_pkcs11_slot *slot, struct sc_profile *profil
 			break;
 		case CKK_EC_EDWARDS:
 			args.key.algorithm = SC_ALGORITHM_EDDSA;
-			/* TODO */
-			return CKR_ATTRIBUTE_VALUE_INVALID;
+			ec = &args.key.u.ec;
+			break;
 		case CKK_EC_MONTGOMERY:
 			args.key.algorithm = SC_ALGORITHM_XEDDSA;
-			/* TODO */
-			return CKR_ATTRIBUTE_VALUE_INVALID;
+			ec = &args.key.u.ec;
+			break;
 		case CKK_EC:
 			args.key.algorithm = SC_ALGORITHM_EC;
 			ec = &args.key.u.ec;
@@ -2302,17 +2369,25 @@ pkcs15_create_private_key(struct sc_pkcs11_slot *slot, struct sc_profile *profil
 		case CKA_VALUE:
 			if (key_type == CKK_GOSTR3410)
 				bn = &gost->d;
-			if (key_type == CKK_EC)
+			else if (key_type == CKK_EC ||
+					key_type == CKK_EC_EDWARDS ||
+					key_type == CKK_EC_MONTGOMERY) {
 				bn = &ec->privateD;
+			}
 			break;
 		case CKA_EC_PARAMS:
 			ec->params.der.value = calloc(1, attr->ulValueLen);
 			ec->params.der.len = attr->ulValueLen;
 			rv = attr_extract(attr, ec->params.der.value, &ec->params.der.len);
-			if (rv != CKR_OK)
+			if (rv != CKR_OK) {
+				free(ec->params.der.value);
+				ec->params.der.value = NULL;
 				goto out;
-			if (sc_pkcs15_fix_ec_parameters(p11card->card->ctx, &ec->params) != SC_SUCCESS)
-				return CKR_ATTRIBUTE_VALUE_INVALID;
+			}
+			if (sc_pkcs15_fix_ec_parameters(p11card->card->ctx, &ec->params) != SC_SUCCESS) {
+				rv = CKR_ATTRIBUTE_VALUE_INVALID;
+				goto out;
+			}
 			break;
 		case CKA_SIGN:
 			args.usage |= pkcs15_check_bool_cka(attr, SC_PKCS15_PRKEY_USAGE_SIGN);
@@ -2322,6 +2397,9 @@ pkcs15_create_private_key(struct sc_pkcs11_slot *slot, struct sc_profile *profil
 			break;
 		case CKA_DECRYPT:
 			args.usage |= pkcs15_check_bool_cka(attr, SC_PKCS15_PRKEY_USAGE_DECRYPT);
+			break;
+		case CKA_DERIVE:
+			args.usage |= pkcs15_check_bool_cka(attr, SC_PKCS15_PRKEY_USAGE_DERIVE);
 			break;
 		case CKA_UNWRAP:
 			args.usage |= pkcs15_check_bool_cka(attr, SC_PKCS15_PRKEY_USAGE_UNWRAP);
@@ -2339,7 +2417,8 @@ pkcs15_create_private_key(struct sc_pkcs11_slot *slot, struct sc_profile *profil
 
 		if (bn) {
 			if (attr->ulValueLen > 1024)   {
-				return CKR_ATTRIBUTE_VALUE_INVALID;
+				rv = CKR_ATTRIBUTE_VALUE_INVALID;
+				goto out;
 			}
 			bn->len = attr->ulValueLen;
 			bn->data = (u8 *) attr->pValue;
@@ -2356,7 +2435,8 @@ pkcs15_create_private_key(struct sc_pkcs11_slot *slot, struct sc_profile *profil
 	else if (key_type == CKK_GOSTR3410)   {
 		if (!gost->d.len)   {
 			sc_log(context, "Template to store the GOST key is incomplete");
-			return CKR_ATTRIBUTE_VALUE_INVALID;
+			rv = CKR_ATTRIBUTE_VALUE_INVALID;
+			goto out;
 		}
 		/* CKA_VALUE arrives in little endian form. pkcs15init framework expects it in a big endian one. */
 		rc = sc_mem_reverse(gost->d.data, gost->d.len);
@@ -2364,11 +2444,13 @@ pkcs15_create_private_key(struct sc_pkcs11_slot *slot, struct sc_profile *profil
 			rv = sc_to_cryptoki_error(rc, "C_CreateObject");
 			goto out;
 		}
-	}
-	else if (key_type == CKK_EC)   {
-		if (!ec->privateD.len || !ec->params.field_length)   {
+	} else if (key_type == CKK_EC ||
+			key_type == CKK_EC_EDWARDS ||
+			key_type == CKK_EC_MONTGOMERY) {
+		if (!ec->privateD.len || !ec->params.field_length) {
 			sc_log(context, "Template to store the EC private key is incomplete");
-			return CKR_TEMPLATE_INCOMPLETE;
+			rv = CKR_TEMPLATE_INCOMPLETE;
+			goto out;
 		}
 	}
 
@@ -2384,9 +2466,14 @@ pkcs15_create_private_key(struct sc_pkcs11_slot *slot, struct sc_profile *profil
 
 	rv = CKR_OK;
 
-out:	return rv;
+out:
+	if (key_type == CKK_EC ||
+			key_type == CKK_EC_EDWARDS ||
+			key_type == CKK_EC_MONTGOMERY) {
+		sc_clear_ec_params(&ec->params);
+	}
+	return rv;
 }
-
 
 /*
  * Secret key objects can be stored on card, if the card supports them
@@ -2438,8 +2525,9 @@ pkcs15_create_secret_key(struct sc_pkcs11_slot *slot, struct sc_profile *profile
 
 	/* CKA_TOKEN defaults to false */
 	rv = attr_find(pTemplate, ulCount, CKA_TOKEN, &_token, NULL);
-	if (rv != CKR_OK)
+	if (rv != CKR_TEMPLATE_INCOMPLETE && rv != CKR_OK) {
 		return rv;
+	}
 
 	/* See if the "slot" is pin protected. If so, get the PIN id */
 	if ((pin = slot_data_auth_info(slot->fw_data)) != NULL)
@@ -2584,7 +2672,6 @@ out:
 	return rv;
 }
 
-
 static CK_RV
 pkcs15_create_public_key(struct sc_pkcs11_slot *slot, struct sc_profile *profile,
 		CK_ATTRIBUTE_PTR pTemplate, CK_ULONG ulCount, CK_OBJECT_HANDLE_PTR phObject)
@@ -2629,9 +2716,13 @@ pkcs15_create_public_key(struct sc_pkcs11_slot *slot, struct sc_profile *profile
 			ec = &args.key.u.ec;
 			break;
 		case CKK_EC_EDWARDS:
+			args.key.algorithm = SC_ALGORITHM_EDDSA;
+			ec = &args.key.u.ec;
+			break;
 		case CKK_EC_MONTGOMERY:
-			/* TODO: -DEE Do not have real pkcs15 card with EC */
-			/* fall through */
+			args.key.algorithm = SC_ALGORITHM_XEDDSA;
+			ec = &args.key.u.ec;
+			break;
 		default:
 			return CKR_ATTRIBUTE_VALUE_INVALID;
 	}
@@ -2672,18 +2763,49 @@ pkcs15_create_public_key(struct sc_pkcs11_slot *slot, struct sc_profile *profile
 		case CKA_WRAP:
 			args.usage |= pkcs15_check_bool_cka(attr, SC_PKCS15_PRKEY_USAGE_WRAP);
 			break;
+		case CKA_DERIVE:
+			args.usage |= pkcs15_check_bool_cka(attr, SC_PKCS15_PRKEY_USAGE_DERIVE);
+			break;
 		case CKA_EC_POINT:
-			if (key_type == CKK_EC) {
-				if (sc_pkcs15_decode_pubkey_ec(p11card->card->ctx, ec, attr->pValue, attr->ulValueLen) < 0)
+			switch (key_type) {
+			case CKK_EC:
+				if (sc_pkcs15_decode_pubkey_ec(p11card->card->ctx, ec, attr->pValue, attr->ulValueLen) < 0) {
+					free(ec->ecpointQ.value);
+					ec->ecpointQ.value = NULL;
+					ec->ecpointQ.len = 0;
+					sc_clear_ec_params(&ec->params);
 					return CKR_ATTRIBUTE_VALUE_INVALID;
+				}
+
+				break;
+			case CKK_EC_EDWARDS:
+			case CKK_EC_MONTGOMERY:
+				/* TODO my need to decode here too to support OS vs BS */
+				/* Difference between 25519 and 448 versions set by ec->ecpointQ.len below */
+				ec->ecpointQ.value = calloc(1, attr->ulValueLen);
+				ec->ecpointQ.len = attr->ulValueLen;
+				rv = attr_extract(attr, ec->ecpointQ.value, &ec->ecpointQ.len);
+				if (rv != CKR_OK) {
+					free(ec->ecpointQ.value);
+					ec->ecpointQ.value = NULL;
+					ec->ecpointQ.len = 0;
+					sc_clear_ec_params(&ec->params);
+					return CKR_ATTRIBUTE_VALUE_INVALID;
+				}
+				break;
+
+			default:
+				return CKR_ATTRIBUTE_VALUE_INVALID;
 			}
 			break;
 		case CKA_EC_PARAMS:
 			ec->params.der.value = calloc(1, attr->ulValueLen);
 			ec->params.der.len = attr->ulValueLen;
 			rv = attr_extract(attr, ec->params.der.value, &ec->params.der.len);
-			if (rv != CKR_OK)
+			if (rv != CKR_OK) {
+				sc_clear_ec_params(&ec->params);
 				return CKR_ATTRIBUTE_VALUE_INVALID;
+			}
 			break;
 		default:
 			/* ignore unknown attrs, or flag error? */
@@ -2698,18 +2820,45 @@ pkcs15_create_public_key(struct sc_pkcs11_slot *slot, struct sc_profile *profile
 		}
 	}
 
+	if (key_type == CKK_EC_EDWARDS) {
+		if (ec->ecpointQ.len == BYTES4BITS(256)) /* note extra bit */
+			ec->params.id = oid_ED25519;
+		else if (ec->ecpointQ.len == ED448_KEY_SIZE_BYTES)
+			ec->params.id = oid_ED448;
+		else
+			return CKR_ATTRIBUTE_VALUE_INVALID;
+
+	} else if (key_type == CKK_EC_MONTGOMERY) {
+		if (ec->ecpointQ.len == BYTES4BITS(256)) /* note extra bit */
+			ec->params.id = oid_X25519;
+		else if (ec->ecpointQ.len == BYTES4BITS(448))
+			ec->params.id = oid_X448;
+		else
+			return CKR_ATTRIBUTE_VALUE_INVALID;
+	}
+
 	if (key_type == CKK_RSA) {
 		if (!rsa->modulus.len || !rsa->exponent.len)
 			return CKR_TEMPLATE_INCOMPLETE;
-	}
-	else if (key_type == CKK_EC) {
-		if (!ec->ecpointQ.len || !ec->params.der.value)   {
+	} else if (key_type == CKK_EC ||
+			key_type == CKK_EC_EDWARDS ||
+			key_type == CKK_EC_MONTGOMERY) {
+		rc = sc_pkcs15_fix_ec_parameters(p11card->card->ctx, &ec->params);
+
+		if (rc || !ec->ecpointQ.len || !ec->params.der.value) {
 			sc_log(context, "Template to store the EC public key is incomplete");
 			return CKR_TEMPLATE_INCOMPLETE;
 		}
 	}
 
 	rc = sc_pkcs15init_store_public_key(fw_data->p15_card, profile, &args, &key_obj);
+	/* free args now */
+	if (key_type == CKK_EC ||
+			key_type == CKK_EC_EDWARDS ||
+			key_type == CKK_EC_MONTGOMERY) {
+		sc_clear_ec_params(&ec->params);
+		free(ec->ecpointQ.value);
+	}
 	if (rc < 0)
 		return sc_to_cryptoki_error(rc, "C_CreateObject");
 
@@ -2922,24 +3071,12 @@ pkcs15_create_object(struct sc_pkcs11_slot *slot, CK_ATTRIBUTE_PTR pTemplate, CK
 		return rv;
 
 	rv = attr_find(pTemplate, ulCount, CKA_TOKEN, &_token, NULL);
-	if (rv == CKR_TEMPLATE_INCOMPLETE) {
-		/* TODO OpenSC has not checked CKA_TOKEN == TRUE, so only
-		 * so only enforce for secret_key
-		 */
-		if (_class != CKO_SECRET_KEY)
-			_token = TRUE; /* default if not in template */
-	}
-	else if (rv != CKR_OK) {
+	if (rv != CKR_TEMPLATE_INCOMPLETE && rv != CKR_OK) {
 		return rv;
 	}
 
-	/* TODO The previous code does not check for CKA_TOKEN=TRUE
-	 * PKCS#11 CreatObject examples always have it, but
-	 * PKCS#11 says the default is false.
-	 * for backward compatibility, will default to TRUE
-	 */
-	 /* Dont need profile id creating session only objects,
-		except when the card supports temporary on card session objects */
+	/* Dont need profile if creating session only objects,
+	 * except when the card supports temporary on card session objects */
 	p15init_create_object = _token == TRUE || (p11card->card->caps & SC_CARD_CAP_ONCARD_SESSION_OBJECTS) == SC_CARD_CAP_ONCARD_SESSION_OBJECTS;
 
 	if (p15init_create_object) {
@@ -2962,6 +3099,7 @@ pkcs15_create_object(struct sc_pkcs11_slot *slot, CK_ATTRIBUTE_PTR pTemplate, CK
 		rc = sc_pkcs15init_finalize_profile(p11card->card, profile, aid);
 		if (rc != CKR_OK) {
 			sc_log(context, "Cannot finalize profile: %i", rc);
+			sc_pkcs15init_unbind(profile);
 			sc_unlock(p11card->card);
 			return sc_to_cryptoki_error(rc, "C_CreateObject");
 		}
@@ -3000,28 +3138,38 @@ pkcs15_create_object(struct sc_pkcs11_slot *slot, CK_ATTRIBUTE_PTR pTemplate, CK
 
 
 static CK_RV
-get_X509_usage_privk(CK_ATTRIBUTE_PTR pTempl, CK_ULONG ulCount, unsigned long *x509_usage)
+get_usage_privk(CK_ATTRIBUTE_PTR pTempl, CK_ULONG ulCount, unsigned long *x509_usage, unsigned int *usage)
 {
 	CK_ULONG i;
 	for (i = 0; i < ulCount; i++) {
-		CK_ATTRIBUTE_TYPE typ = pTempl[i].type;
-		CK_BBOOL *val = (CK_BBOOL *) pTempl[i].pValue;
-		if (val == NULL)
-			continue;
-		if (typ == CKA_SIGN && *val)
-			*x509_usage |= SC_PKCS15INIT_X509_DIGITAL_SIGNATURE;
-		if (typ == CKA_UNWRAP && *val)
-			*x509_usage |= SC_PKCS15INIT_X509_KEY_ENCIPHERMENT;
-		if (typ == CKA_DECRYPT && *val)
-			*x509_usage |= SC_PKCS15INIT_X509_DATA_ENCIPHERMENT;
-		if (typ == CKA_DERIVE && *val)
-			*x509_usage |= SC_PKCS15INIT_X509_KEY_AGREEMENT;
-		if (typ == CKA_OPENSC_NON_REPUDIATION && *val)
-			*x509_usage |= SC_PKCS15INIT_X509_NON_REPUDIATION;
-		if (typ == CKA_VERIFY || typ == CKA_WRAP || typ == CKA_ENCRYPT) {
-			sc_log(context,
-				"get_X509_usage_privk(): invalid typ = 0x%0lx",
-				typ);
+		switch (pTempl[i].type) {
+		case CKA_SIGN:
+			*x509_usage |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15INIT_X509_DIGITAL_SIGNATURE);
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15_PRKEY_USAGE_SIGN);
+			break;
+		case CKA_SIGN_RECOVER:
+			/* FIXME x509_usage */
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15_PRKEY_USAGE_SIGNRECOVER);
+			break;
+		case CKA_UNWRAP:
+			*x509_usage |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15INIT_X509_KEY_ENCIPHERMENT);
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15_PRKEY_USAGE_UNWRAP);
+			break;
+		case CKA_DECRYPT:
+			*x509_usage |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15INIT_X509_DATA_ENCIPHERMENT);
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15_PRKEY_USAGE_DECRYPT);
+			break;
+		case CKA_DERIVE:
+			*x509_usage |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15INIT_X509_KEY_AGREEMENT);
+			break;
+		case CKA_OPENSC_NON_REPUDIATION:
+			*x509_usage |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15INIT_X509_NON_REPUDIATION);
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15_PRKEY_USAGE_NONREPUDIATION);
+			break;
+		case CKA_VERIFY:
+		case CKA_WRAP:
+		case CKA_ENCRYPT:
+			sc_log(context, "invalid type = 0x%0lx", pTempl[i].type);
 			return CKR_ATTRIBUTE_TYPE_INVALID;
 		}
 	}
@@ -3030,26 +3178,35 @@ get_X509_usage_privk(CK_ATTRIBUTE_PTR pTempl, CK_ULONG ulCount, unsigned long *x
 
 
 static CK_RV
-get_X509_usage_pubk(CK_ATTRIBUTE_PTR pTempl, CK_ULONG ulCount, unsigned long *x509_usage)
+get_usage_pubk(CK_ATTRIBUTE_PTR pTempl, CK_ULONG ulCount, unsigned long *x509_usage, unsigned int *usage)
 {
 	CK_ULONG i;
 	for (i = 0; i < ulCount; i++) {
-		CK_ATTRIBUTE_TYPE typ = pTempl[i].type;
-		CK_BBOOL *val = (CK_BBOOL *) pTempl[i].pValue;
-		if (val == NULL)
-			continue;
-		if (typ == CKA_VERIFY && *val)
-			*x509_usage |= SC_PKCS15INIT_X509_DIGITAL_SIGNATURE;
-		if (typ == CKA_WRAP && *val)
-			*x509_usage |= SC_PKCS15INIT_X509_KEY_ENCIPHERMENT;
-		if (typ == CKA_ENCRYPT && *val)
-			*x509_usage |= SC_PKCS15INIT_X509_DATA_ENCIPHERMENT;
-		if (typ == CKA_DERIVE && *val)
-			*x509_usage |= SC_PKCS15INIT_X509_KEY_AGREEMENT;
-		if (typ == CKA_SIGN || typ == CKA_UNWRAP || typ == CKA_DECRYPT) {
-			sc_log(context,
-				"get_X509_usage_pubk(): invalid typ = 0x%0lx",
-				typ);
+		switch (pTempl[i].type) {
+		case CKA_VERIFY:
+			*x509_usage |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15INIT_X509_DIGITAL_SIGNATURE);
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15_PRKEY_USAGE_VERIFY);
+			break;
+		case CKA_VERIFY_RECOVER:
+			/* FIXME x509_usage */
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15_PRKEY_USAGE_VERIFYRECOVER);
+			break;
+		case CKA_WRAP:
+			*x509_usage |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15INIT_X509_KEY_ENCIPHERMENT);
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15_PRKEY_USAGE_WRAP);
+			break;
+		case CKA_ENCRYPT:
+			*x509_usage |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15INIT_X509_DATA_ENCIPHERMENT);
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15_PRKEY_USAGE_ENCRYPT);
+			break;
+		case CKA_DERIVE:
+			/* FIXME x509_usage */
+			*usage      |= pkcs15_check_bool_cka(pTempl + i, SC_PKCS15INIT_X509_KEY_AGREEMENT);
+			break;
+		case CKA_SIGN:
+		case CKA_UNWRAP:
+		case CKA_DECRYPT:
+			sc_log(context, "invalid type = 0x%0lx", pTempl[i].type);
 			return CKR_ATTRIBUTE_TYPE_INVALID;
 		}
 	}
@@ -3162,7 +3319,6 @@ pkcs15_gen_keypair(struct sc_pkcs11_slot *slot, CK_MECHANISM_PTR pMechanism,
 	struct sc_aid *aid = NULL;
 	struct pkcs15_fw_data *fw_data = NULL;
 	struct sc_pkcs15init_keygen_args keygen_args;
-	struct sc_pkcs15init_pubkeyargs pub_args;
 	struct sc_pkcs15_object	 *priv_key_obj = NULL, *pub_key_obj = NULL;
 	struct pkcs15_any_object *priv_any_obj = NULL, *pub_any_obj = NULL;
 	struct pkcs15_prkey_object *priv_prk_obj = NULL;
@@ -3175,6 +3331,8 @@ pkcs15_gen_keypair(struct sc_pkcs11_slot *slot, CK_MECHANISM_PTR pMechanism,
 	int		rc;
 	CK_RV rv = CKR_OK;
 	CK_BBOOL always_auth = CK_FALSE;
+	CK_BBOOL sensitive = CK_FALSE;
+	CK_BBOOL extractable = CK_FALSE;
 
 	sc_log(context, "Key pair generation, mech = 0x%0lx",
 		   pMechanism->mechanism);
@@ -3214,12 +3372,11 @@ pkcs15_gen_keypair(struct sc_pkcs11_slot *slot, CK_MECHANISM_PTR pMechanism,
 	}
 
 	memset(&keygen_args, 0, sizeof(keygen_args));
-	memset(&pub_args, 0, sizeof(pub_args));
 
 	/* 1. Convert the pkcs11 attributes to pkcs15init args */
 
 	if ((pin = slot_data_auth_info(slot->fw_data)) != NULL)
-		keygen_args.prkey_args.auth_id = pub_args.auth_id = pin->auth_id;
+		keygen_args.prkey_args.auth_id = pin->auth_id;
 
 	rv = attr_find2(pPubTpl, ulPubCnt, pPrivTpl, ulPrivCnt, CKA_KEY_TYPE,
 		&keytype, NULL);
@@ -3238,8 +3395,7 @@ pkcs15_gen_keypair(struct sc_pkcs11_slot *slot, CK_MECHANISM_PTR pMechanism,
 
 	if (keytype == CKK_GOSTR3410)   {
 		keygen_args.prkey_args.key.algorithm = SC_ALGORITHM_GOSTR3410;
-		pub_args.key.algorithm               = SC_ALGORITHM_GOSTR3410;
-		rv = set_gost3410_params(&keygen_args.prkey_args, &pub_args,
+		rv = set_gost3410_params(&keygen_args.prkey_args, NULL,
 				pPubTpl, ulPubCnt, pPrivTpl, ulPrivCnt);
 		if (rv != CKR_OK)
 			goto kpgen_done;
@@ -3248,56 +3404,43 @@ pkcs15_gen_keypair(struct sc_pkcs11_slot *slot, CK_MECHANISM_PTR pMechanism,
 	else if (keytype == CKK_RSA)   {
 		/* default value (CKA_KEY_TYPE isn't set) or CKK_RSA is set */
 		keygen_args.prkey_args.key.algorithm = SC_ALGORITHM_RSA;
-		pub_args.key.algorithm               = SC_ALGORITHM_RSA;
 
 		rv = attr_find2(pPubTpl, ulPubCnt, pPrivTpl, ulPrivCnt,	CKA_MODULUS_BITS, &keybits, NULL);
 		if (rv != CKR_OK)
 			keybits = 1024; /* Default key size */
 		/* TODO: check allowed values of keybits */
-	}
-	else if (keytype == CKK_EC)   {
+	} else if (keytype == CKK_EC || keytype == CKK_EC_EDWARDS || keytype == CKK_EC_MONTGOMERY) {
 		struct sc_lv_data *der = &keygen_args.prkey_args.key.u.ec.params.der;
 		void *ptr = NULL;
 
-		der->len = sizeof(struct sc_object_id);
 		rv = attr_find_and_allocate_ptr(pPubTpl, ulPubCnt, CKA_EC_PARAMS, &ptr, &der->len);
 		der->value = (unsigned char *) ptr;
 		if (rv != CKR_OK)   {
 			sc_unlock(p11card->card);
-			return sc_to_cryptoki_error(rv, "C_GenerateKeyPair");
+			return rv;
 		}
-
-		keygen_args.prkey_args.key.algorithm = SC_ALGORITHM_EC;
-		pub_args.key.algorithm               = SC_ALGORITHM_EC;
-	}
-	else if (keytype == CKK_EC_EDWARDS) {
-		/* TODO Validate EC_PARAMS contains curveName "edwards25519" or "edwards448" (from RFC 8032)
-		 * or id-Ed25519 or id-Ed448 (or equivalent OIDs in oId field) (from RFC 8410)
-		 * otherwise return CKR_CURVE_NOT_SUPPORTED
-		 */
-		keygen_args.prkey_args.key.algorithm = SC_ALGORITHM_EDDSA;
-		pub_args.key.algorithm               = SC_ALGORITHM_EDDSA;
-		return CKR_CURVE_NOT_SUPPORTED;
-	}
-	else if (keytype == CKK_EC_MONTGOMERY) {
-		/* TODO Validate EC_PARAMS contains curveName "curve25519" or "curve448" (from RFC 7748)
-		 * or id-X25519 or id-X448 (or equivalent OIDs in oId field) (from RFC 8410)
-		 * otherwise return CKR_CURVE_NOT_SUPPORTED
-		 */
-		keygen_args.prkey_args.key.algorithm = SC_ALGORITHM_XEDDSA;
-		pub_args.key.algorithm               = SC_ALGORITHM_XEDDSA;
-		return CKR_CURVE_NOT_SUPPORTED;
-	}
-	else   {
+		if (sc_pkcs15_fix_ec_parameters(context, &keygen_args.prkey_args.key.u.ec.params) < 0) {
+			rv = CKR_CURVE_NOT_SUPPORTED;
+			goto kpgen_done;
+		}
+	} else {
 		/* CKA_KEY_TYPE is set, but keytype isn't correct */
 		rv = CKR_ATTRIBUTE_VALUE_INVALID;
 		goto kpgen_done;
 	}
 
+	if (keytype == CKK_EC) {
+		keygen_args.prkey_args.key.algorithm = SC_ALGORITHM_EC;
+	} else if (keytype == CKK_EC_EDWARDS) {
+		keygen_args.prkey_args.key.algorithm = SC_ALGORITHM_EDDSA;
+	} else if (keytype == CKK_EC_MONTGOMERY) {
+		keygen_args.prkey_args.key.algorithm = SC_ALGORITHM_XEDDSA;
+	}
+
 	id.len = SC_PKCS15_MAX_ID_SIZE;
 	rv = attr_find2(pPubTpl, ulPubCnt, pPrivTpl, ulPrivCnt,	CKA_ID, &id.value, &id.len);
 	if (rv == CKR_OK)
-		keygen_args.prkey_args.id = pub_args.id = id;
+		keygen_args.prkey_args.id = id;
 
 	len = sizeof(priv_label) - 1;
 	rv = attr_find(pPrivTpl, ulPrivCnt, CKA_LABEL, priv_label, &len);
@@ -3310,21 +3453,37 @@ pkcs15_gen_keypair(struct sc_pkcs11_slot *slot, CK_MECHANISM_PTR pMechanism,
 	if (rv == CKR_OK) {
 		pub_label[len] = '\0';
 		keygen_args.pubkey_label = pub_label;
-		pub_args.label = pub_label;
 	}
 
-	rv = get_X509_usage_privk(pPrivTpl, ulPrivCnt, &keygen_args.prkey_args.x509_usage);
+	rv = get_usage_privk(pPrivTpl, ulPrivCnt, &keygen_args.prkey_args.x509_usage, &keygen_args.prkey_args.usage);
 	if (rv == CKR_OK)
-		rv = get_X509_usage_pubk(pPubTpl, ulPubCnt, &keygen_args.prkey_args.x509_usage);
+		rv = get_usage_pubk(pPubTpl, ulPubCnt, &keygen_args.prkey_args.x509_usage, &keygen_args.pubkey_usage);
 	if (rv != CKR_OK)
 		goto kpgen_done;
-	pub_args.x509_usage = keygen_args.prkey_args.x509_usage;
 
 	len = sizeof(always_auth);
 	rv = attr_find(pPrivTpl, ulPrivCnt, CKA_ALWAYS_AUTHENTICATE, &always_auth, &len);
 	if (rv == CKR_OK && always_auth == CK_TRUE) {
 		keygen_args.prkey_args.user_consent = 1;
 	}
+
+	/* set EXTRACTABLE and SENSITIVESE flags */
+	len = sizeof(extractable);
+	rv = attr_find(pPrivTpl, ulPrivCnt, CKA_EXTRACTABLE, &extractable, &len);
+	if (rv == CKR_OK && extractable == CK_TRUE)
+		keygen_args.prkey_args.access_flags |= SC_PKCS15_PRKEY_ACCESS_EXTRACTABLE;
+	else
+		keygen_args.prkey_args.access_flags |= SC_PKCS15_PRKEY_ACCESS_NEVEREXTRACTABLE;
+
+	len = sizeof(sensitive);
+	rv = attr_find(pPrivTpl, ulPrivCnt, CKA_SENSITIVE, &sensitive, &len);
+	if (rv == CKR_OK && sensitive == CK_TRUE) {
+		keygen_args.prkey_args.access_flags |= SC_PKCS15_PRKEY_ACCESS_SENSITIVE;
+		keygen_args.prkey_args.access_flags |= SC_PKCS15_PRKEY_ACCESS_ALWAYSSENSITIVE;
+	}
+
+	/* This is called form C_GenerateKey, key is alwways LOCAL (PKCS#11 v3.0 section 4.7.2) */
+	keygen_args.prkey_args.access_flags |= SC_PKCS15_PRKEY_ACCESS_LOCAL;
 
 	/* 3.a Try on-card key pair generation */
 
@@ -3368,6 +3527,7 @@ pkcs15_gen_keypair(struct sc_pkcs11_slot *slot, CK_MECHANISM_PTR pMechanism,
 	rv = sc_pkcs15_dup_pubkey(context, ((struct pkcs15_pubkey_object *)pub_any_obj)->pub_data, &priv_prk_obj->pub_data);
 
 kpgen_done:
+	sc_pkcs15_erase_prkey(&keygen_args.prkey_args.key);
 	sc_pkcs15init_unbind(profile);
 	sc_unlock(p11card->card);
 
@@ -3385,6 +3545,7 @@ pkcs15_skey_destroy(struct sc_pkcs11_session *session, void *object)
 	struct pkcs15_any_object *any_obj = (struct pkcs15_any_object*) object;
 	struct sc_pkcs11_card *p11card = session->slot->p11card;
 	struct pkcs15_fw_data *fw_data = NULL;
+	struct sc_pkcs15_object *p15obj = any_obj->p15_object;
 	int rv;
 
 	if (!p11card)
@@ -3395,6 +3556,11 @@ pkcs15_skey_destroy(struct sc_pkcs11_session *session, void *object)
 	if (!fw_data->p15_card)
 		return sc_to_cryptoki_error(SC_ERROR_INVALID_CARD, "C_GenerateKeyPair");
 
+	if (p15obj->session_object) {
+		struct sc_pkcs15_skey_info *skey_info = ((struct pkcs15_skey_object *)any_obj)->info;
+		sc_pkcs15_free_skey_info(skey_info);
+		free(p15obj);
+	}
 	/* TODO assuming this is a session only object. */
 	rv = sc_lock(p11card->card);
 	if (rv < 0)
@@ -3617,7 +3783,7 @@ pkcs15_set_attrib(struct sc_pkcs11_session *session, struct sc_pkcs15_object *p1
 			ck_rv = CKR_ATTRIBUTE_READ_ONLY;
 			goto set_attr_done;
 		}
-		rv = sc_pkcs15init_change_attrib(fw_data->p15_card, profile, p15_object, 
+		rv = sc_pkcs15init_change_attrib(fw_data->p15_card, profile, p15_object,
 				P15_ATTR_TYPE_VALUE, attr->pValue, (unsigned int) attr->ulValueLen);
 		break;
 	default:
@@ -3774,6 +3940,8 @@ pkcs15_cert_cmp_attribute(struct sc_pkcs11_session *session,
 	size_t	len, _len;
 
 	sc_log(context, "pkcs15_cert_cmp_attribute() called");
+	if (!attr)
+		return 0;
 	if (!p11card)
 		return sc_to_cryptoki_error(SC_ERROR_INVALID_CARD, "C_GetAttributeValue");
 	fw_data = (struct pkcs15_fw_data *) p11card->fws_data[session->slot->fw_data_idx];
@@ -3789,6 +3957,8 @@ pkcs15_cert_cmp_attribute(struct sc_pkcs11_session *session,
 	 * in the ASN.1 encoded SEQUENCE OF SET,
 	 * while OpenSC just keeps the SET in the issuer/subject field. */
 	case CKA_ISSUER:
+		if (!attr->pValue)
+			return 0;
 		if (check_cert_data_read(fw_data, cert) != 0)
 			break;
 		if (cert->cert_data->issuer_len == 0)
@@ -3805,6 +3975,8 @@ pkcs15_cert_cmp_attribute(struct sc_pkcs11_session *session,
 		}
 		break;
 	case CKA_SUBJECT:
+		if (!attr->pValue)
+			return 0;
 		if (check_cert_data_read(fw_data, cert) != 0)
 			break;
 		if (cert->cert_data->subject_len == 0)
@@ -3983,7 +4155,7 @@ pkcs15_prkey_get_attribute(struct sc_pkcs11_session *session,
 		break;
 	case CKA_EXTRACTABLE:
 		check_attribute_buffer(attr, sizeof(CK_BBOOL));
-		*(CK_BBOOL*)attr->pValue = FALSE;
+		*(CK_BBOOL *)attr->pValue = (prkey->prv_info->access_flags & SC_PKCS15_PRKEY_ACCESS_EXTRACTABLE) != 0;
 		break;
 	case CKA_LABEL:
 		len = strnlen(prkey->prv_p15obj->label, sizeof prkey->prv_p15obj->label);
@@ -4136,7 +4308,7 @@ pkcs15_prkey_sign(struct sc_pkcs11_session *session, void *obj,
 	struct sc_pkcs11_card *p11card = session->slot->p11card;
 	struct pkcs15_fw_data *fw_data = NULL;
 	CK_RV rv;
-	int flags = 0, prkey_has_path = 0, rc;
+	int flags = 0, rc;
 	unsigned sign_flags = SC_PKCS15_PRKEY_USAGE_SIGN | SC_PKCS15_PRKEY_USAGE_SIGNRECOVER
 			| SC_PKCS15_PRKEY_USAGE_NONREPUDIATION;
 
@@ -4157,33 +4329,30 @@ pkcs15_prkey_sign(struct sc_pkcs11_session *session, void *obj,
 	if (prkey == NULL)
 		return CKR_KEY_FUNCTION_NOT_PERMITTED;
 
-	if (prkey->prv_info->path.len || prkey->prv_info->path.aid.len)
-		prkey_has_path = 1;
-
 	switch (pMechanism->mechanism) {
 	case CKM_RSA_PKCS:
-		flags = SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_HASH_NONE;
+		flags = SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_HASH_NONE;
 		break;
 	case CKM_MD5_RSA_PKCS:
-		flags = SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_HASH_MD5;
+		flags = SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_HASH_MD5;
 		break;
 	case CKM_SHA1_RSA_PKCS:
-		flags = SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_HASH_SHA1;
+		flags = SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_HASH_SHA1;
 		break;
 	case CKM_SHA224_RSA_PKCS:
-		flags = SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_HASH_SHA224;
+		flags = SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_HASH_SHA224;
 		break;
 	case CKM_SHA256_RSA_PKCS:
-		flags = SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_HASH_SHA256;
+		flags = SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_HASH_SHA256;
 		break;
 	case CKM_SHA384_RSA_PKCS:
-		flags = SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_HASH_SHA384;
+		flags = SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_HASH_SHA384;
 		break;
 	case CKM_SHA512_RSA_PKCS:
-		flags = SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_HASH_SHA512;
+		flags = SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_HASH_SHA512;
 		break;
 	case CKM_RIPEMD160_RSA_PKCS:
-		flags = SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_HASH_RIPEMD160;
+		flags = SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_HASH_RIPEMD160;
 		break;
 	case CKM_RSA_X_509:
 		flags = SC_ALGORITHM_RSA_RAW;
@@ -4294,17 +4463,6 @@ pkcs15_prkey_sign(struct sc_pkcs11_session *session, void *obj,
 	       flags, ulDataLen, *pulDataLen);
 	rc = sc_pkcs15_compute_signature(fw_data->p15_card, prkey->prv_p15obj, flags,
 			pData, ulDataLen, pSignature, *pulDataLen, pMechanism);
-	if (rc < 0 && !sc_pkcs11_conf.lock_login && !prkey_has_path) {
-		/* If private key PKCS#15 object do not have 'path' attribute,
-		 * and if PKCS#11 login session is not locked,
-		 * the compute signature could fail because of concurrent access to the card
-		 * by other application that could change the current DF.
-		 * In this particular case try to 'reselect' application DF.
-		 */
-		if (reselect_app_df(fw_data->p15_card) == SC_SUCCESS)
-			rc = sc_pkcs15_compute_signature(fw_data->p15_card, prkey->prv_p15obj, flags,
-					pData, ulDataLen, pSignature, *pulDataLen, pMechanism);
-	}
 
 	sc_unlock(p11card->card);
 
@@ -4358,7 +4516,7 @@ pkcs15_prkey_unwrap(struct sc_pkcs11_session *session, void *obj,
 	/* Select the proper padding mechanism */
 	switch (pMechanism->mechanism) {
 	case CKM_RSA_PKCS:
-		flags |= SC_ALGORITHM_RSA_PAD_PKCS1;
+		flags |= SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02;
 		break;
 	case CKM_RSA_X_509:
 		flags |= SC_ALGORITHM_RSA_RAW;
@@ -4394,7 +4552,23 @@ pkcs15_prkey_decrypt(struct sc_pkcs11_session *session, void *obj,
 	struct pkcs15_fw_data *fw_data = NULL;
 	struct pkcs15_prkey_object *prkey;
 	unsigned char decrypted[512]; /* FIXME: Will not work for keys above 4096 bits */
-	int	buff_too_small, rv, flags = 0, prkey_has_path = 0;
+	int rv, flags = 0;
+	CK_ULONG mask, good, rv_pkcs11;
+
+	if (pulDataLen == NULL) {
+		/* This is call from the C_DecyptInit function */
+		sc_log(context, "C_DecryptInit...");
+		return CKR_OK;
+	}
+	if (pEncryptedData == NULL && ulEncryptedDataLen == 0) {
+		/* This is call from the C_DecryptFinalize function */
+		sc_log(context, "C_DecryptFinalize...");
+		*pulDataLen = 0;
+		return CKR_OK;
+	}
+	/* DecryptUpdate: we assume this code is called only once per session, either
+	 * from the C_Decrypt function or from an application using the C_DecryptUpdate call
+	 */
 
 	sc_log(context, "Initiating decryption.");
 
@@ -4413,13 +4587,10 @@ pkcs15_prkey_decrypt(struct sc_pkcs11_session *session, void *obj,
 	if (prkey == NULL)
 		return CKR_KEY_FUNCTION_NOT_PERMITTED;
 
-	if (prkey->prv_info->path.len || prkey->prv_info->path.aid.len)
-		prkey_has_path = 1;
-
 	/* Select the proper padding mechanism */
 	switch (pMechanism->mechanism) {
 	case CKM_RSA_PKCS:
-		flags |= SC_ALGORITHM_RSA_PAD_PKCS1;
+		flags |= SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02;
 		break;
 	case CKM_RSA_X_509:
 		flags |= SC_ALGORITHM_RSA_RAW;
@@ -4468,27 +4639,46 @@ pkcs15_prkey_decrypt(struct sc_pkcs11_session *session, void *obj,
 	rv = sc_pkcs15_decipher(fw_data->p15_card, prkey->prv_p15obj, flags,
 			pEncryptedData, ulEncryptedDataLen, decrypted, sizeof(decrypted), pMechanism);
 
-	if (rv < 0 && !sc_pkcs11_conf.lock_login && !prkey_has_path)
-		if (reselect_app_df(fw_data->p15_card) == SC_SUCCESS)
-			rv = sc_pkcs15_decipher(fw_data->p15_card, prkey->prv_p15obj, flags,
-					pEncryptedData, ulEncryptedDataLen, decrypted, sizeof(decrypted), pMechanism);
-
 	sc_unlock(p11card->card);
 
-	sc_log(context, "Decryption complete. Result %d.", rv);
+	sc_log(context, "Decryption complete.");
 
-	if (rv < 0)
+	/* Handle following code in constant-time
+	 * to prevent Marvin attack for PKCS#1 v1.5 padding. */
+
+	/* only padding error must be handled in constant-time way,
+	 * other error can be returned straight away */
+	if ((~constant_time_eq_s((size_t)rv, (size_t)SC_ERROR_WRONG_PADDING) & constant_time_lt_s(sizeof(decrypted), (size_t)rv)))
 		return sc_to_cryptoki_error(rv, "C_Decrypt");
 
-	buff_too_small = (*pulDataLen < (CK_ULONG)rv);
-	*pulDataLen = rv;
-	if (pData == NULL_PTR)
-		return CKR_OK;
-	if (buff_too_small)
-		return CKR_BUFFER_TOO_SMALL;
-	memcpy(pData, decrypted, *pulDataLen);
+	/* check rv for padding error */
+	good = ~constant_time_eq_i(rv, SC_ERROR_WRONG_PADDING);
+	rv_pkcs11 = sc_to_cryptoki_error(SC_ERROR_WRONG_PADDING, "C_Decrypt");
+	rv_pkcs11 = constant_time_select_s(good, CKR_OK, rv_pkcs11);
 
-	return CKR_OK;
+	if (pData == NULL_PTR) {
+		/* set length only if no error */
+		*pulDataLen = constant_time_select_s(good, rv, *pulDataLen);
+		/* return error only if original rv < 0 */
+		return rv_pkcs11;
+	}
+
+	/* check whether *pulDataLen < rv and set return value for small output buffer */
+	mask = good & constant_time_lt_s(*pulDataLen, rv);
+	rv_pkcs11 = constant_time_select_s(mask, CKR_BUFFER_TOO_SMALL, rv_pkcs11);
+	good &= ~mask;
+
+	/* move everything from decrypted into out buffer constant-time, if rv is ok */
+	for (CK_ULONG i = 0; i < *pulDataLen; i++) { /* iterate over whole pData to not disclose real depadded length */
+		CK_ULONG msg_index;
+		mask = good & constant_time_lt_s(i, sizeof(decrypted));		    /* i should be in the bounds of decrypted */
+		mask &= constant_time_lt_s(i, constant_time_select_s(good, rv, 0)); /* check that is in bounds of depadded message */
+		msg_index = constant_time_select_s(mask, i, 0);
+		pData[i] = constant_time_select_8(mask, decrypted[msg_index], pData[i]);
+	}
+	*pulDataLen = constant_time_select_s(good, rv, *pulDataLen);
+	/* do not log error code to prevent side channel attack */
+	return rv_pkcs11;
 }
 
 
@@ -4501,7 +4691,7 @@ pkcs15_prkey_derive(struct sc_pkcs11_session *session, void *obj,
 	struct sc_pkcs11_card *p11card = session->slot->p11card;
 	struct pkcs15_fw_data *fw_data = NULL;
 	struct pkcs15_prkey_object *prkey = (struct pkcs15_prkey_object *) obj;
-	int	need_unlock = 0, prkey_has_path = 0;
+	int	need_unlock = 0;
 	int	rv, flags = 0;
 	CK_BYTE_PTR pSeedData = NULL;
 	CK_ULONG ulSeedDataLen = 0;
@@ -4522,9 +4712,6 @@ pkcs15_prkey_derive(struct sc_pkcs11_session *session, void *obj,
 
 	if (prkey == NULL)
 		return CKR_KEY_FUNCTION_NOT_PERMITTED;
-
-	if (prkey->prv_info->path.len || prkey->prv_info->path.aid.len)
-		prkey_has_path = 1;
 
 	if (pData != NULL && *pulDataLen > 0) { /* TODO DEE only test for NULL? */
 		need_unlock = 1;
@@ -4552,10 +4739,6 @@ pkcs15_prkey_derive(struct sc_pkcs11_session *session, void *obj,
 	size_t len = *pulDataLen;
 	rv = sc_pkcs15_derive(fw_data->p15_card, prkey->prv_p15obj, flags,
 			pSeedData, ulSeedDataLen, pData, &len);
-	if (rv < 0 && !sc_pkcs11_conf.lock_login && !prkey_has_path && need_unlock)
-		if (reselect_app_df(fw_data->p15_card) == SC_SUCCESS)
-			rv = sc_pkcs15_derive(fw_data->p15_card, prkey->prv_p15obj, flags,
-					pSeedData, ulSeedDataLen, pData, &len);
 	*pulDataLen = len;
 
 	/* this may have been a request for size */
@@ -4627,17 +4810,10 @@ pkcs15_prkey_can_do(struct sc_pkcs11_session *session, void *obj,
 	LOG_FUNC_RETURN(context, CKR_OK);
 }
 
-
 static CK_RV
-pkcs15_prkey_init_params(struct sc_pkcs11_session *session,
-			CK_MECHANISM_PTR pMechanism)
+pkcs15_key_init_params(struct sc_pkcs11_session *session,
+		CK_MECHANISM_PTR pMechanism)
 {
-	const CK_RSA_PKCS_PSS_PARAMS *pss_params;
-	unsigned int expected_hash = 0, i;
-	const unsigned int hashes[5] = { CKM_SHA_1, CKM_SHA256,
-		CKM_SHA384, CKM_SHA512, CKM_SHA224 };
-	const CK_RSA_PKCS_OAEP_PARAMS *oaep_params;
-
 	switch (pMechanism->mechanism) {
 	case CKM_RSA_PKCS_PSS:
 	case CKM_SHA1_RSA_PKCS_PSS:
@@ -4645,79 +4821,29 @@ pkcs15_prkey_init_params(struct sc_pkcs11_session *session,
 	case CKM_SHA256_RSA_PKCS_PSS:
 	case CKM_SHA384_RSA_PKCS_PSS:
 	case CKM_SHA512_RSA_PKCS_PSS:
-		if (!pMechanism->pParameter ||
-			pMechanism->ulParameterLen != sizeof(CK_RSA_PKCS_PSS_PARAMS))
-			return CKR_MECHANISM_PARAM_INVALID;
+		return sc_pkcs11_validate_pss_params(pMechanism);
 
-		pss_params = (CK_RSA_PKCS_PSS_PARAMS*)pMechanism->pParameter;
-		if (pss_params->mgf < CKG_MGF1_SHA1 || pss_params->mgf > CKG_MGF1_SHA224)
-			return CKR_MECHANISM_PARAM_INVALID;
-
-		/* The hashAlg field can have any value for CKM_RSA_PKCS_PSS and must be
-		 * used again in the PSS padding; for the other mechanisms it strictly
-		 * must match the padding declared in the mechanism.
-		 */
-		if (pMechanism->mechanism == CKM_SHA1_RSA_PKCS_PSS) {
-			expected_hash = CKM_SHA_1;
-		} else if (pMechanism->mechanism == CKM_SHA224_RSA_PKCS_PSS) {
-			expected_hash = CKM_SHA224;
-		} else if (pMechanism->mechanism == CKM_SHA256_RSA_PKCS_PSS) {
-			expected_hash = CKM_SHA256;
-		} else if (pMechanism->mechanism == CKM_SHA384_RSA_PKCS_PSS) {
-			expected_hash = CKM_SHA384;
-		} else if (pMechanism->mechanism == CKM_SHA512_RSA_PKCS_PSS) {
-			expected_hash = CKM_SHA512;
-		} else if (pMechanism->mechanism == CKM_RSA_PKCS_PSS) {
-			for (i = 0; i < 5; ++i) {
-				if (hashes[i] == pss_params->hashAlg) {
-					expected_hash = hashes[i];
-				}
-			}
-		}
-
-		if (expected_hash != pss_params->hashAlg)
-			return CKR_MECHANISM_PARAM_INVALID;
-
-		break;
 	case CKM_RSA_PKCS_OAEP:
-		if (!pMechanism->pParameter ||
-			pMechanism->ulParameterLen != sizeof(CK_RSA_PKCS_OAEP_PARAMS))
-			return CKR_MECHANISM_PARAM_INVALID;
-
-		oaep_params = (CK_RSA_PKCS_OAEP_PARAMS*)pMechanism->pParameter;
-		switch (oaep_params->mgf) {
-		case CKG_MGF1_SHA1:
-		case CKG_MGF1_SHA224:
-		case CKG_MGF1_SHA256:
-		case CKG_MGF1_SHA384:
-		case CKG_MGF1_SHA512:
-			/* OK */
-			break;
-		default:
-			return CKR_MECHANISM_PARAM_INVALID;
-		}
-		/* TODO is there something more to check */
-		break;
+		return sc_pkcs11_validate_oaep_params(pMechanism);
 	}
 	return CKR_OK;
 }
 
-
 struct sc_pkcs11_object_ops pkcs15_prkey_ops = {
-	pkcs15_prkey_release,
-	pkcs15_prkey_set_attribute,
-	pkcs15_prkey_get_attribute,
-	sc_pkcs11_any_cmp_attribute,
-	pkcs15_any_destroy,
-	NULL,	/* get_size */
-	pkcs15_prkey_sign,
-	pkcs15_prkey_unwrap,
-	pkcs15_prkey_decrypt,
-	NULL,	/* encrypt */
-	pkcs15_prkey_derive,
-	pkcs15_prkey_can_do,
-	pkcs15_prkey_init_params,
-	NULL	/* wrap_key */
+		pkcs15_prkey_release,
+		pkcs15_prkey_set_attribute,
+		pkcs15_prkey_get_attribute,
+		sc_pkcs11_any_cmp_attribute,
+		pkcs15_any_destroy,
+		NULL, /* get_size */
+		pkcs15_prkey_sign,
+		pkcs15_prkey_unwrap,
+		pkcs15_prkey_decrypt,
+		NULL, /* encrypt */
+		pkcs15_prkey_derive,
+		pkcs15_prkey_can_do,
+		pkcs15_key_init_params,
+		NULL /* wrap_key */
 };
 
 /*
@@ -4772,6 +4898,7 @@ pkcs15_pubkey_get_attribute(struct sc_pkcs11_session *session, void *object, CK_
 		case CKA_MODULUS_BITS:
 		case CKA_VALUE:
 		case CKA_SPKI:
+		case CKA_PUBLIC_KEY_INFO:
 		case CKA_PUBLIC_EXPONENT:
 		case CKA_EC_PARAMS:
 		case CKA_EC_POINT:
@@ -4889,7 +5016,7 @@ pkcs15_pubkey_get_attribute(struct sc_pkcs11_session *session, void *object, CK_
 		return get_modulus_bits(pubkey->pub_data, attr);
 	case CKA_PUBLIC_EXPONENT:
 		return get_public_exponent(pubkey->pub_data, attr);
-	/* 
+	/*
 	 * PKCS#11 does not define a CKA_VALUE for a CKO_PUBLIC_KEY.
 	 * OpenSC does, but it is not consistent it what it returns
 	 * Internally to do verify, with OpenSSL, we need a SPKI that
@@ -4898,26 +5025,25 @@ pkcs15_pubkey_get_attribute(struct sc_pkcs11_session *session, void *object, CK_
 	 */
 	case CKA_VALUE:
 	case CKA_SPKI:
+	case CKA_PUBLIC_KEY_INFO:
 
-		if (attr->type != CKA_SPKI && pubkey->pub_info && pubkey->pub_info->direct.raw.value && pubkey->pub_info->direct.raw.len)   {
+		if (attr->type != CKA_SPKI && attr->type != CKA_PUBLIC_KEY_INFO && pubkey->pub_info && pubkey->pub_info->direct.raw.value && pubkey->pub_info->direct.raw.len) {
 			check_attribute_buffer(attr, pubkey->pub_info->direct.raw.len);
 			memcpy(attr->pValue, pubkey->pub_info->direct.raw.value, pubkey->pub_info->direct.raw.len);
-		}
-		else if (pubkey->pub_info && pubkey->pub_info->direct.spki.value && pubkey->pub_info->direct.spki.len)   {
+		} else if (pubkey->pub_info && pubkey->pub_info->direct.spki.value && pubkey->pub_info->direct.spki.len) {
 			check_attribute_buffer(attr, pubkey->pub_info->direct.spki.len);
 			memcpy(attr->pValue, pubkey->pub_info->direct.spki.value, pubkey->pub_info->direct.spki.len);
-		}
-		else if (pubkey->pub_data)   {
+		} else if (pubkey->pub_data) {
 			unsigned char *value = NULL;
 			size_t len;
 
-			if (attr->type != CKA_SPKI) {
+			if (attr->type != CKA_SPKI && attr->type != CKA_PUBLIC_KEY_INFO) {
 				if (sc_pkcs15_encode_pubkey(context, pubkey->pub_data, &value, &len))
 					return sc_to_cryptoki_error(SC_ERROR_INTERNAL, "C_GetAttributeValue");
-				} else {
-					if (sc_pkcs15_encode_pubkey_as_spki(context, pubkey->pub_data, &value, &len))
+			} else {
+				if (sc_pkcs15_encode_pubkey_as_spki(context, pubkey->pub_data, &value, &len))
 					return sc_to_cryptoki_error(SC_ERROR_INTERNAL, "C_GetAttributeValue");
-				}
+			}
 
 			if (attr->pValue == NULL_PTR) {
 				attr->ulValueLen = len;
@@ -4933,16 +5059,13 @@ pkcs15_pubkey_get_attribute(struct sc_pkcs11_session *session, void *object, CK_
 			memcpy(attr->pValue, value, len);
 
 			free(value);
-		}
-		else if (attr->type != CKA_SPKI && pubkey->base.p15_object && pubkey->base.p15_object->content.value && pubkey->base.p15_object->content.len)   {
+		} else if (attr->type != CKA_SPKI && attr->type != CKA_PUBLIC_KEY_INFO && pubkey->base.p15_object && pubkey->base.p15_object->content.value && pubkey->base.p15_object->content.len) {
 			check_attribute_buffer(attr, pubkey->base.p15_object->content.len);
 			memcpy(attr->pValue, pubkey->base.p15_object->content.value, pubkey->base.p15_object->content.len);
-		}
-		else if (cert && cert->cert_data) {
+		} else if (cert && cert->cert_data) {
 			check_attribute_buffer(attr, cert->cert_data->data.len);
 			memcpy(attr->pValue, cert->cert_data->data.value, cert->cert_data->data.len);
-		}
-		else   {
+		} else {
 			return CKR_ATTRIBUTE_TYPE_INVALID;
 		}
 		break;
@@ -4963,23 +5086,63 @@ pkcs15_pubkey_get_attribute(struct sc_pkcs11_session *session, void *object, CK_
 	return CKR_OK;
 }
 
-struct sc_pkcs11_object_ops pkcs15_pubkey_ops = {
-	pkcs15_pubkey_release,
-	pkcs15_pubkey_set_attribute,
-	pkcs15_pubkey_get_attribute,
-	sc_pkcs11_any_cmp_attribute,
-	pkcs15_any_destroy,
-	NULL,	/* get_size */
-	NULL,	/* sign */
-	NULL,	/* unwrap_key */
-	NULL,	/* decrypt */
-	NULL,	/* ecrypt */
-	NULL,	/* derive */
-	NULL,	/* can_do */
-	NULL,	/* init_params */
-	NULL	/* wrap_key */
-};
+static CK_RV
+pkcs15_pubkey_encrypt(struct sc_pkcs11_session *session, void *obj,
+		CK_MECHANISM_PTR pMechanism,
+		CK_BYTE_PTR pData, CK_ULONG ulDataLen,
+		CK_BYTE_PTR pEncryptedData, CK_ULONG_PTR pulEncryptedDataLen)
+{
+#ifdef ENABLE_OPENSSL
+	CK_ATTRIBUTE spki = {CKA_SPKI, NULL, 0};
+	CK_RV rv;
 
+	if (pMechanism == NULL)
+		return CKR_ARGUMENTS_BAD;
+
+	if (pulEncryptedDataLen == NULL) {
+		/* This is call from the C_EncryptInit function */
+		return CKR_OK;
+	}
+	if (pData == NULL && ulDataLen == 0) {
+		/* This is call from the C_EncryptFinalize function */
+		*pulEncryptedDataLen = 0;
+		return CKR_OK;
+	}
+	/* EncryptUpdate: the whole input is encrypted at once, as in pkcs15_prkey_decrypt() */
+
+	rv = pkcs15_pubkey_get_attribute(session, obj, &spki);
+	if (rv != CKR_OK)
+		return rv;
+	spki.pValue = malloc(spki.ulValueLen);
+	if (spki.pValue == NULL)
+		return CKR_HOST_MEMORY;
+	rv = pkcs15_pubkey_get_attribute(session, obj, &spki);
+	if (rv == CKR_OK)
+		rv = sc_pkcs11_encrypt_data(spki.pValue, spki.ulValueLen, pMechanism,
+				pData, ulDataLen, pEncryptedData, pulEncryptedDataLen);
+	free(spki.pValue);
+	return rv;
+#else
+	return CKR_FUNCTION_NOT_SUPPORTED;
+#endif
+}
+
+struct sc_pkcs11_object_ops pkcs15_pubkey_ops = {
+		pkcs15_pubkey_release,
+		pkcs15_pubkey_set_attribute,
+		pkcs15_pubkey_get_attribute,
+		sc_pkcs11_any_cmp_attribute,
+		pkcs15_any_destroy,
+		NULL,			/* get_size */
+		NULL,			/* sign */
+		NULL,			/* unwrap_key */
+		NULL,			/* decrypt */
+		pkcs15_pubkey_encrypt,	/* encrypt */
+		NULL,			/* derive */
+		NULL,			/* can_do */
+		pkcs15_key_init_params, /* init_params */
+		NULL			/* wrap_key */
+};
 
 /* PKCS#15 Data Object*/
 static void
@@ -5008,6 +5171,7 @@ pkcs15_dobj_get_value(struct sc_pkcs11_session *session,
 	struct pkcs15_fw_data *fw_data = NULL;
 	struct sc_card *card;
 	int rv;
+	int private_obj;
 
 	if (!p11card)
 		return sc_to_cryptoki_error(SC_ERROR_INVALID_CARD, "C_GetAttributeValue");
@@ -5030,7 +5194,8 @@ pkcs15_dobj_get_value(struct sc_pkcs11_session *session,
 	if (rv < 0)
 		return sc_to_cryptoki_error(rv, "C_GetAttributeValue");
 
-	rv = sc_pkcs15_read_data_object(fw_data->p15_card, dobj->info, out_data);
+	private_obj = dobj->data_flags;
+	rv = sc_pkcs15_read_data_object(fw_data->p15_card, dobj->info, private_obj, out_data);
 
 	sc_unlock(card);
 	if (rv < 0)
@@ -5204,6 +5369,10 @@ pkcs15_profile_get_attribute(struct sc_pkcs11_session *session, void *object, CK
 		check_attribute_buffer(attr, sizeof(CK_ULONG));
 		*(CK_ULONG*)attr->pValue = pobj->profile_id;
 		break;
+	case CKA_TOKEN:
+		check_attribute_buffer(attr, sizeof(CK_BBOOL));
+		*(CK_BBOOL*)attr->pValue = CK_TRUE;
+		break;
 	default:
 		return CKR_ATTRIBUTE_TYPE_INVALID;
 	}
@@ -5234,7 +5403,16 @@ struct sc_pkcs11_object_ops pkcs15_profile_ops = {
 static void
 pkcs15_skey_release(void *object)
 {
-	__pkcs15_release_object((struct pkcs15_any_object *) object);
+	struct pkcs15_skey_object *skey = (struct pkcs15_skey_object *)object;
+	struct sc_pkcs15_skey_info *skey_info = skey->info;
+	struct sc_pkcs15_object *p15obj = skey->skey_p15obj;
+
+	if (__pkcs15_release_object((struct pkcs15_any_object *)skey) == 0) {
+		if (p15obj->session_object) {
+			sc_pkcs15_free_skey_info(skey_info);
+			free(p15obj);
+		}
+	}
 }
 
 
@@ -5252,6 +5430,7 @@ pkcs15_skey_set_attribute(struct sc_pkcs11_session *session,
 	switch (attr->type) {
 	case CKA_VALUE:
 		if (attr->pValue) {
+			free(skey->info->data.value);
 			skey->info->data.value = calloc(1,attr->ulValueLen);
 			if (!skey->info->data.value)
 				return CKR_HOST_MEMORY;
@@ -5552,7 +5731,14 @@ pkcs15_skey_encrypt(struct sc_pkcs11_session *session, void *obj,
 	   can be an init operation or final operation..*/
 
 	if (skey && !(skey->info->usage & SC_PKCS15_PRKEY_USAGE_ENCRYPT))
+		skey = NULL;
+
+	/* TODO: should we look for a compatible key automatically? prv_next not implemented yet. */
+	/* skey = skey->prv_next; */
+
+	if (skey == NULL)
 		return CKR_KEY_FUNCTION_NOT_PERMITTED;
+
 	sc_log(context, "Using mechanism %lx.", pMechanism->mechanism);
 
 	switch (pMechanism->mechanism) {
@@ -5581,6 +5767,7 @@ pkcs15_skey_encrypt(struct sc_pkcs11_session *session, void *obj,
 		return sc_to_cryptoki_error(rv, "C_Encrypt...");
 
 	/* pointer CK_ULONG_PTR to size_t conversion */
+	lEncryptedDataLen = pulEncryptedDataLen ? *pulEncryptedDataLen : 0;
 	lpEncryptedDataLen = pulEncryptedDataLen ? &lEncryptedDataLen : NULL;
 
 	rv = sc_pkcs15_encrypt_sym(fw_data->p15_card, skey->prv_p15obj, flags,
@@ -5592,6 +5779,84 @@ pkcs15_skey_encrypt(struct sc_pkcs11_session *session, void *obj,
 
 	sc_unlock(p11card->card);
 	return sc_to_cryptoki_error(rv, "C_Encrypt...");
+}
+
+static CK_RV
+pkcs15_skey_decrypt(struct sc_pkcs11_session *session, void *obj,
+		CK_MECHANISM_PTR pMechanism,
+		CK_BYTE_PTR pEncryptedData, CK_ULONG ulEncryptedDataLen,
+		CK_BYTE_PTR pData, CK_ULONG_PTR pulDataLen)
+{
+	struct sc_pkcs11_card *p11card = session->slot->p11card;
+	struct pkcs15_fw_data *fw_data = NULL;
+	struct pkcs15_skey_object *skey = (struct pkcs15_skey_object *)obj;
+	int rv, flags = 0;
+	size_t lDataLen, *lpDataLen;
+
+	if (!p11card)
+		return sc_to_cryptoki_error(SC_ERROR_INVALID_CARD, "C_Decrypt...");
+	fw_data = (struct pkcs15_fw_data *)p11card->fws_data[session->slot->fw_data_idx];
+	if (!fw_data)
+		return sc_to_cryptoki_error(SC_ERROR_INTERNAL, "C_Decrypt...");
+	if (!fw_data->p15_card)
+		return sc_to_cryptoki_error(SC_ERROR_INVALID_CARD, "C_Decrypt...");
+
+	if (pMechanism == NULL) {
+		sc_log(context, "No mechanism specified\n");
+		return CKR_ARGUMENTS_BAD;
+	}
+
+	/* do not check NULL/0 in Data/DecryptedData here, this
+	   can be an init operation or final operation..*/
+
+	if (skey && !(skey->info->usage & SC_PKCS15_PRKEY_USAGE_DECRYPT))
+		skey = NULL;
+
+	/* Please read comments in pkcs15_skey_unwrap() and pkcs15_skey_wrap() */
+
+	if (skey == NULL)
+		return CKR_KEY_FUNCTION_NOT_PERMITTED;
+
+	sc_log(context, "Using mechanism %lx.", pMechanism->mechanism);
+
+	switch (pMechanism->mechanism) {
+	case CKM_AES_ECB:
+		/* handle this in card driver
+		if (ulDataLen % 16)
+			return CKR_DATA_LEN_RANGE; */
+		flags |= SC_ALGORITHM_AES_ECB;
+		break;
+	case CKM_AES_CBC:
+		/* handle this in card driver
+		if (ulDataLen % 16)
+			return CKR_DATA_LEN_RANGE; */
+		flags |= SC_ALGORITHM_AES_CBC;
+		break;
+	case CKM_AES_CBC_PAD:
+		flags |= SC_ALGORITHM_AES_CBC_PAD;
+		break;
+	default:
+		return CKR_MECHANISM_INVALID;
+	}
+
+	rv = sc_lock(p11card->card);
+
+	if (rv < 0)
+		return sc_to_cryptoki_error(rv, "C_Decrypt...");
+
+	/* pointer CK_ULONG_PTR to size_t conversion */
+	lDataLen = pulDataLen ? *pulDataLen : 0;
+	lpDataLen = pulDataLen ? &lDataLen : NULL;
+
+	rv = sc_pkcs15_decrypt_sym(fw_data->p15_card, skey->prv_p15obj, flags,
+			pEncryptedData, ulEncryptedDataLen, pData, lpDataLen,
+			pMechanism->pParameter, pMechanism->ulParameterLen);
+
+	if (pulDataLen)
+		*pulDataLen = *lpDataLen;
+
+	sc_unlock(p11card->card);
+	return sc_to_cryptoki_error(rv, "C_Decrypt...");
 }
 
 /*
@@ -5606,7 +5871,7 @@ struct sc_pkcs11_object_ops pkcs15_skey_ops = {
 	NULL,	/* get_size */
 	NULL,	/* sign */
 	pkcs15_skey_unwrap,
-	NULL,	/* decrypt */
+	pkcs15_skey_decrypt,	/* decrypt */
 	pkcs15_skey_encrypt,	/* encrypt */
 	NULL,	/* derive */
 	NULL,	/* can_do */
@@ -5751,24 +6016,21 @@ get_ec_pubkey_point(struct sc_pkcs15_pubkey *key, CK_ATTRIBUTE_PTR attr)
 	switch (key->algorithm) {
 	case SC_ALGORITHM_EDDSA:
 	case SC_ALGORITHM_XEDDSA:
-		rc = sc_pkcs15_encode_pubkey_eddsa(context, &key->u.eddsa, &value, &value_len);
-		if (rc != SC_SUCCESS)
-			return sc_to_cryptoki_error(rc, NULL);
+		/* For PKCS11 3.0 errata and 3.1, Edwards and Montgomery EC_POINT is raw byte string */
+		/* key->key->u.ec.ecpointQ is raw byte string */
+		if (key->u.ec.ecpointQ.value == NULL || key->u.ec.ecpointQ.len == 0)
+			return CKR_ATTRIBUTE_TYPE_INVALID;
 
 		if (attr->pValue == NULL_PTR) {
-			attr->ulValueLen = value_len;
-			free(value);
+			attr->ulValueLen = key->u.ec.ecpointQ.len;
 			return CKR_OK;
 		}
-		if (attr->ulValueLen < value_len) {
-			attr->ulValueLen = value_len;
-			free(value);
+		if (attr->ulValueLen < key->u.ec.ecpointQ.len) {
+			attr->ulValueLen = key->u.ec.ecpointQ.len;
 			return CKR_BUFFER_TOO_SMALL;
 		}
-		attr->ulValueLen = value_len;
-
-		memcpy(attr->pValue, value, value_len);
-		free(value);
+		attr->ulValueLen = key->u.ec.ecpointQ.len;
+		memcpy(attr->pValue, key->u.ec.ecpointQ.value, key->u.ec.ecpointQ.len);
 		return CKR_OK;
 
 	case SC_ALGORITHM_EC:
@@ -6098,9 +6360,7 @@ static CK_RV register_eddsa_mechanisms(struct sc_pkcs11_card *p11card, int flags
 	mech_info.ulMaxKeySize = max_key_size;
 
 #ifdef ENABLE_OPENSSL
-	/* TODO verification using EDDSA
 	mech_info.flags |= CKF_VERIFY;
-	*/
 #endif
 	if (flags & SC_ALGORITHM_EDDSA_RAW) {
 		mt = sc_pkcs11_new_fw_mechanism(CKM_EDDSA, &mech_info, CKK_EC_EDWARDS, NULL, NULL, NULL);
@@ -6177,10 +6437,10 @@ static CK_RV register_xeddsa_mechanisms(struct sc_pkcs11_card *p11card, int flag
 	return CKR_OK;
 }
 
-static int sc_pkcs11_register_aes_mechanisms(struct sc_pkcs11_card *p11card, int flags,
+static CK_RV sc_pkcs11_register_aes_mechanisms(struct sc_pkcs11_card *p11card, int flags,
 		CK_ULONG min_key_size, CK_ULONG max_key_size)
 {
-	int rc;
+	CK_RV rc;
 	CK_MECHANISM_INFO mech_info;
 	sc_pkcs11_mechanism_type_t *mt;
 	sc_card_t* card = p11card->card;
@@ -6235,7 +6495,7 @@ register_mechanisms(struct sc_pkcs11_card *p11card)
 	CK_ULONG ec_min_key_size, ec_max_key_size,
 		aes_min_key_size, aes_max_key_size;
 	unsigned long ec_ext_flags;
-	sc_pkcs11_mechanism_type_t *mt, *registered_mt;
+	sc_pkcs11_mechanism_type_t *mt = NULL, *registered_mt = NULL;
 	unsigned int num;
 	int rsa_flags = 0, ec_flags = 0, eddsa_flags = 0, xeddsa_flags = 0;
 	int ec_found = 0, gostr_flags = 0, aes_flags = 0;
@@ -6341,7 +6601,13 @@ register_mechanisms(struct sc_pkcs11_card *p11card)
 
 	/* Check if we support raw RSA */
 	if (rsa_flags & SC_ALGORITHM_RSA_RAW) {
+		CK_FLAGS old_flags = mech_info.flags;
+#ifdef ENABLE_OPENSSL
+		/* Encryption with the public key is done in software */
+		mech_info.flags |= CKF_ENCRYPT;
+#endif
 		mt = sc_pkcs11_new_fw_mechanism(CKM_RSA_X_509, &mech_info, CKK_RSA, NULL, NULL, NULL);
+		mech_info.flags = old_flags;
 		rc = sc_pkcs11_register_mechanism(p11card, mt, NULL);
 		sc_pkcs11_free_mechanism(&mt);
 		if (rc != CKR_OK)
@@ -6378,7 +6644,13 @@ register_mechanisms(struct sc_pkcs11_card *p11card)
 
 	/* No need to Check for PKCS1  We support it in software and turned it on above so always added it */
 	if (rsa_flags & SC_ALGORITHM_RSA_PAD_PKCS1) {
+		CK_FLAGS old_flags = mech_info.flags;
+#ifdef ENABLE_OPENSSL
+		/* Encryption with the public key is done in software */
+		mech_info.flags |= CKF_ENCRYPT;
+#endif
 		mt = sc_pkcs11_new_fw_mechanism(CKM_RSA_PKCS, &mech_info, CKK_RSA, NULL, NULL, NULL);
+		mech_info.flags = old_flags;
 		rc = sc_pkcs11_register_mechanism(p11card, mt, &registered_mt);
 		sc_pkcs11_free_mechanism(&mt);
 		if (rc != CKR_OK)
@@ -6436,12 +6708,17 @@ register_mechanisms(struct sc_pkcs11_card *p11card)
 
 	if (rsa_flags & SC_ALGORITHM_RSA_PAD_PSS) {
 		CK_FLAGS old_flags = mech_info.flags;
-		mech_info.flags &= ~(CKF_DECRYPT|CKF_ENCRYPT);
+		mech_info.flags &= ~(CKF_DECRYPT|CKF_ENCRYPT|CKF_WRAP|CKF_UNWRAP);
 		mt = sc_pkcs11_new_fw_mechanism(CKM_RSA_PKCS_PSS, &mech_info, CKK_RSA, NULL, NULL, NULL);
 		rc = sc_pkcs11_register_mechanism(p11card, mt, &registered_mt);
 		sc_pkcs11_free_mechanism(&mt);
 		if (rc != CKR_OK)
 			return rc;
+
+#ifdef ENABLE_OPENSSL
+		/* sc_pkcs11_register_sign_and_hash_mechanism expects software hash */
+		/* All hashes are in OpenSSL
+		 * Either the card set the hashes or we helped it above */
 
 		if (rsa_flags & SC_ALGORITHM_RSA_HASH_SHA1) {
 			rc = sc_pkcs11_register_sign_and_hash_mechanism(p11card,
@@ -6473,12 +6750,17 @@ register_mechanisms(struct sc_pkcs11_card *p11card)
 			if (rc != CKR_OK)
 				return rc;
 		}
+#endif /* ENABLE_OPENSSL */
 		mech_info.flags = old_flags;
 	}
 
 	if (rsa_flags & SC_ALGORITHM_RSA_PAD_OAEP) {
 		CK_FLAGS old_flags = mech_info.flags;
 		mech_info.flags &= ~(CKF_SIGN|CKF_VERIFY|CKF_SIGN_RECOVER|CKF_VERIFY_RECOVER);
+#ifdef ENABLE_OPENSSL
+		/* Encryption with the public key is done in software */
+		mech_info.flags |= CKF_ENCRYPT;
+#endif
 		mt = sc_pkcs11_new_fw_mechanism(CKM_RSA_PKCS_OAEP, &mech_info, CKK_RSA, NULL, NULL, NULL);
 		rc = sc_pkcs11_register_mechanism(p11card, mt, NULL);
 		sc_pkcs11_free_mechanism(&mt);
@@ -6489,7 +6771,7 @@ register_mechanisms(struct sc_pkcs11_card *p11card)
 	}
 
 	if (rsa_flags & SC_ALGORITHM_ONBOARD_KEY_GEN) {
-		mech_info.flags = CKF_GENERATE_KEY_PAIR;
+		mech_info.flags = CKF_HW | CKF_GENERATE_KEY_PAIR;
 		mt = sc_pkcs11_new_fw_mechanism(CKM_RSA_PKCS_KEY_PAIR_GEN, &mech_info, CKK_RSA, NULL, NULL, NULL);
 		if (!mt)
 			return CKR_HOST_MEMORY;
@@ -6532,19 +6814,4 @@ unlock_card(struct pkcs15_fw_data *fw_data)
 		fw_data->locked--;
 	}
 	return 0;
-}
-
-
-static int
-reselect_app_df(sc_pkcs15_card_t *p15card)
-{
-	int r = SC_SUCCESS;
-
-	if (p15card->file_app != NULL) {
-		/* if the application df (of the pkcs15 application) is specified select it */
-		sc_path_t *tpath = &p15card->file_app->path;
-		sc_log(p15card->card->ctx, "reselect application df");
-		r = sc_select_file(p15card->card, tpath, NULL);
-	}
-	return r;
 }

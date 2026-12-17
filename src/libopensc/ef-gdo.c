@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -35,6 +35,9 @@ sc_parse_ef_gdo_content(const unsigned char *gdo, size_t gdo_len,
 	const unsigned char *p = gdo;
 	size_t left = gdo_len;
 
+	if (!gdo)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	while (left >= 2) {
 		unsigned int cla, tag;
 		size_t tag_len;
@@ -49,6 +52,10 @@ sc_parse_ef_gdo_content(const unsigned char *gdo, size_t gdo_len,
 		}
 		if (p == NULL) {
 			/* done parsing */
+			break;
+		}
+		if (tag_len > (size_t)(gdo + gdo_len - p)) {
+			r = SC_ERROR_INVALID_DATA;
 			break;
 		}
 
@@ -92,7 +99,7 @@ sc_parse_ef_gdo(struct sc_card *card,
 {
 	struct sc_context *ctx;
 	struct sc_path path;
-	struct sc_file *file;
+	struct sc_file *file = NULL;
 	unsigned char *gdo = NULL;
 	size_t gdo_len = 0;
 	int r;
@@ -108,7 +115,7 @@ sc_parse_ef_gdo(struct sc_card *card,
 	r = sc_select_file(card, &path, &file);
 	LOG_TEST_GOTO_ERR(ctx, r, "Cannot select EF(GDO) file");
 
-	if (file->size) {
+	if (file && file->size) {
 		gdo_len = file->size;
 	} else {
 		gdo_len = 64;

@@ -16,7 +16,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -172,7 +172,7 @@ static int epass2003_pkcs15_create_dir(struct sc_profile *profile,
 
 		for (i = 0; create_efs[i]; ++i) {
 			if (sc_profile_get_file(profile, create_efs[i], &file)) {
-				sc_log(card->ctx, 
+				sc_log(card->ctx,
 					 "Inconsistent profile: cannot find %s",
 					 create_efs[i]);
 				SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE,
@@ -215,7 +215,7 @@ static int epass2003_pkcs15_create_pin(struct sc_profile *profile,
 	int r;
 	struct sc_pkcs15_auth_info *auth_info;
 
-	if (NULL == pin_obj)
+	if (NULL == pin_obj || NULL == pin_obj->data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	auth_info = (struct sc_pkcs15_auth_info *)pin_obj->data;
@@ -232,6 +232,7 @@ static int epass2003_pkcs15_create_pin(struct sc_profile *profile,
 		if (!pin || !pin_len || pin_len > 16)
 			return SC_ERROR_INVALID_ARGUMENTS;
 
+		memset(&data, 0, sizeof(data));
 		data.type = SC_EPASS2003_SECRET_PIN;
 		data.key_data.es_secret.kid = auth_info->attrs.pin.reference;
 		data.key_data.es_secret.ac[0] =
@@ -252,6 +253,7 @@ static int epass2003_pkcs15_create_pin(struct sc_profile *profile,
 		data.key_data.es_secret.key_len = pin_len;
 
 		r = sc_card_ctl(card, SC_CARDCTL_ENTERSAFE_WRITE_KEY, &data);
+		sc_mem_clear(&data, sizeof(data));
 		if (r < 0)
 			SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, r);
 		if (pin_obj) {
@@ -267,6 +269,7 @@ static int epass2003_pkcs15_create_pin(struct sc_profile *profile,
 		if (!puk || !puk_len || puk_len > 16)
 			return SC_ERROR_INVALID_ARGUMENTS;
 
+		memset(&data, 0, sizeof(data));
 		data.type = SC_EPASS2003_SECRET_PIN;
 		data.key_data.es_secret.kid =
 		    auth_info->attrs.pin.reference + 1;
@@ -288,6 +291,7 @@ static int epass2003_pkcs15_create_pin(struct sc_profile *profile,
 		data.key_data.es_secret.key_len = puk_len;
 
 		r = sc_card_ctl(card, SC_CARDCTL_ENTERSAFE_WRITE_KEY, &data);
+		sc_mem_clear(&data, sizeof(data));
 	}
 
 	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, r);
@@ -358,7 +362,7 @@ cosm_new_file(struct sc_profile *profile, struct sc_card *card,
 		 * the generic class (SC_PKCS15_TYPE_CERT)
 		 */
 		if (!(type & ~SC_PKCS15_TYPE_CLASS_MASK)) {
-			sc_log(card->ctx, 
+			sc_log(card->ctx,
 				 "File type %X not supported by card driver",
 				 type);
 			return SC_ERROR_INVALID_ARGUMENTS;
@@ -369,7 +373,7 @@ cosm_new_file(struct sc_profile *profile, struct sc_card *card,
 	sc_log(card->ctx,  "template %s; num %i\n",
 		 _template, num);
 	if (sc_profile_get_file(profile, _template, &file) < 0) {
-		sc_log(card->ctx, 
+		sc_log(card->ctx,
 			 "Profile doesn't define %s template '%s'\n", desc,
 			 _template);
 		return SC_ERROR_NOT_SUPPORTED;
@@ -387,10 +391,8 @@ cosm_new_file(struct sc_profile *profile, struct sc_card *card,
 	file->type = SC_FILE_TYPE_INTERNAL_EF;
 	file->ef_structure = structure;
 
-	sc_log(card->ctx, 
-		 "file size %"SC_FORMAT_LEN_SIZE_T"u; ef type %i/%i; id %04X, path_len %"SC_FORMAT_LEN_SIZE_T"u\n",
-		 file->size, file->type, file->ef_structure, file->id,
-		 file->path.len);
+	sc_log(card->ctx, "file size %zu; ef type %i/%i; id %04X, path_len %zu\n",
+			file->size, file->type, file->ef_structure, file->id, file->path.len);
 	sc_log(card->ctx,  "file path: %s",
 		 sc_print_path(&(file->path)));
 	*out = file;
@@ -414,10 +416,9 @@ static int epass2003_pkcs15_store_key(struct sc_profile *profile,
 				      struct sc_pkcs15_prkey *key)
 {
 	struct sc_card *card = p15card->card;
-	struct sc_pkcs15_prkey_info *key_info =
-	    (struct sc_pkcs15_prkey_info *)obj->data;
-	size_t idx = key_info->key_reference;
-	size_t keybits = key_info->modulus_length;
+	struct sc_pkcs15_prkey_info *key_info;
+	size_t idx;
+	size_t keybits;
 	struct sc_path path;
 	struct sc_file *tfile = NULL;
 	struct sc_file *file = NULL;
@@ -427,25 +428,31 @@ static int epass2003_pkcs15_store_key(struct sc_profile *profile,
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
-	sc_log(card->ctx, 
-		 "index %"SC_FORMAT_LEN_SIZE_T"u; id %s\n", idx,
-		 sc_pkcs15_print_id(&key_info->id));
-	if (key->algorithm != SC_ALGORITHM_RSA
-	    || key->algorithm != SC_ALGORITHM_RSA)
-		LOG_TEST_RET(card->ctx,
-			    SC_ERROR_NOT_SUPPORTED,
-			    "store key: only support RSA");
+	if (!obj || !obj->data || !key)
+		return SC_ERROR_INVALID_ARGUMENTS;
 
-	sc_log(card->ctx, 
+	if (key->algorithm != SC_ALGORITHM_RSA)
+		LOG_TEST_RET(card->ctx, SC_ERROR_NOT_SUPPORTED, "store key: only support RSA");
+
+	key_info = (struct sc_pkcs15_prkey_info *)obj->data;
+	idx = key_info->key_reference;
+	keybits = key_info->modulus_length;
+
+	sc_log(card->ctx, "index %zu; id %s\n", idx, sc_pkcs15_print_id(&key_info->id));
+
+	sc_log(card->ctx,
 		 "store key: with ID:%s and path:%s",
 		 sc_pkcs15_print_id(&key_info->id),
 		 sc_print_path(&key_info->path));
 
+	if (key_info->path.len < 2)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	/* allocate key object */
 	r = cosm_new_file(profile, card, SC_PKCS15_TYPE_PRKEY_RSA,
 			  key_info->key_reference, &file);
-	LOG_TEST_RET(card->ctx, r,
-		    "create key: failed to allocate new key object");
+	LOG_TEST_GOTO_ERR(card->ctx, r,
+			"create key: failed to allocate new key object");
 	file->size = keybits;
 	sc_log(card->ctx,  "private key path: %s",
 		 sc_print_path(&(file->path)));
@@ -454,44 +461,38 @@ static int epass2003_pkcs15_store_key(struct sc_profile *profile,
 	sc_delete_file(p15card->card, &file->path);
 	/* create */
 	r = sc_pkcs15init_create_file(profile, p15card, file);
-	LOG_TEST_RET(card->ctx, r,
-		    "create key: failed to create key file");
+	LOG_TEST_GOTO_ERR(card->ctx, r, "create key: failed to create key file");
 
-	sc_log(card->ctx, 
-		 "index %"SC_FORMAT_LEN_SIZE_T"u; keybits %"SC_FORMAT_LEN_SIZE_T"u\n",
-		 idx, keybits);
+	sc_log(card->ctx, "index %zu; keybits %zu", idx, keybits);
 	if (keybits < 1024 || keybits > 2048 || (keybits % 0x20)) {
-		sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE_TOOL,
-			 "Unsupported key size %"SC_FORMAT_LEN_SIZE_T"u\n",
-			 keybits);
-		return SC_ERROR_INVALID_ARGUMENTS;
+		sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE_TOOL, "Unsupported key size %zu", keybits);
+		r = SC_ERROR_INVALID_ARGUMENTS;
+		goto err;
 	}
 
 	path = key_info->path;
 	path.len -= 2;
 
 	r = sc_select_file(card, &path, &tfile);
-	LOG_TEST_RET(card->ctx, r,
-		    "generate key: no private object DF");
+	LOG_TEST_GOTO_ERR(card->ctx, r, "generate key: no private object DF");
 
 	r = sc_pkcs15init_authenticate(profile, p15card, file, SC_AC_OP_UPDATE);
-	LOG_TEST_RET(card->ctx, r,
-		    "No authorisation to store private key");
-
-	sc_file_free(tfile);
+	LOG_TEST_GOTO_ERR(card->ctx, r, "No authorisation to store private key");
 
 	fidl = (file->id & 0xff) * FID_STEP;
 	file->id = (file->id & 0xff00) + fidl;
+	memset(&data, 0, sizeof(data));
 	data.type = SC_EPASS2003_KEY_RSA;
 	data.key_data.es_key.fid = file->id;
 	data.key_data.es_key.rsa = (void *)&key->u.rsa;
 
 	r = sc_card_ctl(p15card->card, SC_CARDCTL_ENTERSAFE_WRITE_KEY, &data);
-	LOG_TEST_RET(card->ctx, r,
-		    "store key: cannot update private key");
+	sc_mem_clear(&data, sizeof(data));
+	LOG_TEST_GOTO_ERR(card->ctx, r, "store key: cannot update private key");
 
+err:
+	sc_file_free(tfile);
 	sc_file_free(file);
-
 	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, r);
 }
 
@@ -503,10 +504,9 @@ static int epass2003_pkcs15_generate_key(struct sc_profile *profile,
 	struct sc_card *card = p15card->card;
 	int r;
 	sc_epass2003_gen_key_data gendat;
-	struct sc_pkcs15_prkey_info *key_info =
-	    (struct sc_pkcs15_prkey_info *)obj->data;
-	size_t idx = key_info->key_reference;
-	size_t keybits = key_info->modulus_length;
+	struct sc_pkcs15_prkey_info *key_info;
+	int idx;
+	size_t keybits;
 	struct sc_file *tfile = NULL, *pukf = NULL;
 	struct sc_path path;
 	struct sc_file *file = NULL;
@@ -514,8 +514,16 @@ static int epass2003_pkcs15_generate_key(struct sc_profile *profile,
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
+	if (!obj || !obj->data)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	if (obj->type != SC_PKCS15_TYPE_PRKEY_RSA && obj->type != SC_PKCS15_TYPE_PRKEY_EC)
 		return SC_ERROR_NOT_SUPPORTED;
+
+	memset(&gendat, 0, sizeof(gendat));
+	key_info = (struct sc_pkcs15_prkey_info *)obj->data;
+	idx = key_info->key_reference;
+	keybits = key_info->modulus_length;
 
 	if(obj->type == SC_PKCS15_TYPE_PRKEY_EC && keybits == 0)
 		keybits = 256; 	//EC key length is 256 ...
@@ -541,9 +549,7 @@ static int epass2003_pkcs15_generate_key(struct sc_profile *profile,
 	SC_TEST_GOTO_ERR(card->ctx, SC_LOG_DEBUG_VERBOSE, r,
 		    "create key: failed to create key file");
 
-	sc_log(card->ctx, 
-		 "index %"SC_FORMAT_LEN_SIZE_T"u; keybits %"SC_FORMAT_LEN_SIZE_T"u\n",
-		 idx, keybits);
+	sc_log(card->ctx, "index %u; keybits %zu", idx, keybits);
 	if (keybits < 1024 || keybits > 2048 || (keybits % 0x20)) {
 		if(obj->type == SC_PKCS15_TYPE_PRKEY_EC && keybits == 256)
 		{
@@ -551,45 +557,48 @@ static int epass2003_pkcs15_generate_key(struct sc_profile *profile,
 		}
 		else
 		{
-			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE_TOOL,
-				 "Unsupported key size %"SC_FORMAT_LEN_SIZE_T"u\n",
-				 keybits);
+			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE_TOOL, "Unsupported key size %zu\n", keybits);
 			r = SC_ERROR_INVALID_ARGUMENTS;
 			goto err;
 		}
+	}
+
+	if (key_info->path.len < 2) {
+		r = SC_ERROR_INVALID_ARGUMENTS;
+		goto err;
 	}
 
 	path = key_info->path;
 	path.len -= 2;
 
 	r = sc_select_file(card, &path, &tfile);
-	SC_TEST_GOTO_ERR(card->ctx, SC_LOG_DEBUG_VERBOSE, r,
-		    "generate key: no private object DF");
+	SC_TEST_GOTO_ERR(card->ctx, SC_LOG_DEBUG_VERBOSE, r, "generate key: no private object DF");
 
-	r = sc_pkcs15init_authenticate(profile, p15card, tfile,
-				       SC_AC_OP_CRYPTO);
+	r = sc_pkcs15init_authenticate(profile, p15card, tfile, SC_AC_OP_CRYPTO);
 	SC_TEST_GOTO_ERR(card->ctx, SC_LOG_DEBUG_VERBOSE, r,
-		    "generate key: pkcs15init_authenticate(SC_AC_OP_CRYPTO) failed");
+			"generate key: pkcs15init_authenticate(SC_AC_OP_CRYPTO) failed");
 
-	r = sc_pkcs15init_authenticate(profile, p15card, tfile,
-				       SC_AC_OP_CREATE);
+	r = sc_pkcs15init_authenticate(profile, p15card, tfile, SC_AC_OP_CREATE);
 	SC_TEST_GOTO_ERR(card->ctx, SC_LOG_DEBUG_VERBOSE, r,
-		    "generate key: pkcs15init_authenticate(SC_AC_OP_CREATE) failed");
+			"generate key: pkcs15init_authenticate(SC_AC_OP_CREATE) failed");
 
 	if (obj->type != SC_PKCS15_TYPE_PRKEY_RSA )
 	{
-	
 		r = cosm_new_file(profile, card, SC_PKCS15_TYPE_PUBKEY_EC, idx, &pukf);
 	}
 	else
 	{
-		
 		r = cosm_new_file(profile, card, SC_PKCS15_TYPE_PUBKEY_RSA, idx, &pukf);
 	}
 
 	if (r < 0) {
-		sc_log(card->ctx, 
+		sc_log(card->ctx,
 			 "generate key: create temporary pukf failed\n");
+		goto err;
+	}
+
+	if (pukf->path.len < 2) {
+		r = SC_ERROR_INVALID_ARGUMENTS;
 		goto err;
 	}
 
@@ -597,30 +606,26 @@ static int epass2003_pkcs15_generate_key(struct sc_profile *profile,
 	pukf->id = pukf->path.value[pukf->path.len - 2] * 0x100
 	    + pukf->path.value[pukf->path.len - 1];
 
-	sc_log(card->ctx, 
-		 "public key size %"SC_FORMAT_LEN_SIZE_T"u; ef type %i/%i; id %04X; path: %s",
-		 pukf->size, pukf->type, pukf->ef_structure, pukf->id,
-		 sc_print_path(&pukf->path));
+	sc_log(card->ctx, "public key size %zu; ef type %i/%i; id %04X; path: %s",
+			pukf->size, pukf->type, pukf->ef_structure, pukf->id, sc_print_path(&pukf->path));
 
 	r = sc_select_file(p15card->card, &pukf->path, NULL);
 	/* if exist, delete */
 	if (r == SC_SUCCESS) {
-		r = sc_pkcs15init_authenticate(profile, p15card, pukf,
-		       SC_AC_OP_DELETE);
+		r = sc_pkcs15init_authenticate(profile, p15card, pukf, SC_AC_OP_DELETE);
 		SC_TEST_GOTO_ERR(card->ctx, SC_LOG_DEBUG_VERBOSE, r,
-		    "generate key - pubkey: pkcs15init_authenticate(SC_AC_OP_DELETE) failed");
+				"generate key - pubkey: pkcs15init_authenticate(SC_AC_OP_DELETE) failed");
 
 		r = sc_pkcs15init_delete_by_path(profile, p15card, &pukf->path);
 		if (r != SC_SUCCESS) {
-			sc_log(card->ctx, 
-				 "generate key: failed to delete existing key file\n");
+			sc_log(card->ctx, "generate key: failed to delete existing key file");
 			goto err;
 		}
 	}
 	/* create */
 	r = sc_pkcs15init_create_file(profile, p15card, pukf);
 	if (r != SC_SUCCESS) {
-		sc_log(card->ctx, 
+		sc_log(card->ctx,
 			 "generate key: pukf create file failed\n");
 		goto err;
 	}
@@ -638,10 +643,11 @@ static int epass2003_pkcs15_generate_key(struct sc_profile *profile,
 	gendat.pukey_id = pukf->id;
 	gendat.key_length = keybits;
 	gendat.modulus = NULL;
+	gendat.modulus_len = 0;
 	r = sc_card_ctl(card, SC_CARDCTL_ENTERSAFE_GENERATE_KEY, &gendat);
 	SC_TEST_GOTO_ERR(card->ctx, SC_LOG_DEBUG_VERBOSE, r,
 		    "generate RSA key pair failed");
-	
+
 	if (!gendat.modulus) {
 		r = SC_ERROR_OUT_OF_MEMORY;
 		goto err;
@@ -657,6 +663,10 @@ static int epass2003_pkcs15_generate_key(struct sc_profile *profile,
 		/* set the exponent (always 0x10001) */
 		buf = (u8 *) malloc(3);
 		if (!buf) {
+			free(gendat.modulus);
+			gendat.modulus = NULL;
+			rsa->modulus.data = NULL;
+			rsa->modulus.len = 0;
 			r = SC_ERROR_OUT_OF_MEMORY;
 			goto err;
 		}
@@ -667,28 +677,38 @@ static int epass2003_pkcs15_generate_key(struct sc_profile *profile,
 		rsa->exponent.len = 3;
 
 		pubkey->algorithm = SC_ALGORITHM_RSA;
-	}
-	else if(pubkey && (obj->type == SC_PKCS15_TYPE_PRKEY_EC)){
-		struct sc_ec_parameters *ecparams = (struct	
+	} else if (pubkey && (obj->type == SC_PKCS15_TYPE_PRKEY_EC)) {
+		struct sc_ec_parameters *ecparams = (struct
 				sc_ec_parameters *)key_info->params.data;
-		pubkey->algorithm = SC_ALGORITHM_EC; 
-		pubkey->u.ec.ecpointQ.value = (u8 *) malloc(65);
+
+		if (!ecparams || !ecparams->named_curve) {
+			free(gendat.modulus);
+			gendat.modulus = NULL;
+			r = SC_ERROR_INVALID_ARGUMENTS;
+			goto err;
+		}
+		pubkey->algorithm = SC_ALGORITHM_EC;
+		pubkey->u.ec.ecpointQ.value = (u8 *)malloc(gendat.modulus_len + 1);
 		if (!pubkey->u.ec.ecpointQ.value) {
+			free(gendat.modulus);
+			gendat.modulus = NULL;
 			r = SC_ERROR_OUT_OF_MEMORY;
 			goto err;
 		}
 
 		pubkey->u.ec.ecpointQ.value[0] = 0x04;
-		memcpy(&pubkey->u.ec.ecpointQ.value[1], gendat.modulus, 64);
-		pubkey->u.ec.ecpointQ.len = 65;
+		memcpy(&pubkey->u.ec.ecpointQ.value[1], gendat.modulus, gendat.modulus_len);
+		pubkey->u.ec.ecpointQ.len = gendat.modulus_len + 1;
+		free(gendat.modulus);
+		gendat.modulus = NULL;
 
 		free(pubkey->u.ec.params.named_curve);
-		pubkey->u.ec.params.named_curve = NULL; 
+		pubkey->u.ec.params.named_curve = NULL;
 
 		free(pubkey->u.ec.params.der.value);
 		pubkey->u.ec.params.der.value = NULL;
 		pubkey->u.ec.params.der.len = 0;
-		pubkey->u.ec.params.named_curve = strdup(ecparams->named_curve); 
+		pubkey->u.ec.params.named_curve = strdup(ecparams->named_curve);
 
 		if (!pubkey->u.ec.params.named_curve){
 			r = SC_ERROR_OUT_OF_MEMORY;
@@ -696,23 +716,43 @@ static int epass2003_pkcs15_generate_key(struct sc_profile *profile,
 		}
 
 		r = sc_pkcs15_fix_ec_parameters(card->ctx, &pubkey->u.ec.params);
-	}
-	else
+	} else {
 		/* free public key */
 		free(gendat.modulus);
+		gendat.modulus = NULL;
+	}
 
 err:
 	sc_file_free(pukf);
 	sc_file_free(file);
 	sc_file_free(tfile);
-	
-	if(r < 0 && pubkey->u.ec.ecpointQ.value)
-	{
-		free(pubkey->u.ec.ecpointQ.value);
-		pubkey->u.ec.ecpointQ.value = NULL;
-		pubkey->u.ec.ecpointQ.len = 0;
+
+	if (r < 0 && pubkey != NULL) {
+		if (obj->type == SC_PKCS15_TYPE_PRKEY_RSA) {
+			if (pubkey->u.rsa.modulus.data) {
+				free(pubkey->u.rsa.modulus.data);
+				pubkey->u.rsa.modulus.data = NULL;
+				pubkey->u.rsa.modulus.len = 0;
+			}
+			if (pubkey->u.rsa.exponent.data) {
+				free(pubkey->u.rsa.exponent.data);
+				pubkey->u.rsa.exponent.data = NULL;
+				pubkey->u.rsa.exponent.len = 0;
+			}
+		} else if (obj->type == SC_PKCS15_TYPE_PRKEY_EC) {
+			if (pubkey->u.ec.ecpointQ.value) {
+				free(pubkey->u.ec.ecpointQ.value);
+				pubkey->u.ec.ecpointQ.value = NULL;
+				pubkey->u.ec.ecpointQ.len = 0;
+			}
+			if (pubkey->u.ec.params.named_curve) {
+				free(pubkey->u.ec.params.named_curve);
+				pubkey->u.ec.params.named_curve = NULL;
+			}
+		}
 	}
 
+	sc_mem_clear(&gendat, sizeof(gendat));
 	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, r);
 }
 
@@ -729,13 +769,13 @@ static int epass2003_pkcs15_sanity_check(sc_profile_t * profile,
 					 sc_pkcs15_card_t * p15card)
 {
 	struct sc_context *ctx = p15card->card->ctx;
-	struct sc_pkcs15_auth_info profile_auth;
+	struct sc_pkcs15_auth_info profile_auth = {0};
 	struct sc_pkcs15_object *objs[32];
 	int rv, nn, ii, update_df = 0;
 
 	SC_FUNC_CALLED(ctx, SC_LOG_DEBUG_VERBOSE);
 
-	sc_log(ctx, 
+	sc_log(ctx,
 		 "Check and if needed update PinFlags");
 	rv = sc_pkcs15_get_objects(p15card, SC_PKCS15_TYPE_AUTH_PIN, objs, 32);
 	LOG_TEST_RET(ctx, rv, "Failed to get PINs");
@@ -754,7 +794,7 @@ static int epass2003_pkcs15_sanity_check(sc_profile_t * profile,
 
 		if (pin_attrs->reference == profile_auth.attrs.pin.reference
 		    && pin_attrs->flags != profile_auth.attrs.pin.flags) {
-			sc_log(ctx, 
+			sc_log(ctx,
 				 "Set flags of '%s'(flags:%X,ref:%i,id:%s) to %X",
 				 objs[ii]->label, pin_attrs->flags,
 				 pin_attrs->reference,

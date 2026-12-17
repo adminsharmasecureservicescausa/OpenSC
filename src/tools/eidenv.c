@@ -1,5 +1,5 @@
 /*
- * eidenv.c: EstEID utility
+ * eidenv.c: Belpic utility
  *
  * Copyright (C) 2004 Martin Paljak <martin@martinpaljak.net>
  *
@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -30,6 +30,9 @@
 #include <string.h>
 
 #include <getopt.h>
+
+#include "common/compat_strlcat.h"
+#include "common/compat_strlcpy.h"
 #include "libopensc/opensc.h"
 #include "libopensc/asn1.h"
 #include "libopensc/cards.h"
@@ -55,34 +58,10 @@ static const struct option options[] = {
 /* Probably not used, but needed to build on Windows */
 static const char *app_name = "eidenv";
 
-static struct {
-	const char *name;
-	const char *env_name;
-	int recno;
-} esteid_data[] = {
-	{"Surname", "ESTEID_SURNAME", 1},
-	{"Given names 1", "ESTEID_GIVEN_NAMES1", 2},
-	{"Given names 2", "ESTEID_GIVEN_NAMES2", 3},
-	{"Sex", "ESTEID_SEX", 4},
-	{"Citizenship", "ESTEID_CITIZENSHIP", 5},
-	{"Date of birth", "ESTEID_DATE_OF_BIRTH", 6},
-	{"Personal ID code", "ESTEID_PERSONAL_ID", 7},
-	{"Document number", "ESTEID_DOCUMENT_NR", 8},
-	{"Expiry date", "ESTEID_EXPIRY_DATE", 9},
-	{"Place of birth", "ESTEID_PLACE_OF_BIRTH", 10},
-	{"Issuing date", "ESTEID_ISSUING_DATE", 11},
-	{"Permit type", "ESTEID_PERMIT_TYPE", 12},
-	{"Remark 1", "ESTEID_REMARK1", 13},
-	{"Remark 2", "ESTEID_REMARK2", 14},
-	{"Remark 3", "ESTEID_REMARK3", 15},
-	{"Remark 4", "ESTEID_REMARK4", 16},
-	{NULL, NULL, 0}
-};
-
 static void show_version(void)
 {
 	fprintf(stderr,
-		"eidenv - EstEID utility version " PACKAGE_VERSION "\n"
+		"eidenv - Belpic utility version " PACKAGE_VERSION "\n"
 		"\n"
 		"Copyright (c) 2004 Martin Paljak <martin@martinpaljak.net>\n"
 		"Licensed under LGPL v2\n");
@@ -139,75 +118,6 @@ static void decode_options(int argc, char **argv)
 	}
 }
 
-static void do_esteid(sc_card_t *card)
-{
-	sc_path_t path;
-	int r, i;
-	unsigned char buff[512];
-
-	if (stats) {
-		int key_used[4];
-		sc_format_path("3f00eeee0013", &path);
-		r = sc_select_file(card, &path, NULL);
-		if (r) {
-			fprintf(stderr, "Failed to select key counters: %s\n", sc_strerror(r));
-			goto out;
-		}
-
-		/* print the counters */
-		for (i = 1; i <= 4; i++) {
-			r = sc_read_record(card, i, buff, 128, SC_RECORD_BY_REC_NR);
-			if (r < 0)
-				goto out;
-			key_used[i - 1] = 0xffffff - ((unsigned char) buff[0xc] * 65536
-									+ (unsigned char) buff[0xd] * 256
-									+ (unsigned char) buff[0xe]);
-		}
-		for (i = 0; i < 2; i++) {
-			printf("Key generation #%d usage:\n\tsign: %d\n\tauth: %d\n",
-					 i, key_used[i], key_used[i + 2]);
-		}
-		exit_status = EXIT_SUCCESS;
-		goto out;
-	}
-
-	/* Or just read the datafile */
-	sc_format_path("3f00eeee5044", &path);
-	r = sc_select_file(card, &path, NULL);
-	if (r) {
-		fprintf(stderr, "Failed to select DF: %s\n", sc_strerror(r));
-		goto out;
-	}
-
-	for (i = 0; esteid_data[i].recno != 0; i++) {
-		r = sc_read_record(card, esteid_data[i].recno, buff, 50, SC_RECORD_BY_REC_NR);
-		if (r < 0) {
-			fprintf (stderr, "Failed to read record %d from card: %s\n",
-						esteid_data[i].recno, sc_strerror (r));
-			goto out;
-		}
-		buff[r] = '\0';
-		if (exec_program) {
-			unsigned char * cp;
-			cp = malloc(strlen(esteid_data[i].env_name) +
-				strlen((char *) buff) + 2);
-			if (cp) {
-				strcpy((char *) cp,esteid_data[i].env_name);
-				strcat((char *) cp,"=");
-				strcat((char *) cp,(char *) buff);
-				putenv((char *) cp);
-			}
-		} else {
-			printf("%s: %s\n", esteid_data[i].name, buff);
-		}
-	}
-
-	exit_status = EXIT_SUCCESS;
-
-out:
-	return;
-}
-
 /* Select and read a transparent EF */
 static int read_transp(sc_card_t *card, const char *pathstring, unsigned char *buf, int buflen)
 {
@@ -228,38 +138,38 @@ static int read_transp(sc_card_t *card, const char *pathstring, unsigned char *b
 }
 
 /* Hex-encode the buf, 2*len+1 bytes must be reserved. E.g. {'1','2'} -> {'3','1','3','2','\0'} */
-static const char hextable[] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'E'};
-static void bintohex(char *buf, int len)
+static const char hextable[] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'};
+static void bintohex(char *buf, size_t len)
 {
-	int i;
-	for (i = len - 1; i >= 0; i--) {
-		buf[2 * i + 1] = hextable[((unsigned char) buf[i]) % 16];
-		buf[2 * i] = hextable[((unsigned char) buf[i]) / 16];
+	size_t i;
+	buf[2 * len] = '\0';
+	for (i = len; i > 0; i--) {
+		unsigned char val = (unsigned char)buf[i - 1];
+		buf[2 * (i - 1) + 1] = hextable[val % 16];
+		buf[2 * (i - 1)] = hextable[val / 16];
 	}
 }
 
 static void exportprint(const char *key, const char *val)
 {
 	if (exec_program) {
-		char * cp;
-		cp = malloc(strlen(key) + strlen(val) + 2);
-		if (cp) {
-			strcpy(cp, key);
-			strcat(cp, "=");
-			strcat(cp, val);
-			putenv(cp);
-			free(cp);
-		}
+#ifdef _WIN32
+		_putenv_s(key, val);
+#else
+		setenv(key, val, 1);
+#endif
 	} else
 		printf("%s: %s\n", key, val);
 }
 
-static void do_belpic(sc_card_t *card)
+#define MAX_CHIPNUMBER_SIZE 16
+static int
+do_belpic(sc_card_t *card)
 {
 	/* Contents of the ID file (3F00\DF01\4031) */
 	struct {
 		char cardnumber[12 + 1];
-		char chipnumber[2 * 16 + 1];
+		char chipnumber[2 * MAX_CHIPNUMBER_SIZE + 1]; /* remaining bytes for HEX encoding */
 		char validfrom[10 + 1];
 		char validtill[10 + 1];
 		char deliveringmunicipality[50 + 1];  /* UTF8 */
@@ -275,22 +185,22 @@ static void do_belpic(sc_card_t *card)
 		char documenttype[5 + 1];
 		char specialstatus[5 + 1];
 	} id_data;
-	int cardnumberlen = sizeof(id_data.cardnumber);
-	int chipnumberlen = sizeof(id_data.chipnumber);
-	int validfromlen = sizeof(id_data.validfrom);
-	int validtilllen = sizeof(id_data.validtill);
-	int deliveringmunicipalitylen = sizeof(id_data.deliveringmunicipality);
-	int nationalnumberlen = sizeof(id_data.nationalnumber);
-	int namelen = sizeof(id_data.name);
-	int firstnameslen = sizeof(id_data.firstnames);
-	int initiallen = sizeof(id_data.initial);
-	int nationalitylen = sizeof(id_data.nationality);
-	int birthlocationlen = sizeof(id_data.birthlocation);
-	int birthdatelen = sizeof(id_data.birthdate);
-	int sexlen = sizeof(id_data.sex);
-	int nobleconditionlen = sizeof(id_data.noblecondition);
-	int documenttypelen = sizeof(id_data.documenttype);
-	int specialstatuslen = sizeof(id_data.specialstatus);
+	size_t cardnumberlen = sizeof(id_data.cardnumber);
+	size_t chipnumberlen = MAX_CHIPNUMBER_SIZE;
+	size_t validfromlen = sizeof(id_data.validfrom);
+	size_t validtilllen = sizeof(id_data.validtill);
+	size_t deliveringmunicipalitylen = sizeof(id_data.deliveringmunicipality);
+	size_t nationalnumberlen = sizeof(id_data.nationalnumber);
+	size_t namelen = sizeof(id_data.name);
+	size_t firstnameslen = sizeof(id_data.firstnames);
+	size_t initiallen = sizeof(id_data.initial);
+	size_t nationalitylen = sizeof(id_data.nationality);
+	size_t birthlocationlen = sizeof(id_data.birthlocation);
+	size_t birthdatelen = sizeof(id_data.birthdate);
+	size_t sexlen = sizeof(id_data.sex);
+	size_t nobleconditionlen = sizeof(id_data.noblecondition);
+	size_t documenttypelen = sizeof(id_data.documenttype);
+	size_t specialstatuslen = sizeof(id_data.specialstatus);
 
 	struct sc_asn1_entry id[] = {
 		{"cardnumber", SC_ASN1_UTF8STRING, 1, 0, id_data.cardnumber, &cardnumberlen},
@@ -318,9 +228,9 @@ static void do_belpic(sc_card_t *card)
 		char zipcode[4 + 1];
 		char municipality[40 + 1]; /* UTF8 */
 	} address_data;
-	int streetandnumberlen = sizeof(address_data.streetandnumber);
-	int zipcodelen = sizeof(address_data.zipcode);
-	int municipalitylen = sizeof(address_data.municipality);
+	size_t streetandnumberlen = sizeof(address_data.streetandnumber);
+	size_t zipcodelen = sizeof(address_data.zipcode);
+	size_t municipalitylen = sizeof(address_data.municipality);
 	struct sc_asn1_entry address[] = {
 		{"streetandnumber", SC_ASN1_UTF8STRING, 1, 0, address_data.streetandnumber, &streetandnumberlen},
 		{"zipcode", SC_ASN1_UTF8STRING, 2, 0, address_data.zipcode, &zipcodelen},
@@ -332,14 +242,14 @@ static void do_belpic(sc_card_t *card)
 
 	r = read_transp(card, "3f00df014031", buff, sizeof(buff));
 	if (r < 0)
-		goto out;
+		return -1;
 
 	memset(&id_data, 0, sizeof(id_data));
 
 	r = sc_asn1_decode(card->ctx, id, buff, r, NULL, NULL);
 	if (r < 0) {
 		fprintf(stderr, "\nFailed to decode the ID file: %s\n", sc_strerror(r));
-		goto out;
+		return -1;
 	}
 
 	exportprint("BELPIC_CARDNUMBER", id_data.cardnumber);
@@ -362,22 +272,21 @@ static void do_belpic(sc_card_t *card)
 
 	r = read_transp(card, "3f00df014033", buff, sizeof(buff));
 	if (r < 0)
-		goto out;
+		return -1;
 
 	memset(&address_data, 0, sizeof(address_data));
 
 	r = sc_asn1_decode(card->ctx, address, buff, r, NULL, NULL);
 	if (r < 0) {
 		fprintf(stderr, "\nFailed to decode the Address file: %s\n", sc_strerror(r));
-		goto out;
+		return -1;
 	}
 
 	exportprint("BELPIC_STREETANDNUMBER", address_data.streetandnumber);
 	exportprint("BELPIC_ZIPCODE", address_data.zipcode);
 	exportprint("BELPIC_MUNICIPALITY", address_data.municipality);
 
-out:
-	return;
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -401,7 +310,7 @@ int main(int argc, char **argv)
 		sc_strerror(r));
 		return 1;
 	}
-	r = util_connect_card(ctx, &card, opt_reader, opt_wait, 0);
+	r = util_connect_card(ctx, &card, opt_reader, opt_wait);
 	if (r) {
 		fprintf(stderr, "Failed to connect to card: %s\n", sc_strerror(r));
 		sc_release_context(ctx);
@@ -409,14 +318,15 @@ int main(int argc, char **argv)
 	}
 
 	/* Check card type */
-	if (card->type == SC_CARD_TYPE_MCRD_ESTEID_V30)
-		do_esteid(card);
-	else if (card->type == SC_CARD_TYPE_BELPIC_EID)
-		do_belpic(card);
-	else {
-		fprintf(stderr, "Not an EstEID or Belpic card!\n");
+	if (card->type == SC_CARD_TYPE_BELPIC_EID) {
+		if (do_belpic(card) < 0)
+			goto out;
+	} else {
+		fprintf(stderr, "Not an Belpic card!\n");
 		goto out;
 	}
+
+	exit_status = EXIT_SUCCESS;
 
 	if (exec_program) {
 		char *const largv[] = {exec_program, NULL};
@@ -430,8 +340,9 @@ int main(int argc, char **argv)
 	}
 
 out:
+	free(exec_program);
 	sc_unlock(card);
 	sc_disconnect_card(card);
 	sc_release_context(ctx);
-	exit(exit_status);
+	return exit_status;
 }
