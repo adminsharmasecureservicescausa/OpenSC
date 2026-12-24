@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -46,6 +46,8 @@ static sc_pkcs11_mechanism_type_t find_mechanism = {
 	NULL,		/* verif_final */
 	NULL,		/* decrypt_init */
 	NULL,		/* decrypt */
+	NULL,		/* decrypt_update */
+	NULL,		/* decrypt_final */
 	NULL,		/* derive */
 	NULL,		/* wrap */
 	NULL,		/* unwrap */
@@ -433,14 +435,17 @@ C_FindObjectsInit(CK_SESSION_HANDLE hSession,	/* the session's handle */
 			       object->handle);
 			/* Realloc handles - remove restriction on only 32 matching objects -dee */
 			if (operation->num_handles >= operation->allocated_handles) {
+				CK_OBJECT_HANDLE *new_handles;
 				operation->allocated_handles += SC_PKCS11_FIND_INC_HANDLES;
 				sc_log(context, "realloc for %d handles", operation->allocated_handles);
-				operation->handles = realloc(operation->handles,
-					sizeof(CK_OBJECT_HANDLE) * operation->allocated_handles);
-				if (operation->handles == NULL) {
+				new_handles = (CK_OBJECT_HANDLE *)realloc(operation->handles,
+						sizeof(CK_OBJECT_HANDLE) * operation->allocated_handles);
+				if (new_handles == NULL) {
+					session_stop_operation(session, SC_PKCS11_OPERATION_FIND);
 					rv = CKR_HOST_MEMORY;
 					goto out;
 				}
+				operation->handles = new_handles;
 			}
 			operation->handles[operation->num_handles++] = object->handle;
 		}
@@ -483,13 +488,19 @@ C_FindObjects(CK_SESSION_HANDLE hSession,	/* the session's handle */
 	if (rv != CKR_OK)
 		goto out;
 
+	if (operation->current_handle >= operation->num_handles) {
+		*pulObjectCount = 0;
+		goto out;
+	}
+
 	to_return = (CK_ULONG) operation->num_handles - operation->current_handle;
 	if (to_return > ulMaxObjectCount)
 		to_return = ulMaxObjectCount;
 
 	*pulObjectCount = to_return;
 
-	memcpy(phObject, &operation->handles[operation->current_handle], to_return * sizeof(CK_OBJECT_HANDLE));
+	if (to_return > 0 && operation->handles != NULL)
+		memcpy(phObject, &operation->handles[operation->current_handle], to_return * sizeof(CK_OBJECT_HANDLE));
 
 	operation->current_handle += to_return;
 
@@ -1008,12 +1019,13 @@ out:
 	return rv;
 }
 
-CK_RV C_Decrypt(CK_SESSION_HANDLE hSession,	/* the session's handle */
-		CK_BYTE_PTR pEncryptedData,	/* input encrypted data */
-		CK_ULONG ulEncryptedDataLen,	/* count of bytes of input */
-		CK_BYTE_PTR pData,	/* receives decrypted output */
-		CK_ULONG_PTR pulDataLen)
-{				/* receives decrypted byte count */
+CK_RV
+C_Decrypt(CK_SESSION_HANDLE hSession,	     /* the session's handle */
+		CK_BYTE_PTR pEncryptedData,  /* input encrypted data */
+		CK_ULONG ulEncryptedDataLen, /* count of bytes of input */
+		CK_BYTE_PTR pData,	     /* receives decrypted output */
+		CK_ULONG_PTR pulDataLen)     /* receives decrypted byte count */
+{
 	CK_RV rv;
 	struct sc_pkcs11_session *session;
 
@@ -1031,25 +1043,64 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession,	/* the session's handle */
 		rv = reset_login_state(session->slot, rv);
 	}
 
-	SC_LOG_RV("C_Decrypt() = %s", rv);
+	/* do not log error code to prevent side channel attack */
+	SC_LOG("C_Decrypt()");
 	sc_pkcs11_unlock();
 	return rv;
 }
 
-CK_RV C_DecryptUpdate(CK_SESSION_HANDLE hSession,	/* the session's handle */
-		      CK_BYTE_PTR pEncryptedPart,	/* input encrypted data */
-		      CK_ULONG ulEncryptedPartLen,	/* count of bytes of input */
-		      CK_BYTE_PTR pPart,	/* receives decrypted output */
-		      CK_ULONG_PTR pulPartLen)
-{				/* receives decrypted byte count */
-	return CKR_FUNCTION_NOT_SUPPORTED;
+CK_RV
+C_DecryptUpdate(CK_SESSION_HANDLE hSession,  /* the session's handle */
+		CK_BYTE_PTR pEncryptedPart,  /* input encrypted data */
+		CK_ULONG ulEncryptedPartLen, /* count of bytes of input */
+		CK_BYTE_PTR pPart,	     /* receives decrypted output */
+		CK_ULONG_PTR pulPartLen)     /* receives decrypted byte count */
+{
+	CK_RV rv;
+	struct sc_pkcs11_session *session;
+
+	rv = sc_pkcs11_lock();
+	if (rv != CKR_OK)
+		return rv;
+
+	rv = get_session(hSession, &session);
+	if (rv == CKR_OK)
+		rv = sc_pkcs11_decr_update(session, pEncryptedPart, ulEncryptedPartLen,
+				pPart, pulPartLen);
+
+	/* do not log error code to prevent side channel attack */
+	SC_LOG("C_DecryptUpdate()");
+	sc_pkcs11_unlock();
+	return rv;
 }
 
-CK_RV C_DecryptFinal(CK_SESSION_HANDLE hSession,	/* the session's handle */
-		     CK_BYTE_PTR pLastPart,	/* receives decrypted output */
-		     CK_ULONG_PTR pulLastPartLen)
-{				/* receives decrypted byte count */
-	return CKR_FUNCTION_NOT_SUPPORTED;
+CK_RV
+C_DecryptFinal(CK_SESSION_HANDLE hSession,   /* the session's handle */
+		CK_BYTE_PTR pLastPart,	     /* receives decrypted output */
+		CK_ULONG_PTR pulLastPartLen) /* receives decrypted byte count */
+{
+	CK_RV rv;
+	struct sc_pkcs11_session *session;
+
+	rv = sc_pkcs11_lock();
+	if (rv != CKR_OK)
+		return rv;
+
+	rv = get_session(hSession, &session);
+	if (rv == CKR_OK) {
+		rv = restore_login_state(session->slot);
+		if (rv == CKR_OK) {
+			rv = sc_pkcs11_decr_final(session,
+					pLastPart,
+					pulLastPartLen);
+		}
+		rv = reset_login_state(session->slot, rv);
+	}
+
+	/* do not log error code to prevent side channel attack */
+	SC_LOG("C_DecryptFinal()");
+	sc_pkcs11_unlock();
+	return rv;
 }
 
 CK_RV C_DigestEncryptUpdate(CK_SESSION_HANDLE hSession,	/* the session's handle */
@@ -1409,8 +1460,8 @@ CK_RV C_GenerateRandom(CK_SESSION_HANDLE hSession,	/* the session's handle */
 			rv = slot->p11card->framework->get_random(slot, RandomData, ulRandomLen);
 	}
 
-	sc_pkcs11_unlock();
 	SC_LOG_RV("C_GenerateRandom() = %s", rv);
+	sc_pkcs11_unlock();
 	return rv;
 }
 
@@ -1744,6 +1795,122 @@ CK_RV C_MessageVerifyFinal(CK_SESSION_HANDLE hSession)    /* the session's handl
 	return CKR_FUNCTION_NOT_SUPPORTED;
 }
 
+CK_RV
+C_EncapsulateKey(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hPublicKey,
+		CK_ATTRIBUTE_PTR pTemplate,
+		CK_ULONG ulAttributeCount,
+		CK_BYTE_PTR pCiphertext,
+		CK_ULONG_PTR pulCiphertextLen,
+		CK_OBJECT_HANDLE_PTR phKey)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_DecapsulateKey(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hPrivateKey,
+		CK_ATTRIBUTE_PTR pTemplate,
+		CK_ULONG ulAttributeCount,
+		CK_BYTE_PTR pCiphertext,
+		CK_ULONG ulCiphertextLen,
+		CK_OBJECT_HANDLE_PTR phKey)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_VerifySignatureInit(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hKey,
+		CK_BYTE_PTR pSignature,
+		CK_ULONG ulSignatureLen)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_VerifySignature(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pData, CK_ULONG ulDataLen)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_VerifySignatureUpdate(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pPart, CK_ULONG ulPartLen)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_VerifySignatureFinal(CK_SESSION_HANDLE hSession)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_GetSessionValidationFlags(CK_SESSION_HANDLE hSession,
+		CK_SESSION_VALIDATION_FLAGS_TYPE type,
+		CK_FLAGS_PTR pFlags)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_AsyncComplete(CK_SESSION_HANDLE hSession,
+		CK_UTF8CHAR_PTR pFunctionName,
+		CK_ASYNC_DATA_PTR pResult)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_AsyncGetID(CK_SESSION_HANDLE hSession,
+		CK_UTF8CHAR_PTR pFunctionName,
+		CK_ULONG_PTR pulID)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_AsyncJoin(CK_SESSION_HANDLE hSession,
+		CK_UTF8CHAR_PTR pFunctionName,
+		CK_ULONG ulID,
+		CK_BYTE_PTR pData,
+		CK_ULONG ulData)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_WrapKeyAuthenticated(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hWrappingKey,
+		CK_OBJECT_HANDLE hKey,
+		CK_BYTE_PTR pAssociatedData,
+		CK_ULONG ulAssociatedDataLen,
+		CK_BYTE_PTR pWrappedKey,
+		CK_ULONG_PTR pulWrappedKeyLen)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV
+C_UnwrapKeyAuthenticated(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hUnwrappingKey,
+		CK_BYTE_PTR pWrappedKey,
+		CK_ULONG ulWrappedKeyLen,
+		CK_ATTRIBUTE_PTR pTemplate,
+		CK_ULONG ulAttributeCount,
+		CK_BYTE_PTR pAssociatedData,
+		CK_ULONG ulAssociatedDataLen,
+		CK_OBJECT_HANDLE_PTR phKey)
+{
+	return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
 /*
  * Helper function to compare attributes on any sort of object
  */
@@ -1754,6 +1921,9 @@ CK_RV sc_pkcs11_any_cmp_attribute(struct sc_pkcs11_session *session, void *ptr, 
 	u8 temp1[1024];
 	u8 *temp2 = NULL;	/* dynamic allocation for large attributes */
 	CK_ATTRIBUTE temp_attr;
+
+	if (!attr || (attr->pValue == NULL && attr->ulValueLen > 0) || !ptr)
+		return 0;
 
 	object = (struct sc_pkcs11_object *)ptr;
 	temp_attr.type = attr->type;

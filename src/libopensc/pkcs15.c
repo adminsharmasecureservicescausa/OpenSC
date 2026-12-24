@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #ifdef HAVE_CONFIG_H
@@ -25,14 +25,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <assert.h>
 #include <ctype.h>
 
+#include "asn1.h"
 #include "cardctl.h"
+#include "common/compat_strlcat.h"
+#include "common/compat_strlcpy.h"
+#include "common/libscdl.h"
 #include "internal.h"
 #include "pkcs15.h"
-#include "asn1.h"
-#include "common/libscdl.h"
+#include "simpletlv.h"
 
 #ifdef ENABLE_OPENSSL
 #include <openssl/sha.h>
@@ -42,20 +44,26 @@
 #include <sys/time.h>
 #endif
 
+#ifdef ENABLE_ZLIB
+#include "compression.h"
+#endif
+
 static const struct sc_asn1_entry c_asn1_twlabel[] = {
 	{ "twlabel", SC_ASN1_UTF8STRING, SC_ASN1_TAG_UTF8STRING, 0, NULL, NULL },
 	{ NULL, 0, 0, 0, NULL, NULL }
 };
 
+// clang-format off
 static const struct sc_asn1_entry c_asn1_algorithm_info[7] = {
-	{ "reference",		SC_ASN1_INTEGER,	SC_ASN1_TAG_INTEGER,	0, NULL, NULL },
-	{ "algorithmPKCS#11",	SC_ASN1_INTEGER,	SC_ASN1_TAG_INTEGER,	0, NULL, NULL },
-	{ "parameters",		SC_ASN1_CHOICE,		0,			0, NULL, NULL },
-	{ "supportedOperations",SC_ASN1_BIT_FIELD,	SC_ASN1_TAG_BIT_STRING,	0, NULL, NULL },
+	{ "reference",		SC_ASN1_INTEGER,	SC_ASN1_TAG_INTEGER,	0,                NULL, NULL },
+	{ "algorithmPKCS#11",	SC_ASN1_INTEGER,	SC_ASN1_TAG_INTEGER,	0,                NULL, NULL },
+	{ "parameters",		SC_ASN1_CHOICE,		0,			SC_ASN1_OPTIONAL, NULL, NULL },
+	{ "supportedOperations",SC_ASN1_BIT_FIELD,	SC_ASN1_TAG_BIT_STRING,	0,                NULL, NULL },
 	{ "objId",		SC_ASN1_OBJECT,		SC_ASN1_TAG_OBJECT,	SC_ASN1_OPTIONAL, NULL, NULL },
 	{ "algRef",		SC_ASN1_INTEGER,	SC_ASN1_TAG_INTEGER,	SC_ASN1_OPTIONAL, NULL, NULL },
 	{ NULL, 0, 0, 0, NULL, NULL }
 };
+// clang-format on
 
 static const struct sc_asn1_entry c_asn1_algorithm_info_parameters[3] = {
 	{ "PKCS15RSAParameters",SC_ASN1_NULL,		SC_ASN1_TAG_NULL,	0, NULL, NULL },
@@ -146,8 +154,8 @@ int sc_pkcs15_parse_tokeninfo(sc_context_t *ctx,
 	u8 last_update[32], profile_indication[SC_PKCS15_MAX_LABEL_SIZE];
 	size_t lupdate_len = sizeof(last_update) - 1, pi_len = sizeof(profile_indication) - 1;
 	size_t flags_len   = sizeof(ti->flags);
-	u8 preferred_language[3];
-	size_t lang_length = sizeof(preferred_language);
+	u8 preferred_language[64];
+	size_t lang_length = sizeof(preferred_language) - 1;
 	struct sc_asn1_entry asn1_supported_algorithms[SC_MAX_SUPPORTED_ALGORITHMS + 1],
 			asn1_algo_infos[SC_MAX_SUPPORTED_ALGORITHMS][7],
 			asn1_algo_infos_parameters[SC_MAX_SUPPORTED_ALGORITHMS][3];
@@ -262,7 +270,7 @@ int sc_pkcs15_parse_tokeninfo(sc_context_t *ctx,
 		}
 	}
 	if (asn1_toki_attrs[12].flags & SC_ASN1_PRESENT) {
-		preferred_language[2] = 0;
+		preferred_language[lang_length] = 0;
 		ti->preferred_language = strdup((char *)preferred_language);
 		if (ti->preferred_language == NULL)
 			return SC_ERROR_OUT_OF_MEMORY;
@@ -292,7 +300,7 @@ sc_pkcs15_encode_tokeninfo(sc_context_t *ctx, sc_pkcs15_tokeninfo_t *ti,
 		u8 **buf, size_t *buflen)
 {
 	int r, ii;
-	size_t serial_len, mnfid_len, label_len, flags_len, last_upd_len, pi_len;
+	size_t serial_len, mnfid_len, label_len, flags_len, last_upd_len, pi_len, lang_len;
 
 	struct sc_asn1_entry asn1_toki_attrs[C_ASN1_TOKI_ATTRS_SIZE];
 	struct sc_asn1_entry asn1_tokeninfo[2];
@@ -404,7 +412,13 @@ sc_pkcs15_encode_tokeninfo(sc_context_t *ctx, sc_pkcs15_tokeninfo_t *ti,
 	else   {
 		sc_format_asn1_entry(asn1_toki_attrs + 11, NULL, NULL, 0);
 	}
-	sc_format_asn1_entry(asn1_toki_attrs + 12, NULL, NULL, 0);
+
+	if (ti->preferred_language != NULL) {
+		lang_len = strlen(ti->preferred_language);
+		sc_format_asn1_entry(asn1_toki_attrs + 12, ti->preferred_language, &lang_len, 1);
+	} else {
+		sc_format_asn1_entry(asn1_toki_attrs + 12, NULL, NULL, 0);
+	}
 
 	if (sc_valid_oid(&ti->profile_indication.oid))   {
 		sc_format_asn1_entry(asn1_profile_indication + 0, &ti->profile_indication.oid, NULL, 1);
@@ -528,7 +542,7 @@ sc_pkcs15_get_lastupdate(struct sc_pkcs15_card *p15card)
 	struct sc_context *ctx  = p15card->card->ctx;
 	struct sc_file *file = NULL;
 	struct sc_asn1_entry asn1_last_update[C_ASN1_LAST_UPDATE_SIZE];
-	unsigned char *content, last_update[32];
+	unsigned char *content, last_update[32] = {0};
 	size_t lupdate_len = sizeof(last_update) - 1;
 	int r, content_len;
 	size_t size;
@@ -544,17 +558,18 @@ sc_pkcs15_get_lastupdate(struct sc_pkcs15_card *p15card)
 		return NULL;
 
 	size = file->size ? file->size : 1024;
+	sc_file_free(file);
 
-	content = calloc(size, 1);
+	content = calloc(1, size);
 	if (!content)
 		return NULL;
 
 	r = sc_read_binary(p15card->card, 0, content, size, 0);
-	if (r < 0)
+	if (r < 0) {
+		free(content);
 		return NULL;
+	}
 	content_len = r;
-
-	sc_file_free(file);
 
 	sc_copy_asn1_entry(c_asn1_last_update, asn1_last_update);
 	sc_format_asn1_entry(asn1_last_update + 0, last_update, &lupdate_len, 0);
@@ -564,9 +579,11 @@ sc_pkcs15_get_lastupdate(struct sc_pkcs15_card *p15card)
 	if (r < 0)
 		return NULL;
 
-	p15card->tokeninfo->last_update.gtime = strdup((char *)last_update);
-	if (!p15card->tokeninfo->last_update.gtime)
-		return NULL;
+	if (asn1_last_update[0].flags & SC_ASN1_PRESENT) {
+		p15card->tokeninfo->last_update.gtime = strdup((char *)last_update);
+		if (!p15card->tokeninfo->last_update.gtime)
+			return NULL;
+	}
 done:
 	sc_log(ctx, "lastUpdate.gtime '%s'", p15card->tokeninfo->last_update.gtime);
 	return p15card->tokeninfo->last_update.gtime;
@@ -961,76 +978,18 @@ sc_pkcs15_get_application_by_type(struct sc_card * card, char *app_type)
 	return out;
 }
 
-
 int
-sc_pkcs15_bind_internal(struct sc_pkcs15_card *p15card, struct sc_aid *aid)
+sc_pkcs15_bind_internal_odf(struct sc_pkcs15_card *p15card)
 {
 	struct sc_path tmppath;
 	struct sc_card    *card = p15card->card;
-	struct sc_context *ctx  = card->ctx;
-	struct sc_pkcs15_tokeninfo tokeninfo;
+	struct sc_context *ctx = card->ctx;
 	struct sc_pkcs15_df *df;
-	const struct sc_app_info *info = NULL;
 	unsigned char *buf = NULL;
 	size_t len;
 	int    err, ok = 0;
 
 	LOG_FUNC_CALLED(ctx);
-	/* Enumerate apps now */
-	if (card->app_count < 0) {
-		err = sc_enum_apps(card);
-		if (err != SC_SUCCESS)
-			sc_log(ctx, "unable to enumerate apps: %s", sc_strerror(err));
-	}
-	sc_file_free(p15card->file_app);
-	p15card->file_app = sc_file_new();
-	if (p15card->file_app == NULL) {
-		err = SC_ERROR_OUT_OF_MEMORY;
-		goto end;
-	}
-
-	sc_format_path("3F005015", &p15card->file_app->path);
-
-	info = sc_find_app(card, aid);
-	if (info)   {
-		sc_log(ctx, "bind to application('%s',aid:'%s')", info->label, sc_dump_hex(info->aid.value, info->aid.len));
-		sc_pkcs15_free_app(p15card);
-		p15card->app = sc_dup_app_info(info);
-		if (!p15card->app)   {
-			err = SC_ERROR_OUT_OF_MEMORY;
-			goto end;
-		}
-
-		if (info->path.len)
-			p15card->file_app->path = info->path;
-
-		if (info->ddo.value && info->ddo.len)
-			parse_ddo(p15card, info->ddo.value, info->ddo.len);
-
-	}
-	else if (aid)   {
-		sc_log(ctx, "Application '%s' not found", sc_dump_hex(aid->value, aid->len));
-		err = SC_ERROR_INVALID_ARGUMENTS;
-		goto end;
-	}
-	sc_log(ctx, "application path '%s'", sc_print_path(&p15card->file_app->path));
-
-	/* Check if pkcs15 directory exists */
-	err = sc_select_file(card, &p15card->file_app->path, NULL);
-
-	/* If the above test failed on cards without EF(DIR),
-	 * try to continue read ODF from 3F005031. -aet
-	 */
-	if ((err != SC_SUCCESS) && (card->app_count < 1)) {
-		sc_format_path("3F00", &p15card->file_app->path);
-		err = SC_SUCCESS;
-	}
-
-	if (err < 0)   {
-		sc_log (ctx, "Cannot select application path");
-		goto end;
-	}
-
 	if (p15card->file_odf == NULL) {
 		/* check if an ODF is present; we don't know yet whether we have a pkcs15 card */
 		sc_format_path("5031", &tmppath);
@@ -1073,7 +1032,7 @@ sc_pkcs15_bind_internal(struct sc_pkcs15_card *p15card, struct sc_aid *aid)
 	if (p15card->opts.use_file_cache) {
 		err = sc_pkcs15_read_cached_file(p15card, &tmppath, &buf, &len);
 		if (err == SC_SUCCESS)
-			err = len;
+			err = (int)len;
 	}
 	if (err < 0) {
 		err = sc_read_binary(card, 0, buf, len, 0);
@@ -1106,6 +1065,30 @@ sc_pkcs15_bind_internal(struct sc_pkcs15_card *p15card, struct sc_aid *aid)
 	for (df = p15card->df_list; df; df = df->next)
 		sc_log(ctx, "  DF type %u, path %s, index %u, count %d", df->type,
 				sc_print_path(&df->path), df->path.index, df->path.count);
+
+	ok = 1;
+end:
+	if (buf != NULL)
+		free(buf);
+	if (!ok) {
+		LOG_FUNC_RETURN(ctx, err);
+	}
+
+	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
+}
+
+int
+sc_pkcs15_bind_internal_tokeninfo(struct sc_pkcs15_card *p15card)
+{
+	struct sc_path tmppath;
+	struct sc_card *card = p15card->card;
+	struct sc_context *ctx = card->ctx;
+	struct sc_pkcs15_tokeninfo tokeninfo;
+	unsigned char *buf = NULL;
+	size_t len;
+	int err, ok = 0;
+
+	LOG_FUNC_CALLED(ctx);
 
 	if (p15card->file_tokeninfo == NULL) {
 		sc_format_path("5032", &tmppath);
@@ -1147,7 +1130,7 @@ sc_pkcs15_bind_internal(struct sc_pkcs15_card *p15card, struct sc_aid *aid)
 	if (p15card->opts.use_file_cache) {
 		err = sc_pkcs15_read_cached_file(p15card, &tmppath, &buf, &len);
 		if (err == SC_SUCCESS)
-			err = len;
+			err = (int)len;
 	}
 	if (err < 0) {
 		err = sc_read_binary(card, 0, buf, len, 0);
@@ -1199,8 +1182,92 @@ sc_pkcs15_bind_internal(struct sc_pkcs15_card *p15card, struct sc_aid *aid)
 
 	ok = 1;
 end:
-	if(buf != NULL)
+	if (buf != NULL)
 		free(buf);
+	if (!ok) {
+		LOG_FUNC_RETURN(ctx, err);
+	}
+
+	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
+}
+
+int
+sc_pkcs15_bind_internal(struct sc_pkcs15_card *p15card, struct sc_aid *aid)
+{
+	struct sc_card *card = p15card->card;
+	struct sc_context *ctx = card->ctx;
+	const struct sc_app_info *info = NULL;
+	int err, ok = 0;
+
+	LOG_FUNC_CALLED(ctx);
+	/* Enumerate apps now */
+	if (card->app_count < 0) {
+		err = sc_enum_apps(card);
+		if (err != SC_SUCCESS)
+			sc_log(ctx, "unable to enumerate apps: %s", sc_strerror(err));
+	}
+	sc_file_free(p15card->file_app);
+	p15card->file_app = sc_file_new();
+	if (p15card->file_app == NULL) {
+		err = SC_ERROR_OUT_OF_MEMORY;
+		goto end;
+	}
+
+	sc_format_path("3F005015", &p15card->file_app->path);
+
+	info = sc_find_app(card, aid);
+	if (info) {
+		sc_log(ctx, "bind to application('%s',aid:'%s')", info->label, sc_dump_hex(info->aid.value, info->aid.len));
+		sc_pkcs15_free_app(p15card);
+		p15card->app = sc_dup_app_info(info);
+		if (!p15card->app) {
+			err = SC_ERROR_OUT_OF_MEMORY;
+			goto end;
+		}
+
+		if (info->path.len)
+			p15card->file_app->path = info->path;
+
+		if (info->ddo.value && info->ddo.len)
+			parse_ddo(p15card, info->ddo.value, info->ddo.len);
+
+	} else if (aid) {
+		sc_log(ctx, "Application '%s' not found", sc_dump_hex(aid->value, aid->len));
+		err = SC_ERROR_INVALID_ARGUMENTS;
+		goto end;
+	}
+	sc_log(ctx, "application path '%s'", sc_print_path(&p15card->file_app->path));
+
+	/* Check if pkcs15 directory exists */
+	err = sc_select_file(card, &p15card->file_app->path, NULL);
+
+	/* If the above test failed on cards without EF(DIR),
+	 * try to continue read ODF from 3F005031. -aet
+	 */
+	if ((err != SC_SUCCESS) && (card->app_count < 1)) {
+		sc_format_path("3F00", &p15card->file_app->path);
+		err = SC_SUCCESS;
+	}
+
+	if (err < 0) {
+		sc_log(ctx, "Cannot select application path");
+		goto end;
+	}
+
+	err = sc_pkcs15_bind_internal_tokeninfo(p15card);
+	if (err < 0) {
+		sc_log(ctx, "Cannot bind tokeninfo");
+		goto end;
+	}
+
+	err = sc_pkcs15_bind_internal_odf(p15card);
+	if (err < 0) {
+		sc_log(ctx, "Cannot bind ODF");
+		goto end;
+	}
+
+	ok = 1;
+end:
 	if (!ok) {
 		sc_pkcs15_card_clear(p15card);
 		if (err == SC_ERROR_FILE_NOT_FOUND)
@@ -1211,6 +1278,48 @@ end:
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 }
 
+const char *pkcs15_get_default_use_file_cache(struct sc_card *card)
+{
+	/* enable file caching by default for cards with static content to avoid
+	 * synchronization problems.
+	 *
+	 * The following list was initialized with the cards that can't be modified
+	 * with OpenSC i.e. which don't have a profile/driver for pkcs15-init. */
+	const char *card_drivers_with_file_cache[] = {
+			"atrust-acos",
+			"belpic",
+			"cac1",
+			"cac",
+			"cedulauy",
+			"coolkey",
+			"edo",
+			"esteid2018",
+			"esteid2025",
+			"flex",
+			"cyberflex",
+			"gemsafeV1",
+			"idprime",
+			"itacns",
+			"jpki",
+			"MaskTech",
+			"mcrd",
+			"myeid",
+			"npa",
+			"nqapplet",
+			"tcos",
+			"dtrust",
+			"lteid",
+	};
+
+	if (NULL == card || NULL == card->driver || NULL == card->driver->short_name)
+		return "no";
+	for (size_t i = 0; i < (sizeof card_drivers_with_file_cache / sizeof *card_drivers_with_file_cache); i++) {
+		if (0 == strcmp(card->driver->short_name, card_drivers_with_file_cache[i]))
+			return "public";
+	}
+
+	return "no";
+}
 
 int
 sc_pkcs15_bind(struct sc_card *card, struct sc_aid *aid,
@@ -1220,7 +1329,8 @@ sc_pkcs15_bind(struct sc_card *card, struct sc_aid *aid,
 	struct sc_context *ctx;
 	scconf_block *conf_block = NULL;
 	int r, emu_first, enable_emu;
-	const char *private_certificate;
+	const char *use_file_cache;
+	const char *pin_protected_certificate, *private_certificate;
 
 	if (card == NULL || p15card_out == NULL) {
 		return SC_ERROR_INVALID_ARGUMENTS;
@@ -1235,37 +1345,52 @@ sc_pkcs15_bind(struct sc_card *card, struct sc_aid *aid,
 		LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
 
 	p15card->card = card;
-	p15card->opts.use_file_cache = 0;
+	p15card->opts.use_file_cache = SC_PKCS15_OPTS_CACHE_NO_FILES;
+	use_file_cache = pkcs15_get_default_use_file_cache(card);
 	p15card->opts.use_pin_cache = 1;
 	p15card->opts.pin_cache_counter = 10;
 	p15card->opts.pin_cache_ignore_user_consent = 0;
-	if(0 == strcmp(ctx->app_name, "tokend")) {
-		private_certificate = "ignore";
-		p15card->opts.private_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_IGNORE;
-	} else {
-		private_certificate = "protect";
-		p15card->opts.private_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_PROTECT;
-	}
+	pin_protected_certificate = "protect";
+	private_certificate = "";
 
 	conf_block = sc_get_conf_block(ctx, "framework", "pkcs15", 1);
 	if (conf_block) {
-		p15card->opts.use_file_cache = scconf_get_bool(conf_block, "use_file_caching", p15card->opts.use_file_cache);
+		use_file_cache = scconf_get_str(conf_block, "use_file_caching", use_file_cache);
 		p15card->opts.use_pin_cache = scconf_get_bool(conf_block, "use_pin_caching", p15card->opts.use_pin_cache);
 		p15card->opts.pin_cache_counter = scconf_get_int(conf_block, "pin_cache_counter", p15card->opts.pin_cache_counter);
 		p15card->opts.pin_cache_ignore_user_consent = scconf_get_bool(conf_block, "pin_cache_ignore_user_consent",
 				p15card->opts.pin_cache_ignore_user_consent);
+		pin_protected_certificate = scconf_get_str(conf_block, "pin_protected_certificate", pin_protected_certificate);
+		/* read also the old value to keep backward compatibility */
 		private_certificate = scconf_get_str(conf_block, "private_certificate", private_certificate);
 	}
-	if (0 == strcmp(private_certificate, "protect")) {
-		p15card->opts.private_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_PROTECT;
-	} else if (0 == strcmp(private_certificate, "ignore")) {
-		p15card->opts.private_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_IGNORE;
-	} else if (0 == strcmp(private_certificate, "declassify")) {
-		p15card->opts.private_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_DECLASSIFY;
+
+	if (0 == strcmp(use_file_cache, "yes")) {
+		p15card->opts.use_file_cache = SC_PKCS15_OPTS_CACHE_ALL_FILES;
+	} else if (0 == strcmp(use_file_cache, "public")) {
+		p15card->opts.use_file_cache = SC_PKCS15_OPTS_CACHE_PUBLIC_FILES;
+	} else if (0 == strcmp(use_file_cache, "no")) {
+		p15card->opts.use_file_cache = SC_PKCS15_OPTS_CACHE_NO_FILES;
 	}
-	sc_log(ctx, "PKCS#15 options: use_file_cache=%d use_pin_cache=%d pin_cache_counter=%d pin_cache_ignore_user_consent=%d private_certificate=%d",
-			p15card->opts.use_file_cache, p15card->opts.use_pin_cache,p15card->opts.pin_cache_counter,
-			p15card->opts.pin_cache_ignore_user_consent, p15card->opts.private_certificate);
+
+	if (0 == strcmp(pin_protected_certificate, "protect")) {
+		p15card->opts.pin_protected_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_PROTECT;
+	} else if (0 == strcmp(pin_protected_certificate, "ignore")) {
+		p15card->opts.pin_protected_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_IGNORE;
+	} else if (0 == strcmp(pin_protected_certificate, "declassify")) {
+		p15card->opts.pin_protected_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_DECLASSIFY;
+	}
+	/* overwrite pin_protected_certificate when private_certificate set */
+	if (0 == strcmp(private_certificate, "protect")) {
+		p15card->opts.pin_protected_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_PROTECT;
+	} else if (0 == strcmp(private_certificate, "ignore")) {
+		p15card->opts.pin_protected_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_IGNORE;
+	} else if (0 == strcmp(private_certificate, "declassify")) {
+		p15card->opts.pin_protected_certificate = SC_PKCS15_CARD_OPTS_PRIV_CERT_DECLASSIFY;
+	}
+	sc_log(ctx, "PKCS#15 options: use_file_cache=%d use_pin_cache=%d pin_cache_counter=%d pin_cache_ignore_user_consent=%d pin_protected_certificate=%d",
+			p15card->opts.use_file_cache, p15card->opts.use_pin_cache, p15card->opts.pin_cache_counter,
+			p15card->opts.pin_cache_ignore_user_consent, p15card->opts.pin_protected_certificate);
 
 	r = sc_lock(card);
 	if (r) {
@@ -1404,7 +1529,7 @@ __sc_pkcs15_search_objects(struct sc_pkcs15_card *p15card, unsigned int class_ma
 			break;
 	}
 
-	return match_count;
+	return (int)match_count;
 }
 
 
@@ -1565,11 +1690,12 @@ compare_obj_key(struct sc_pkcs15_object *obj, void *arg)
 		return 0;
 	if (sk->path && !compare_obj_path(obj, sk->path))
 		return 0;
-	if (
-		sk->app_label && sk->label &&
-		!compare_obj_data_name(obj, sk->app_label, sk->label)
-	) {
-		return 0;
+	if (sk->app_label) {
+		if (sk->label && !compare_obj_data_name(obj, sk->app_label, sk->label))
+			return 0;
+	} else {
+		if (sk->label && strncmp(sk->label, obj->label, sizeof(obj->label)) != 0)
+			return 0;
 	}
 
 	return 1;
@@ -1927,6 +2053,9 @@ sc_pkcs15_free_object(struct sc_pkcs15_object *obj)
 	case SC_PKCS15_TYPE_CERT:
 		sc_pkcs15_free_cert_info((sc_pkcs15_cert_info_t *)obj->data);
 		break;
+	case SC_PKCS15_TYPE_SKEY:
+		sc_pkcs15_free_skey_info((sc_pkcs15_skey_info_t *)obj->data);
+		break;
 	case SC_PKCS15_TYPE_DATA_OBJECT:
 		sc_pkcs15_free_data_info((sc_pkcs15_data_info_t *)obj->data);
 		break;
@@ -2049,6 +2178,7 @@ sc_pkcs15_encode_df(struct sc_context *ctx, struct sc_pkcs15_card *p15card, stru
 		buf = p;
 		memcpy(buf + bufsize, tmp, tmpsize);
 		free(tmp);
+		tmp = NULL;
 		bufsize += tmpsize;
 	}
 	*buf_out = buf;
@@ -2101,7 +2231,7 @@ sc_pkcs15_parse_df(struct sc_pkcs15_card *p15card, struct sc_pkcs15_df *df)
 		sc_log(ctx, "unknown DF type: %d", df->type);
 		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
 	}
-	r = sc_pkcs15_read_file(p15card, &df->path, &buf, &bufsize);
+	r = sc_pkcs15_read_file(p15card, &df->path, &buf, &bufsize, 0);
 	LOG_TEST_RET(ctx, r, "pkcs15 read file failed");
 
 	p = buf;
@@ -2131,6 +2261,10 @@ sc_pkcs15_parse_df(struct sc_pkcs15_card *p15card, struct sc_pkcs15_df *df)
 			free(obj);
 			sc_log(ctx, "%s: Error adding object", sc_strerror(r));
 			goto ret;
+		}
+		while (bufsize > 0 && *p == 00) {
+			bufsize--;
+			p++;
 		}
 	};
 
@@ -2339,10 +2473,59 @@ sc_pkcs15_parse_unusedspace(const unsigned char *buf, size_t buflen, struct sc_p
 	return 0;
 }
 
+static int decompress_file(sc_card_t *card, unsigned char *buf, size_t buflen,
+		unsigned char **out, size_t *outlen, unsigned long flags)
+{
+	LOG_FUNC_CALLED(card->ctx);
+#ifdef ENABLE_ZLIB
+	int rv = SC_SUCCESS;
+	int method = 0;
+
+	if (flags & SC_FILE_FLAG_COMPRESSED_GZIP) {
+		method = COMPRESSION_GZIP;
+	} else if (flags & SC_FILE_FLAG_COMPRESSED_ZLIB) {
+		method = COMPRESSION_ZLIB;
+	} else {
+		method = COMPRESSION_AUTO;
+	}
+
+	rv = sc_decompress_alloc(out, outlen, buf, buflen, method);
+	if (rv != SC_SUCCESS) {
+		sc_log(card->ctx,  "Decompression failed: %d", rv);
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
+	}
+	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
+#else
+	sc_log(card->ctx, "Compression not supported, no zlib");
+	LOG_FUNC_RETURN(card->ctx, SC_ERROR_NOT_SUPPORTED);
+#endif
+}
+
+int
+sc_decode_do53(sc_context_t *ctx, u8 **data, size_t *data_len,
+		const u8 *buf, size_t buflen)
+{
+	struct sc_asn1_entry c_asn1_do53[] = {
+		{ "do53", SC_ASN1_OCTET_STRING, SC_ASN1_APP|0x13, SC_ASN1_ALLOC|SC_ASN1_UNSIGNED, NULL, NULL },
+		{ NULL, 0, 0, 0, NULL, NULL }
+	};
+	struct sc_asn1_entry asn1_do53[2];
+	int r;
+
+	LOG_FUNC_CALLED(ctx);
+	sc_copy_asn1_entry(c_asn1_do53, asn1_do53);
+	sc_format_asn1_entry(asn1_do53, data, data_len, 0);
+
+	r = sc_asn1_decode(ctx, asn1_do53, buf, buflen, NULL, NULL);
+	LOG_TEST_RET(ctx, r, "ASN.1 parsing of do-53 failed");
+
+	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
+}
+
 
 int
 sc_pkcs15_read_file(struct sc_pkcs15_card *p15card, const struct sc_path *in_path,
-		unsigned char **buf, size_t *buflen)
+		unsigned char **buf, size_t *buflen, int private_data)
 {
 	struct sc_context *ctx;
 	struct sc_file *file = NULL;
@@ -2359,7 +2542,8 @@ sc_pkcs15_read_file(struct sc_pkcs15_card *p15card, const struct sc_path *in_pat
 	sc_log(ctx, "path=%s, index=%u, count=%d", sc_print_path(in_path), in_path->index, in_path->count);
 
 	r = -1; /* file state: not in cache */
-	if (p15card->opts.use_file_cache) {
+	if (p15card->opts.use_file_cache
+	    && ((p15card->opts.use_file_cache & SC_PKCS15_OPTS_CACHE_ALL_FILES) || !private_data)) {
 		r = sc_pkcs15_read_cached_file(p15card, in_path, &data, &len);
 
 		if (!r && in_path->aid.len > 0 && in_path->len >= 2)   {
@@ -2381,22 +2565,50 @@ sc_pkcs15_read_file(struct sc_pkcs15_card *p15card, const struct sc_path *in_pat
 
 		/* Handle the case where the ASN.1 Path object specified
 		 * index and length values */
-		if (in_path->count < 0) {
-			if (file->size)
-				len = file->size;
-			else
-				len = 1024;
-			offset = 0;
-		}
-		else {
-			offset = in_path->index;
-			len = in_path->count;
-			/* Make sure we're within proper bounds */
-			if (offset >= file->size || offset + len > file->size) {
-				r = SC_ERROR_INVALID_ASN1_OBJECT;
+
+		if (file->ef_structure == SC_FILE_EF_LINEAR_VARIABLE) {
+
+			// in_path->index: record_no
+			// in_path->count: ignored!
+
+			if(file->record_length > 0) {
+				if(file->record_length > MAX_FILE_SIZE) {
+					len = MAX_FILE_SIZE;
+					sc_log(ctx, "  record size truncated, encoded length: %zu", file->record_length);
+				} else {
+					len = file->record_length;
+				}
+			} else {
+				len = MAX_FILE_SIZE;
+			}
+
+			if ((in_path->index <= 0) || (in_path->index > (int)(file->record_count))) {
+				sc_log(ctx, "  record number out of bounds: %d", in_path->index);
+				r = SC_ERROR_RECORD_NOT_FOUND;
 				goto fail_unlock;
 			}
+
+		} else {
+
+			if (in_path->count < 0) {
+				if (file->size)
+					len = (file->size > MAX_FILE_SIZE)? MAX_FILE_SIZE:file->size;
+				else
+					len = 1024;
+				offset = 0;
+			}
+			else {
+				offset = in_path->index;
+				len = in_path->count;
+				/* Make sure we're within proper bounds */
+				if (offset >= file->size || offset + len > file->size) {
+					r = SC_ERROR_INVALID_ASN1_OBJECT;
+					goto fail_unlock;
+				}
+			}
 		}
+
+		free(data);
 		data = malloc(len);
 		if (data == NULL) {
 			r = SC_ERROR_OUT_OF_MEMORY;
@@ -2405,50 +2617,99 @@ sc_pkcs15_read_file(struct sc_pkcs15_card *p15card, const struct sc_path *in_pat
 
 		if (file->ef_structure == SC_FILE_EF_LINEAR_VARIABLE_TLV) {
 			unsigned int i;
-			size_t l, record_len;
-			unsigned char *head = data;
+			size_t value_bytes_read = 0, record_len;
+			size_t record_bytes, copied, missing;
+			u8 record[256], tag;
+			const u8 *value;
 
-			for (i=1; ; i++) {
-				l = len - (head - data);
-				if (l > 256) {
-					l = 256;
-				}
-				r = sc_read_record(p15card->card, i, head, l, SC_RECORD_BY_REC_NR);
+			/* Stop before the reserved ISO 7816-4 record number 255. */
+			for (i = 1; i < 0xFF; i++) {
+				/* The aggregate size counts values, not record headers. */
+				r = sc_read_record(p15card->card, i, 0, record, sizeof(record), SC_RECORD_BY_REC_NR);
 				if (r == SC_ERROR_RECORD_NOT_FOUND)
 					break;
 				if (r < 0) {
 					goto fail_unlock;
 				}
-				if (r < 2)
+				if (r == 0)
 					break;
-				record_len = head[1];
-				if (record_len != 0xff) {
-					memmove(head, head+2, r-2);
-					head += (r-2);
+				if ((size_t)r > sizeof(record)) {
+					r = SC_ERROR_INVALID_TLV_OBJECT;
+					goto fail_unlock;
 				}
-				else {
-					if (r < 4)
-						break;
-					memmove(head, head+4, r-4);
-					head += (r-4);
+				record_bytes = (size_t)r;
+				value = record;
+				r = sc_simpletlv_read_tag(&value, record_bytes, &tag, &record_len,
+						SC_SIMPLETLV_BIG_ENDIAN);
+				if ((r != SC_SUCCESS && r != SC_ERROR_TLV_END_OF_CONTENTS) ||
+						record_len > len - value_bytes_read) {
+					r = SC_ERROR_INVALID_TLV_OBJECT;
+					goto fail_unlock;
 				}
+				copied = MIN(record_len, record_bytes - (size_t)(value - record));
+				memcpy(data + value_bytes_read, value, copied);
+				missing = record_len - copied;
+				if (missing > 0) {
+					r = sc_read_record(p15card->card, i, (unsigned int)record_bytes,
+							data + value_bytes_read + copied, missing, SC_RECORD_BY_REC_NR);
+					if (r < 0)
+						goto fail_unlock;
+					if ((size_t)r != missing) {
+						r = SC_ERROR_INVALID_TLV_OBJECT;
+						goto fail_unlock;
+					}
+				}
+				value_bytes_read += record_len;
 			}
-			len = head-data;
+			len = value_bytes_read;
+			if (len > 0) {
+				unsigned char *tmp = realloc(data, len);
+
+				if (tmp != NULL)
+					data = tmp;
+			}
+		}
+		else if (file->ef_structure == SC_FILE_EF_LINEAR_VARIABLE) {
+			r = sc_read_record(p15card->card, in_path->index, (unsigned)offset, data, len, SC_RECORD_BY_REC_NR);
+			if (r < 0) {
+				goto fail_unlock;
+			}
+			/* sc_read_record may return less than requested */
+			len = r;
 		}
 		else {
-			r = sc_read_binary(p15card->card, offset, data, len, 0);
+			unsigned long flags = 0;
+			r = sc_read_binary(p15card->card, (unsigned)offset, data, len, &flags);
 			if (r < 0) {
 				goto fail_unlock;
 			}
 			/* sc_read_binary may return less than requested */
 			len = r;
+
+			if (flags & SC_FILE_FLAG_COMPRESSED_AUTO
+			    || flags & SC_FILE_FLAG_COMPRESSED_ZLIB
+			    || flags & SC_FILE_FLAG_COMPRESSED_GZIP) {
+				unsigned char *decompressed_buf = NULL;
+				size_t decompressed_len = 0;
+				r = decompress_file(p15card->card, data, len, &decompressed_buf, &decompressed_len, flags);
+				if (r != SC_SUCCESS) {
+					goto fail_unlock;
+				}
+				free(data);
+				data = decompressed_buf;
+				len = decompressed_len;
+			}
 		}
 		sc_unlock(p15card->card);
 
 		sc_file_free(file);
 
-		if (len && p15card->opts.use_file_cache) {
+		if (p15card->opts.use_file_cache && ((p15card->opts.use_file_cache & SC_PKCS15_OPTS_CACHE_ALL_FILES) || !private_data)) {
 			sc_pkcs15_cache_file(p15card, in_path, data, len);
+		}
+		if (len == 0) {
+			free(data);
+			data = NULL;
 		}
 	}
 	*buf = data;
@@ -2555,12 +2816,9 @@ sc_pkcs15_make_absolute_path(const struct sc_path *parent, struct sc_path *child
 
 void sc_pkcs15_free_object_content(struct sc_pkcs15_object *obj)
 {
-	if (obj->content.value && obj->content.len)   {
-		if (SC_PKCS15_TYPE_AUTH & obj->type
-			|| SC_PKCS15_TYPE_SKEY & obj->type
-			|| SC_PKCS15_TYPE_PRKEY & obj->type) {
-			/* clean everything that potentially contains a secret */
-			sc_mem_secure_clear_free(obj->content.value, obj->content.len);
+	if (obj->content.value && obj->content.len) {
+		if (obj->content_free) {
+			obj->content_free(obj->content.value, obj->content.len);
 		} else {
 			free(obj->content.value);
 		}
@@ -2591,6 +2849,7 @@ sc_pkcs15_allocate_object_content(struct sc_context *ctx, struct sc_pkcs15_objec
 			|| SC_PKCS15_TYPE_SKEY & obj->type
 			|| SC_PKCS15_TYPE_PRKEY & obj->type) {
 		tmp_buf = sc_mem_secure_alloc(len);
+		obj->content_free = sc_mem_secure_free;
 	} else {
 		tmp_buf = malloc(len);
 	}
@@ -2776,32 +3035,20 @@ int
 sc_pkcs15_serialize_guid(unsigned char *in, size_t in_size, unsigned flags,
 		char *out, size_t out_size)
 {
-	int ii, jj, offs = 0;
-
 	if (in_size < 16)
 		return SC_ERROR_BUFFER_TOO_SMALL;
 	if (out_size < 39)
 		return SC_ERROR_BUFFER_TOO_SMALL;
 
-	*out = '\0';
-	if (!flags)
-		strcpy(out, "{");
-	for (ii=0; ii<4; ii++)
-		sprintf(out + strlen(out), "%02x", *(in + offs++));
-	for (jj=0; jj<3; jj++)   {
-		strcat(out, "-");
-		for (ii=0; ii<2; ii++)
-			sprintf(out + strlen(out), "%02x", *(in + offs++));
-	}
-	strcat(out, "-");
-	for (ii=0; ii<6; ii++)
-		sprintf(out + strlen(out), "%02x", *(in + offs++));
-	if (!flags)
-		strcat(out, "}");
+	snprintf(out, out_size,
+			"%s%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x%s",
+			flags ? "" : "{",
+			in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7],
+			in[8], in[9], in[10], in[11], in[12], in[13], in[14], in[15],
+			flags ? "" : "}");
 
 	return SC_SUCCESS;
 }
-
 
 int
 sc_pkcs15_get_object_guid(struct sc_pkcs15_card *p15card, const struct sc_pkcs15_object *obj,
@@ -2811,7 +3058,8 @@ sc_pkcs15_get_object_guid(struct sc_pkcs15_card *p15card, const struct sc_pkcs15
 	struct sc_serial_number serialnr;
 	struct sc_pkcs15_id  id;
 	unsigned char guid_bin[SC_PKCS15_MAX_ID_SIZE + SC_MAX_SERIALNR];
-	int rv, guid_bin_size;
+	int rv;
+	size_t guid_bin_size;
 
 	LOG_FUNC_CALLED(ctx);
 	if(!out || !out_size)

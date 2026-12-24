@@ -18,12 +18,12 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  *
  * best view with tabstop=4
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -31,10 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
-#include <openssl/sha.h>
 #include <openssl/evp.h>
-#include <openssl/rsa.h>
-#include <openssl/opensslv.h>
 
 #include "internal.h"
 #include "cardctl.h"
@@ -64,7 +61,7 @@ static const struct sc_atr_table oberthur_atrs[] = {
 };
 
 struct auth_senv {
-	unsigned int algorithm;
+	unsigned long algorithm;
 	int key_file_id;
 	size_t key_size;
 };
@@ -83,7 +80,7 @@ struct auth_update_component_info {
 	enum SC_CARDCTL_OBERTHUR_KEY_TYPE  type;
 	unsigned int    component;
 	unsigned char   *data;
-	unsigned int    len;
+	size_t    len;
 };
 
 
@@ -105,7 +102,7 @@ static const char *nameAidAuthentIC_V5 = "AuthentIC v5";
 #define PUBKEY_2048_ASN1_SIZE	0x10E
 
 static unsigned char rsa_der[PUBKEY_2048_ASN1_SIZE];
-static int rsa_der_len = 0;
+static size_t rsa_der_len = 0;
 
 static struct sc_file *auth_current_ef = NULL,  *auth_current_df = NULL;
 static struct sc_card_operations auth_ops;
@@ -125,9 +122,9 @@ static int auth_read_component(struct sc_card *card,
 static int auth_pin_is_verified(struct sc_card *card, int pin_reference,
 		int *tries_left);
 static int auth_pin_verify(struct sc_card *card, unsigned int type,
-		struct sc_pin_cmd_data *data, int *tries_left);
+		struct sc_pin_cmd_data *data);
 static int auth_pin_reset(struct sc_card *card, unsigned int type,
-		struct sc_pin_cmd_data *data, int *tries_left);
+		struct sc_pin_cmd_data *data);
 static int auth_create_reference_data (struct sc_card *card,
 		struct sc_cardctl_oberthur_createpin_info *args);
 static int auth_get_serialnr(struct sc_card *card, struct sc_serial_number *serial);
@@ -148,7 +145,7 @@ auth_select_aid(struct sc_card *card)
 {
 	struct sc_apdu apdu;
 	unsigned char apdu_resp[SC_MAX_APDU_BUFFER_SIZE];
-	struct auth_private_data *data =  (struct auth_private_data *) card->drv_data;
+	struct auth_private_data *data = (struct auth_private_data *)card->drv_data;
 	int rv, ii;
 	struct sc_path tmp_path;
 
@@ -165,6 +162,9 @@ auth_select_aid(struct sc_card *card)
 
 	rv = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
+	if (apdu.resplen < 20) {
+		LOG_TEST_RET(card->ctx, SC_ERROR_UNKNOWN_DATA_RECEIVED, "Serial number has incorrect length");
+	}
 	card->serialnr.len = 4;
 	memcpy(card->serialnr.value, apdu.resp+15, 4);
 
@@ -187,7 +187,6 @@ auth_select_aid(struct sc_card *card)
 	rv = iso_ops->select_file(card, &tmp_path, &auth_current_df);
 	LOG_TEST_RET(card->ctx, rv, "select parent failed");
 
-	sc_format_path("3F00", &card->cache.current_path);
 	sc_file_free(auth_current_ef);
 	auth_current_ef = NULL;
 	sc_file_dup(&auth_current_ef, auth_current_df);
@@ -228,10 +227,10 @@ auth_init(struct sc_card *card)
 	card->caps |= SC_CARD_CAP_RNG;
 	card->caps |= SC_CARD_CAP_USE_FCI_AC;
 
-	if (auth_select_aid(card))   {
+	if (auth_select_aid(card)) {
 		sc_log(card->ctx, "Failed to initialize %s", card->name);
 		rv = SC_ERROR_INVALID_CARD;
-		LOG_TEST_GOTO_ERR(card->ctx, SC_ERROR_INVALID_CARD, "Failed to initialize");
+		LOG_TEST_GOTO_ERR(card->ctx, rv, "Failed to initialize");
 	}
 
 	sc_format_path("3F00", &path);
@@ -259,7 +258,7 @@ static void
 add_acl_entry(struct sc_card *card, struct sc_file *file, unsigned int op,
 		unsigned char acl_byte)
 {
-	if ((acl_byte & 0xE0) == 0x60)   {
+	if ((acl_byte & 0xE0) == 0x60) {
 		sc_log(card->ctx, "called; op 0x%X; SC_AC_PRO; ref 0x%X", op, acl_byte);
 		sc_file_add_acl_entry(file, op, SC_AC_PRO, acl_byte);
 		return;
@@ -353,10 +352,8 @@ auth_process_fci(struct sc_card *card, struct sc_file *file,
 			file->size = PUBKEY_1024_ASN1_SIZE;
 		else if (file->size==2048)
 			file->size = PUBKEY_2048_ASN1_SIZE;
-		else   {
-			sc_log(card->ctx,
-			       "Not supported public key size: %"SC_FORMAT_LEN_SIZE_T"u",
-			       file->size);
+		else {
+			sc_log(card->ctx, "Not supported public key size: %zu", file->size);
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_UNKNOWN_DATA_RECEIVED);
 		}
 		break;
@@ -392,8 +389,7 @@ auth_process_fci(struct sc_card *card, struct sc_file *file,
 		add_acl_entry(card, file, SC_AC_OP_PIN_CHANGE, attr[5]);
 		add_acl_entry(card, file, SC_AC_OP_PIN_RESET, attr[6]);
 		sc_log(card->ctx, "SC_FILE_TYPE_DF:CRYPTO %X", attr[1]);
-	}
-	else if (file->type == SC_FILE_TYPE_INTERNAL_EF)  { /* EF */
+	} else if (file->type == SC_FILE_TYPE_INTERNAL_EF) { /* EF */
 		switch (file->ef_structure) {
 		case SC_CARDCTL_OBERTHUR_KEY_DES:
 			add_acl_entry(card, file, SC_AC_OP_UPDATE, attr[0]);
@@ -417,8 +413,7 @@ auth_process_fci(struct sc_card *card, struct sc_file *file,
 			add_acl_entry(card, file, SC_AC_OP_INTERNAL_AUTHENTICATE, attr[5]);
 			break;
 		}
-	}
-	else   {
+	} else {
 		switch (file->ef_structure) {
 		case SC_FILE_EF_TRANSPARENT:
 			add_acl_entry(card, file, SC_AC_OP_WRITE, attr[0]);
@@ -451,8 +446,10 @@ auth_select_file(struct sc_card *card, const struct sc_path *in_path,
 	size_t offs, ii;
 	int rv;
 
+	if (card == NULL || in_path == NULL)
+		return SC_ERROR_INTERNAL;
+
 	LOG_FUNC_CALLED(card->ctx);
-	assert(card != NULL && in_path != NULL);
 
 	memcpy(&path, in_path, sizeof(struct sc_path));
 
@@ -467,7 +464,7 @@ auth_select_file(struct sc_card *card, const struct sc_path *in_path,
 		sc_log(card->ctx, "current file; type=%d, path=%s",
 				auth_current_ef->path.type, sc_print_path(&auth_current_ef->path));
 
-	if (path.type == SC_PATH_TYPE_PARENT || path.type == SC_PATH_TYPE_FILE_ID)   {
+	if (path.type == SC_PATH_TYPE_PARENT || path.type == SC_PATH_TYPE_FILE_ID) {
 		sc_file_free(auth_current_ef);
 		auth_current_ef = NULL;
 
@@ -476,7 +473,7 @@ auth_select_file(struct sc_card *card, const struct sc_path *in_path,
 		if (!tmp_file)
 			return SC_ERROR_OBJECT_NOT_FOUND;
 
-		if (path.type == SC_PATH_TYPE_PARENT)   {
+		if (path.type == SC_PATH_TYPE_PARENT) {
 			memcpy(&tmp_file->path, &auth_current_df->path, sizeof(struct sc_path));
 			if (tmp_file->path.len > 2)
 				tmp_file->path.len -= 2;
@@ -484,16 +481,14 @@ auth_select_file(struct sc_card *card, const struct sc_path *in_path,
 			sc_file_free(auth_current_df);
 			auth_current_df = NULL;
 			sc_file_dup(&auth_current_df, tmp_file);
-		}
-		else   {
-			if (tmp_file->type == SC_FILE_TYPE_DF)   {
+		} else {
+			if (tmp_file->type == SC_FILE_TYPE_DF) {
 				sc_concatenate_path(&tmp_file->path, &auth_current_df->path, &path);
 
 				sc_file_free(auth_current_df);
 				auth_current_df = NULL;
 				sc_file_dup(&auth_current_df, tmp_file);
-			}
-			else   {
+			} else {
 				sc_file_free(auth_current_ef);
 				auth_current_ef = NULL;
 
@@ -507,59 +502,68 @@ auth_select_file(struct sc_card *card, const struct sc_path *in_path,
 		}
 
 		sc_file_free(tmp_file);
-	}
-	else if (path.type == SC_PATH_TYPE_DF_NAME)   {
+	} else if (path.type == SC_PATH_TYPE_DF_NAME) {
 		rv = iso_ops->select_file(card, &path, NULL);
-		if (rv)   {
+		if (rv) {
 			sc_file_free(auth_current_ef);
 			auth_current_ef = NULL;
 		}
 		LOG_TEST_RET(card->ctx, rv, "select file failed");
-	}
-	else   {
+	} else {
 		for (offs = 0; offs < path.len && offs < auth_current_df->path.len; offs += 2)
 			if (path.value[offs] != auth_current_df->path.value[offs] ||
 					path.value[offs + 1] != auth_current_df->path.value[offs + 1])
 				break;
 
-		sc_log(card->ctx, "offs %"SC_FORMAT_LEN_SIZE_T"u", offs);
-		if (offs && offs < auth_current_df->path.len)   {
+		sc_log(card->ctx, "offs %zu", offs);
+		if (offs && offs < auth_current_df->path.len) {
 			size_t deep = auth_current_df->path.len - offs;
 
-			sc_log(card->ctx, "deep %"SC_FORMAT_LEN_SIZE_T"u",
-			       deep);
-			for (ii=0; ii<deep; ii+=2)   {
+			sc_log(card->ctx, "deep %zu", deep);
+			for (ii = 0; ii < deep; ii += 2) {
 				struct sc_path tmp_path;
 
 				memcpy(&tmp_path, &auth_current_df->path,  sizeof(struct sc_path));
 				tmp_path.type = SC_PATH_TYPE_PARENT;
+
+				if (file_out) {
+					sc_file_free(*file_out);
+					*file_out = NULL;
+				}
 
 				rv = auth_select_file (card, &tmp_path, file_out);
 				LOG_TEST_RET(card->ctx, rv, "select file failed");
 			}
 		}
 
-		if (path.len > offs)   {
+		if (path.len > offs) {
 			struct sc_path tmp_path;
 
 			memset(&tmp_path, 0, sizeof(struct sc_path));
 			tmp_path.type = SC_PATH_TYPE_FILE_ID;
 			tmp_path.len = 2;
 
-			for (ii=0; ii < path.len - offs; ii+=2)   {
+			for (ii = 0; ii < path.len - offs; ii += 2) {
 				memcpy(tmp_path.value, path.value + offs + ii, 2);
+
+				if (file_out) {
+					sc_file_free(*file_out);
+					*file_out = NULL;
+				}
 
 				rv = auth_select_file(card, &tmp_path, file_out);
 				LOG_TEST_RET(card->ctx, rv, "select file failed");
 			}
-		}
-		else if (path.len - offs == 0 && file_out)  {
-			if (sc_compare_path(&path, &auth_current_df->path))
+		} else if (path.len - offs == 0 && file_out) {
+			if (sc_compare_path(&path, &auth_current_df->path) && file_out) {
+				sc_file_free(*file_out);
 				sc_file_dup(file_out, auth_current_df);
-			else  if (auth_current_ef)
+			} else  if (auth_current_ef && file_out) {
+				sc_file_free(*file_out);
 				sc_file_dup(file_out, auth_current_ef);
-			else
+			} else {
 				LOG_TEST_RET(card->ctx, SC_ERROR_INTERNAL, "No current EF");
+			}
 		}
 	}
 
@@ -590,10 +594,10 @@ auth_list_files(struct sc_card *card, unsigned char *buf, size_t buflen)
 	if (apdu.resplen == 0x100 && rbuf[0]==0 && rbuf[1]==0)
 		LOG_FUNC_RETURN(card->ctx, 0);
 
-	buflen = buflen < apdu.resplen ? buflen : apdu.resplen;
+	buflen = MIN(buflen, apdu.resplen);
 	memcpy(buf, rbuf, buflen);
 
-	LOG_FUNC_RETURN(card->ctx, buflen);
+	LOG_FUNC_RETURN(card->ctx, (int)buflen);
 }
 
 
@@ -613,12 +617,12 @@ auth_delete_file(struct sc_card *card, const struct sc_path *path)
 
 	sc_log(card->ctx, "path; type=%d, path=%s", path->type, pbuf);
 
-	if (path->len < 2)   {
+	if (path->len < 2) {
 		sc_log(card->ctx, "Invalid path length");
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 	}
 
-	if (path->len > 2)   {
+	if (path->len > 2) {
 		struct sc_path parent = *path;
 
 		parent.len -= 2;
@@ -641,7 +645,7 @@ auth_delete_file(struct sc_card *card, const struct sc_path *path)
 
 	rv = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
-	if (apdu.sw1==0x6A && apdu.sw2==0x82)   {
+	if (apdu.sw1 == 0x6A && apdu.sw2 == 0x82) {
 		/* Clean up tDF contents.*/
 		struct sc_path tmp_path;
 		int ii, len;
@@ -657,7 +661,7 @@ auth_delete_file(struct sc_card *card, const struct sc_path *path)
 		len = auth_list_files(card, lbuf, sizeof(lbuf));
 		LOG_TEST_RET(card->ctx, len, "list DF failed");
 
-		for (ii=0; ii<len/2; ii++)   {
+		for (ii = 0; ii < len / 2; ii++) {
 			struct sc_path tmp_path_x;
 
 			memset(&tmp_path_x, 0, sizeof(struct sc_path));
@@ -724,14 +728,14 @@ encode_file_structure_V5(struct sc_card *card, const struct sc_file *file,
 				 unsigned char *buf, size_t *buflen)
 {
 	size_t ii;
-	int rv=0, size;
+	int rv = 0;
+	size_t size;
 	unsigned char *p = buf;
 	unsigned char  ops[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx,
-	       "id %04X; size %"SC_FORMAT_LEN_SIZE_T"u; type 0x%X/0x%X",
-	       file->id, file->size, file->type, file->ef_structure);
+	sc_log(card->ctx, "id %04X; size %zu; type 0x%X/0x%X",
+			file->id, file->size, file->type, file->ef_structure);
 
 	if (*buflen < 0x18)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INCORRECT_PARAMETERS);
@@ -740,11 +744,10 @@ encode_file_structure_V5(struct sc_card *card, const struct sc_file *file,
 	p[2] = 0x82, p[3] = 0x02;
 
 	rv = 0;
-	if (file->type == SC_FILE_TYPE_DF)  {
+	if (file->type == SC_FILE_TYPE_DF) {
 		p[4] = 0x38;
 		p[5] = 0x00;
-	}
-	else  if (file->type == SC_FILE_TYPE_WORKING_EF)   {
+	} else if (file->type == SC_FILE_TYPE_WORKING_EF) {
 		switch (file->ef_structure) {
 		case SC_FILE_EF_TRANSPARENT:
 			p[4] = 0x01;
@@ -758,8 +761,7 @@ encode_file_structure_V5(struct sc_card *card, const struct sc_file *file,
 			rv = SC_ERROR_INVALID_ARGUMENTS;
 			break;
 		}
-	}
-	else if (file->type == SC_FILE_TYPE_INTERNAL_EF)  {
+	} else if (file->type == SC_FILE_TYPE_INTERNAL_EF) {
 		switch (file->ef_structure) {
 		case SC_CARDCTL_OBERTHUR_KEY_DES:
 			p[4] = 0x11;
@@ -777,11 +779,10 @@ encode_file_structure_V5(struct sc_card *card, const struct sc_file *file,
 			rv = -1;
 			break;
 		}
-	}
-	else
+	} else
 		rv = SC_ERROR_INVALID_ARGUMENTS;
 
-	if (rv)   {
+	if (rv) {
 		sc_log(card->ctx, "Invalid EF structure 0x%X/0x%X", file->type, file->ef_structure);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INCORRECT_PARAMETERS);
 	}
@@ -796,11 +797,10 @@ encode_file_structure_V5(struct sc_card *card, const struct sc_file *file,
 
 	size = file->size;
 
-	if (file->type == SC_FILE_TYPE_DF)   {
+	if (file->type == SC_FILE_TYPE_DF) {
 		size &= 0xFF;
-	}
-	else if (file->type == SC_FILE_TYPE_INTERNAL_EF &&
-			file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC)   {
+	} else if (file->type == SC_FILE_TYPE_INTERNAL_EF &&
+			file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC) {
 		sc_log(card->ctx, "ef %s","SC_FILE_EF_RSA_PUBLIC");
 		if (file->size == PUBKEY_512_ASN1_SIZE || file->size == 512)
 			size = 512;
@@ -808,25 +808,20 @@ encode_file_structure_V5(struct sc_card *card, const struct sc_file *file,
 			size = 1024;
 		else if (file->size == PUBKEY_2048_ASN1_SIZE || file->size == 2048)
 			size = 2048;
-		else   {
-			sc_log(card->ctx,
-			       "incorrect RSA size %"SC_FORMAT_LEN_SIZE_T"X",
-			       file->size);
+		else {
+			sc_log(card->ctx, "incorrect RSA size %zX", file->size);
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INCORRECT_PARAMETERS);
 		}
-	}
-	else if (file->type == SC_FILE_TYPE_INTERNAL_EF &&
-			file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_DES)   {
+	} else if (file->type == SC_FILE_TYPE_INTERNAL_EF &&
+			file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_DES) {
 		if (file->size == 8 || file->size == 64)
 			size = 64;
 		else if (file->size == 16 || file->size == 128)
 			size = 128;
 		else if (file->size == 24 || file->size == 192)
 			size = 192;
-		else   {
-			sc_log(card->ctx,
-			       "incorrect DES size %"SC_FORMAT_LEN_SIZE_T"u",
-			       file->size);
+		else {
+			sc_log(card->ctx, "incorrect DES size %zu", file->size);
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INCORRECT_PARAMETERS);
 		}
 	}
@@ -845,25 +840,22 @@ encode_file_structure_V5(struct sc_card *card, const struct sc_file *file,
 		ops[4] = SC_AC_OP_PIN_DEFINE;
 		ops[5] = SC_AC_OP_PIN_CHANGE;
 		ops[6] = SC_AC_OP_PIN_RESET;
-	}
-	else if (file->type == SC_FILE_TYPE_WORKING_EF)   {
-		if (file->ef_structure == SC_FILE_EF_TRANSPARENT)   {
+	} else if (file->type == SC_FILE_TYPE_WORKING_EF) {
+		if (file->ef_structure == SC_FILE_EF_TRANSPARENT) {
 			sc_log(card->ctx, "SC_FILE_EF_TRANSPARENT");
 			ops[0] = SC_AC_OP_WRITE;
 			ops[1] = SC_AC_OP_UPDATE;
 			ops[2] = SC_AC_OP_READ;
 			ops[3] = SC_AC_OP_ERASE;
-		}
-		else if (file->ef_structure == SC_FILE_EF_LINEAR_VARIABLE)  {
+		} else if (file->ef_structure == SC_FILE_EF_LINEAR_VARIABLE) {
 			sc_log(card->ctx, "SC_FILE_EF_LINEAR_VARIABLE");
 			ops[0] = SC_AC_OP_WRITE;
 			ops[1] = SC_AC_OP_UPDATE;
 			ops[2] = SC_AC_OP_READ;
 			ops[3] = SC_AC_OP_ERASE;
 		}
-	}
-	else   if (file->type == SC_FILE_TYPE_INTERNAL_EF)   {
-		if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_DES)  {
+	} else if (file->type == SC_FILE_TYPE_INTERNAL_EF) {
+		if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_DES) {
 			sc_log(card->ctx, "EF_DES");
 			ops[0] = SC_AC_OP_UPDATE;
 			ops[1] = SC_AC_OP_PSO_DECRYPT;
@@ -872,15 +864,13 @@ encode_file_structure_V5(struct sc_card *card, const struct sc_file *file,
 			ops[4] = SC_AC_OP_PSO_VERIFY_CHECKSUM;
 			ops[5] = SC_AC_OP_INTERNAL_AUTHENTICATE;
 			ops[6] = SC_AC_OP_EXTERNAL_AUTHENTICATE;
-		}
-		else if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC)  {
+		} else if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC) {
 			sc_log(card->ctx, "EF_RSA_PUBLIC");
 			ops[0] = SC_AC_OP_UPDATE;
 			ops[2] = SC_AC_OP_PSO_ENCRYPT;
 			ops[4] = SC_AC_OP_PSO_VERIFY_SIGNATURE;
 			ops[6] = SC_AC_OP_EXTERNAL_AUTHENTICATE;
-		}
-		else if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_CRT)  {
+		} else if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_CRT) {
 			sc_log(card->ctx, "EF_RSA_PRIVATE");
 			ops[0] = SC_AC_OP_UPDATE;
 			ops[1] = SC_AC_OP_PSO_DECRYPT;
@@ -924,23 +914,18 @@ auth_create_file(struct sc_card *card, struct sc_file *file)
 		pbuf[0] = '\0';
 	sc_log(card->ctx, " create path=%s", pbuf);
 
-	sc_log(card->ctx,
-	       "id %04X; size %"SC_FORMAT_LEN_SIZE_T"u; type 0x%X; ef 0x%X",
-	       file->id, file->size, file->type, file->ef_structure);
+	sc_log(card->ctx, "id %04X; size %zu; type 0x%X; ef 0x%X",
+			file->id, file->size, file->type, file->ef_structure);
 
 	if (file->id==0x0000 || file->id==0xFFFF || file->id==0x3FFF)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
-	rv = sc_path_print(pbuf, sizeof(pbuf), &card->cache.current_path);
-	if (rv != SC_SUCCESS)
-		pbuf[0] = '\0';
-
-	if (file->path.len)   {
+	if (file->path.len) {
 		memcpy(&path, &file->path, sizeof(path));
 		if (path.len>2)
 			path.len -= 2;
 
-		if (auth_select_file(card, &path, NULL))   {
+		if (auth_select_file(card, &path, NULL)) {
 			sc_log(card->ctx, "Cannot select parent DF.");
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 		}
@@ -950,7 +935,7 @@ auth_create_file(struct sc_card *card, struct sc_file *file)
 	LOG_TEST_RET(card->ctx, rv, "File structure encoding failed");
 
 	if (file->type != SC_FILE_TYPE_DF && file->ef_structure != SC_FILE_EF_TRANSPARENT)
-		rec_nr = file->record_count;
+		rec_nr = (int)file->record_count;
 	else
 		rec_nr = 0;
 
@@ -965,7 +950,7 @@ auth_create_file(struct sc_card *card, struct sc_file *file)
 	LOG_TEST_RET(card->ctx, rv, "Card returned error");
 
 	/* select created DF. */
-	if (file->type == SC_FILE_TYPE_DF)   {
+	if (file->type == SC_FILE_TYPE_DF) {
 		struct sc_path tmp_path;
 		struct sc_file *df_file = NULL;
 
@@ -976,6 +961,7 @@ auth_create_file(struct sc_card *card, struct sc_file *file)
 		tmp_path.len = 2;
 		rv = auth_select_file(card, &tmp_path, &df_file);
 		sc_log(card->ctx, "rv %i", rv);
+		sc_file_free(df_file);
 	}
 
 	sc_file_free(auth_current_ef);
@@ -1005,7 +991,7 @@ auth_set_security_env(struct sc_card *card,
 
 	LOG_FUNC_CALLED(card->ctx);
 	sc_log(card->ctx,
-	       "op %i; path %s; key_ref 0x%X; algos 0x%X; flags 0x%lX",
+	       "op %i; path %s; key_ref 0x%X; algos 0x%lX; flags 0x%lX",
 	       env->operation, sc_print_path(&env->file_ref), env->key_ref[0],
 	       env->algorithm_flags, env->flags);
 
@@ -1014,20 +1000,19 @@ auth_set_security_env(struct sc_card *card,
 	if (!(env->flags & SC_SEC_ENV_FILE_REF_PRESENT))
 		LOG_TEST_RET(card->ctx, SC_ERROR_INTERNAL, "Key file is not selected.");
 
-	switch (env->algorithm)   {
+	switch (env->algorithm) {
 	case SC_ALGORITHM_DES:
 	case SC_ALGORITHM_3DES:
 		sc_log(card->ctx,
-		       "algo SC_ALGORITHM_xDES: ref %X, flags %lX",
+		       "algo SC_ALGORITHM_xDES: ref %lX, flags %lX",
 		       env->algorithm_ref, env->flags);
 
-		if (env->operation == SC_SEC_OPERATION_DECIPHER)   {
+		if (env->operation == SC_SEC_OPERATION_DECIPHER) {
 			sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x22, 0x41, 0xB8);
 			apdu.lc = 3;
 			apdu.data = des_sbuf;
 			apdu.datalen = 3;
-		}
-		else {
+		} else {
 			sc_log(card->ctx, "Invalid crypto operation: %X", env->operation);
 			LOG_TEST_RET(card->ctx, SC_ERROR_NOT_SUPPORTED, "Invalid crypto operation");
 		}
@@ -1039,28 +1024,26 @@ auth_set_security_env(struct sc_card *card,
 			LOG_TEST_RET(card->ctx, SC_ERROR_NOT_SUPPORTED, "No support for hashes.");
 		}
 
-		if (pads & (~supported_pads))   {
+		if (pads & (~supported_pads)) {
 			sc_log(card->ctx, "No support for PAD %lX", pads);
 			LOG_TEST_RET(card->ctx, SC_ERROR_NOT_SUPPORTED, "No padding support.");
 		}
 
-		if (env->operation == SC_SEC_OPERATION_SIGN)   {
+		if (env->operation == SC_SEC_OPERATION_SIGN) {
 			rsa_sbuf[2] = 0x11;
 
 			sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x22, 0x41, 0xB6);
 			apdu.lc = sizeof(rsa_sbuf);
 			apdu.datalen = sizeof(rsa_sbuf);
 			apdu.data = rsa_sbuf;
-		}
-		else if (env->operation == SC_SEC_OPERATION_DECIPHER)   {
+		} else if (env->operation == SC_SEC_OPERATION_DECIPHER) {
 			rsa_sbuf[2] = 0x11;
 
 			sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x22, 0x41, 0xB8);
 			apdu.lc = sizeof(rsa_sbuf);
 			apdu.datalen = sizeof(rsa_sbuf);
 			apdu.data = rsa_sbuf;
-		}
-		else {
+		} else {
 			sc_log(card->ctx, "Invalid crypto operation: %X", env->operation);
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_NOT_SUPPORTED);
 		}
@@ -1096,44 +1079,37 @@ auth_compute_signature(struct sc_card *card, const unsigned char *in, size_t ile
 	unsigned char resp[SC_MAX_APDU_BUFFER_SIZE];
 	int rv;
 
-	if (!card || !in || !out)   {
+	if (!card || !in || !out) {
 		return SC_ERROR_INVALID_ARGUMENTS;
-	}
-	else if (ilen > 96)   {
-		sc_log(card->ctx,
-		       "Illegal input length %"SC_FORMAT_LEN_SIZE_T"u",
-		       ilen);
+	} else if (ilen > 96) {
+		sc_log(card->ctx, "Illegal input length %zu", ilen);
 		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_ARGUMENTS, "Illegal input length");
 	}
 
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx,
-	       "inlen %"SC_FORMAT_LEN_SIZE_T"u, outlen %"SC_FORMAT_LEN_SIZE_T"u",
-	       ilen, olen);
+	sc_log(card->ctx, "inlen %zu, outlen %zu", ilen, olen);
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0x2A, 0x9E, 0x9A);
 	apdu.datalen = ilen;
 	apdu.data = in;
 	apdu.lc = ilen;
-	apdu.le = olen > 256 ? 256 : olen;
+	apdu.le = MIN(olen, SC_MAX_APDU_RESP_SIZE);
 	apdu.resp = resp;
-	apdu.resplen = olen;
+	apdu.resplen = SC_MAX_APDU_BUFFER_SIZE;
 
 	rv = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(card->ctx, rv, "Compute signature failed");
 
-	if (apdu.resplen > olen)   {
-		sc_log(card->ctx,
-		       "Compute signature failed: invalid response length %"SC_FORMAT_LEN_SIZE_T"u",
-		       apdu.resplen);
+	if (apdu.resplen > olen) {
+		sc_log(card->ctx, "Compute signature failed: invalid response length %zu", apdu.resplen);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_CARD_CMD_FAILED);
 	}
 
 	memcpy(out, apdu.resp, apdu.resplen);
 
-	LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+	LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 }
 
 
@@ -1143,32 +1119,31 @@ auth_decipher(struct sc_card *card, const unsigned char *in, size_t inlen,
 {
 	struct sc_apdu apdu;
 	unsigned char resp[SC_MAX_APDU_BUFFER_SIZE];
-	int rv, _inlen = inlen;
+	int rv;
+	size_t _inlen = inlen;
 
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx,
-	       "crgram_len %"SC_FORMAT_LEN_SIZE_T"u;  outlen %"SC_FORMAT_LEN_SIZE_T"u",
-	       inlen, outlen);
+	sc_log(card->ctx, "crgram_len %zu;  outlen %zu", inlen, outlen);
 	if (!out || !outlen || inlen > SC_MAX_APDU_BUFFER_SIZE)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0x2A, 0x80, 0x86);
 
 	sc_log(card->ctx, "algorithm SC_ALGORITHM_RSA");
-	if (inlen % 64)   {
+	if (inlen % 64) {
 		rv = SC_ERROR_INVALID_ARGUMENTS;
 		goto done;
 	}
 
 	_inlen = inlen;
-	if (_inlen == 256)   {
+	if (_inlen == SC_MAX_APDU_RESP_SIZE) {
 		apdu.cla |= 0x10;
 		apdu.data = in;
 		apdu.datalen = 8;
 		apdu.resp = resp;
 		apdu.resplen = SC_MAX_APDU_BUFFER_SIZE;
 		apdu.lc = 8;
-		apdu.le = 256;
+		apdu.le = SC_MAX_APDU_RESP_SIZE;
 
 		rv = sc_transmit_apdu(card, &apdu);
 		sc_log(card->ctx, "rv %i", rv);
@@ -1200,7 +1175,7 @@ auth_decipher(struct sc_card *card, const unsigned char *in, size_t inlen,
 		outlen = apdu.resplen;
 
 	memcpy(out, apdu.resp, outlen);
-	rv = outlen;
+	rv = (int)outlen;
 
 done:
 	LOG_FUNC_RETURN(card->ctx, rv);
@@ -1230,7 +1205,7 @@ auth_encode_exponent(unsigned long exponent, unsigned char *buff, size_t buff_le
 	if (ii==buff_len)
 		return 0;
 	else
-		return ii;
+		return (int)ii;
 }
 
 
@@ -1246,7 +1221,7 @@ auth_generate_key(struct sc_card *card, int use_sm,
 
 	LOG_FUNC_CALLED(card->ctx);
 	if (data->key_bits < 512 || data->key_bits > 2048 ||
-			(data->key_bits%0x20)!=0)   {
+			(data->key_bits % 0x20) != 0) {
 		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_ARGUMENTS, "Illegal key length");
 	}
 
@@ -1254,7 +1229,7 @@ auth_generate_key(struct sc_card *card, int use_sm,
 	sbuf[1] = data->id_pub & 0xFF;
 	sbuf[2] = (data->id_prv >> 8) & 0xFF;
 	sbuf[3] = data->id_prv & 0xFF;
-	if (data->exponent != 0x10001)   {
+	if (data->exponent != 0x10001) {
 		rv = auth_encode_exponent(data->exponent, &sbuf[5],SC_MAX_APDU_BUFFER_SIZE-6);
 		LOG_TEST_RET(card->ctx, rv, "Cannot encode exponent");
 
@@ -1274,9 +1249,9 @@ auth_generate_key(struct sc_card *card, int use_sm,
 	apdu.datalen = rv + 4;
 
 	rv = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
+	LOG_TEST_GOTO_ERR(card->ctx, rv, "APDU transmit failed");
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(card->ctx, rv, "Card returned error");
+	LOG_TEST_GOTO_ERR(card->ctx, rv, "Card returned error");
 
 	memset(&tmp_path, 0, sizeof(struct sc_path));
 	tmp_path.type = SC_PATH_TYPE_FILE_ID;
@@ -1284,17 +1259,19 @@ auth_generate_key(struct sc_card *card, int use_sm,
 	memcpy(tmp_path.value, sbuf, 2);
 
 	rv = auth_select_file(card, &tmp_path, NULL);
-	LOG_TEST_RET(card->ctx, rv, "cannot select public key");
+	LOG_TEST_GOTO_ERR(card->ctx, rv, "cannot select public key");
 
 	rv = auth_read_component(card, SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC,
 			1, apdu.resp, data->key_bits/8);
-	LOG_TEST_RET(card->ctx, rv, "auth_read_component() returned error");
+	LOG_TEST_GOTO_ERR(card->ctx, rv, "auth_read_component() returned error");
 
 	apdu.resplen = rv;
 
-	if (data->pubkey)   {
-		if (data->pubkey_len < apdu.resplen)
-			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+	if (data->pubkey) {
+		if (data->pubkey_len < apdu.resplen) {
+			rv = SC_ERROR_INVALID_ARGUMENTS;
+			LOG_TEST_GOTO_ERR(card->ctx, rv, "invalid length received");
+		}
 
 		memcpy(data->pubkey,apdu.resp,apdu.resplen);
 	}
@@ -1302,9 +1279,11 @@ auth_generate_key(struct sc_card *card, int use_sm,
 	data->pubkey_len = apdu.resplen;
 	free(apdu.resp);
 
-	sc_log(card->ctx, "resulted public key len %"SC_FORMAT_LEN_SIZE_T"u",
-	       apdu.resplen);
+	sc_log(card->ctx, "resulted public key len %zu", apdu.resplen);
 	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
+err:
+	free(apdu.resp);
+	return rv;
 }
 
 
@@ -1317,10 +1296,10 @@ auth_update_component(struct sc_card *card, struct auth_update_component_info *a
 	int rv, len;
 
 	LOG_FUNC_CALLED(card->ctx);
-	if (args->len > sizeof(sbuf) || args->len > 0x100)
+	if (!args || !args->data || args->len > sizeof(sbuf) - 2 || args->len > 0x100)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
-	sc_log(card->ctx, "nn %i; len %i", args->component, args->len);
+	sc_log(card->ctx, "nn %i; len %zu", args->component, args->len);
 	ins = 0xD8;
 	p1 = args->component;
 	p2 = 0x04;
@@ -1331,27 +1310,44 @@ auth_update_component(struct sc_card *card, struct auth_update_component_info *a
 	memcpy(sbuf + len, args->data, args->len);
 	len += args->len;
 
-	if (args->type == SC_CARDCTL_OBERTHUR_KEY_DES)   {
+	if (args->type == SC_CARDCTL_OBERTHUR_KEY_DES) {
 		int outl;
 		const unsigned char in[8] = {0,0,0,0,0,0,0,0};
 		unsigned char out[8];
 		EVP_CIPHER_CTX  * ctx = NULL;
+		EVP_CIPHER *alg = NULL;
 
-		if (args->len!=8 && args->len!=24)
+		if (args->len != 8 && args->len != 24) {
+			sc_mem_clear(sbuf, sizeof(sbuf));
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+		}
 
 		ctx = EVP_CIPHER_CTX_new();
-		if (ctx == NULL) 
-		    LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
+		if (ctx == NULL) {
+			sc_mem_clear(sbuf, sizeof(sbuf));
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
+		}
 
 		p2 = 0;
 		if (args->len == 24)
-			EVP_EncryptInit_ex(ctx, EVP_des_ede(), NULL, args->data, NULL);
+			alg = sc_evp_cipher(card->ctx, "DES-EDE");
 		else
-			EVP_EncryptInit_ex(ctx, EVP_des_ecb(), NULL, args->data, NULL);
+			alg = sc_evp_cipher(card->ctx, "DES-ECB");
+		rv = EVP_EncryptInit_ex(ctx, alg, NULL, args->data, NULL);
+		if (rv == 0) {
+			EVP_CIPHER_CTX_free(ctx);
+			sc_evp_cipher_free(alg);
+			sc_mem_clear(sbuf, sizeof(sbuf));
+			sc_log_openssl(card->ctx);
+			sc_log(card->ctx, "OpenSSL encryption error.");
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
+		}
 		rv = EVP_EncryptUpdate(ctx, out, &outl, in, 8);
 		EVP_CIPHER_CTX_free(ctx);
+		sc_evp_cipher_free(alg);
 		if (rv == 0) {
+			sc_mem_clear(sbuf, sizeof(sbuf));
+			sc_log_openssl(card->ctx);
 			sc_log(card->ctx, "OpenSSL encryption error.");
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 		}
@@ -1359,8 +1355,7 @@ auth_update_component(struct sc_card *card, struct auth_update_component_info *a
 		sbuf[len++] = 0x03;
 		memcpy(sbuf + len, out, 3);
 		len += 3;
-	}
-	else   {
+	} else {
 		sbuf[len++] = 0;
 	}
 
@@ -1369,7 +1364,7 @@ auth_update_component(struct sc_card *card, struct auth_update_component_info *a
 	apdu.data = sbuf;
 	apdu.datalen = len;
 	apdu.lc = len;
-	if (args->len == 0x100)   {
+	if (args->len == 0x100) {
 		sbuf[0] = args->type;
 		sbuf[1] = 0x20;
 		memcpy(sbuf + 2, args->data, 0x20);
@@ -1380,7 +1375,10 @@ auth_update_component(struct sc_card *card, struct auth_update_component_info *a
 		apdu.lc = 0x23;
 		rv = sc_transmit_apdu(card, &apdu);
 		apdu.cla &= ~0x10;
-		LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
+		if (rv < 0) {
+			sc_mem_clear(sbuf, sizeof(sbuf));
+			LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
+		}
 
 		sbuf[0] = args->type;
 		sbuf[1] = 0xE0;
@@ -1410,17 +1408,20 @@ auth_update_key(struct sc_card *card, struct sc_cardctl_oberthur_updatekey_info 
 	if (info->data_len != sizeof(void *) || !info->data)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
-	if (info->type == SC_CARDCTL_OBERTHUR_KEY_RSA_CRT)   {
+	if (info->type == SC_CARDCTL_OBERTHUR_KEY_RSA_CRT) {
 		struct sc_pkcs15_prkey_rsa  *rsa = (struct sc_pkcs15_prkey_rsa *)info->data;
 		struct sc_pkcs15_bignum bn[5];
 
 		sc_log(card->ctx, "Import RSA CRT");
+		if (!rsa->p.data || !rsa->q.data || !rsa->iqmp.data || !rsa->dmp1.data || !rsa->dmq1.data ||
+				!rsa->p.len || !rsa->q.len || !rsa->iqmp.len || !rsa->dmp1.len || !rsa->dmq1.len)
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 		bn[0] = rsa->p;
 		bn[1] = rsa->q;
 		bn[2] = rsa->iqmp;
 		bn[3] = rsa->dmp1;
 		bn[4] = rsa->dmq1;
-		for (ii=0;ii<5;ii++)   {
+		for (ii = 0; ii < 5; ii++) {
 			struct auth_update_component_info args;
 
 			memset(&args, 0, sizeof(args));
@@ -1432,11 +1433,9 @@ auth_update_key(struct sc_card *card, struct sc_cardctl_oberthur_updatekey_info 
 			rv = auth_update_component(card, &args);
 			LOG_TEST_RET(card->ctx, rv, "Update RSA component failed");
 		}
-	}
-	else if (info->type == SC_CARDCTL_OBERTHUR_KEY_DES)   {
+	} else if (info->type == SC_CARDCTL_OBERTHUR_KEY_DES) {
 		rv = SC_ERROR_NOT_SUPPORTED;
-	}
-	else   {
+	} else {
 		rv = SC_ERROR_INVALID_DATA;
 	}
 
@@ -1477,11 +1476,10 @@ auth_read_component(struct sc_card *card, enum SC_CARDCTL_OBERTHUR_KEY_TYPE type
 {
 	struct sc_apdu apdu;
 	int rv;
-	unsigned char resp[256];
+	unsigned char resp[SC_MAX_APDU_RESP_SIZE];
 
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx, "num %i, outlen %"SC_FORMAT_LEN_SIZE_T"u, type %i",
-	       num, outlen, type);
+	sc_log(card->ctx, "num %i, outlen %zu, type %i", num, outlen, type);
 
 	if (!outlen || type!=SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INCORRECT_PARAMETERS);
@@ -1501,7 +1499,7 @@ auth_read_component(struct sc_card *card, enum SC_CARDCTL_OBERTHUR_KEY_TYPE type
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_WRONG_LENGTH);
 
 	memcpy(out, apdu.resp, apdu.resplen);
-	LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+	LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 }
 
 
@@ -1538,11 +1536,10 @@ auth_init_pin_info(struct sc_card *card, struct sc_pin_cmd_pin *pin,
 	pin->pad_char   = 0xFF;
 	pin->encoding   = SC_PIN_ENCODING_ASCII;
 
-	if (type == OBERTHUR_AUTH_TYPE_PIN)   {
+	if (type == OBERTHUR_AUTH_TYPE_PIN) {
 		pin->max_length = OBERTHUR_AUTH_MAX_LENGTH_PIN;
 		pin->pad_length = OBERTHUR_AUTH_MAX_LENGTH_PIN;
-	}
-	else    {
+	} else {
 		pin->max_length = OBERTHUR_AUTH_MAX_LENGTH_PUK;
 		pin->pad_length = OBERTHUR_AUTH_MAX_LENGTH_PUK;
 	}
@@ -1563,8 +1560,8 @@ auth_pin_verify_pinpad(struct sc_card *card, int pin_reference, int *tries_left)
 	memset(ffs1, 0xFF, sizeof(ffs1));
 	memset(&pin_cmd, 0, sizeof(pin_cmd));
 
-        rv = auth_pin_is_verified(card, pin_reference, tries_left);
-    	sc_log(card->ctx, "auth_pin_is_verified returned rv %i", rv);
+	rv = auth_pin_is_verified(card, pin_reference, tries_left);
+	sc_log(card->ctx, "auth_pin_is_verified returned rv %i", rv);
 
 	/* Return SUCCESS without verifying if
 	 * PIN has been already verified and PIN pad has to be used. */
@@ -1598,7 +1595,7 @@ auth_pin_verify_pinpad(struct sc_card *card, int pin_reference, int *tries_left)
 	pin_cmd.pin1.len = OBERTHUR_AUTH_MAX_LENGTH_PIN;
 	pin_cmd.pin1.pad_length = OBERTHUR_AUTH_MAX_LENGTH_PIN;
 
-	rv = iso_drv->ops->pin_cmd(card, &pin_cmd, tries_left);
+	rv = iso_drv->ops->pin_cmd(card, &pin_cmd);
 	LOG_TEST_RET(card->ctx, rv, "PIN CMD 'VERIFY' with pinpad failed");
 
 	LOG_FUNC_RETURN(card->ctx, rv);
@@ -1607,7 +1604,7 @@ auth_pin_verify_pinpad(struct sc_card *card, int pin_reference, int *tries_left)
 
 static int
 auth_pin_verify(struct sc_card *card, unsigned int type,
-		struct sc_pin_cmd_data *data, int *tries_left)
+		struct sc_pin_cmd_data *data)
 {
 	struct sc_card_driver *iso_drv = sc_get_iso7816_driver();
 	int rv;
@@ -1626,7 +1623,7 @@ auth_pin_verify(struct sc_card *card, unsigned int type,
 			|| data->pin_reference == OBERTHUR_PIN_REFERENCE_ONETIME)
 		data->pin_reference  |= OBERTHUR_PIN_LOCAL;
 
-        rv = auth_pin_is_verified(card, data->pin_reference, tries_left);
+        rv = auth_pin_is_verified(card, data->pin_reference, &data->pin1.tries_left);
     	sc_log(card->ctx, "auth_pin_is_verified returned rv %i", rv);
 
 	/* Return if only PIN status has been asked. */
@@ -1639,9 +1636,9 @@ auth_pin_verify(struct sc_card *card, unsigned int type,
 		LOG_FUNC_RETURN(card->ctx, rv);
 
 	if (!data->pin1.data && !data->pin1.len)
-		rv = auth_pin_verify_pinpad(card, data->pin_reference, tries_left);
+		rv = auth_pin_verify_pinpad(card, data->pin_reference, &data->pin1.tries_left);
 	else
-		rv = iso_drv->ops->pin_cmd(card, data, tries_left);
+		rv = iso_drv->ops->pin_cmd(card, data);
 
 	LOG_FUNC_RETURN(card->ctx, rv);
 }
@@ -1662,7 +1659,7 @@ auth_pin_is_verified(struct sc_card *card, int pin_reference, int *tries_left)
 		*tries_left = apdu.sw2 & 0x0F;
 
 	/* Replace 'no tries left' with 'auth method blocked' */
-	if (apdu.sw1 == 0x63 && apdu.sw2 == 0xC0)    {
+	if (apdu.sw1 == 0x63 && apdu.sw2 == 0xC0) {
 		apdu.sw1 = 0x69;
 		apdu.sw2 = 0x83;
 	}
@@ -1674,8 +1671,7 @@ auth_pin_is_verified(struct sc_card *card, int pin_reference, int *tries_left)
 
 
 static int
-auth_pin_change_pinpad(struct sc_card *card, struct sc_pin_cmd_data *data,
-		int *tries_left)
+auth_pin_change_pinpad(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	struct sc_card_driver *iso_drv = sc_get_iso7816_driver();
 	struct sc_pin_cmd_data pin_cmd;
@@ -1723,7 +1719,7 @@ auth_pin_change_pinpad(struct sc_card *card, struct sc_pin_cmd_data *data,
 	pin_cmd.pin1.offset = 5;
 	pin_cmd.pin2.data = ffs2;
 
-	rv = iso_drv->ops->pin_cmd(card, &pin_cmd, tries_left);
+	rv = iso_drv->ops->pin_cmd(card, &pin_cmd);
 	LOG_TEST_RET(card->ctx, rv, "PIN CMD 'VERIFY' with pinpad failed");
 
 	LOG_FUNC_RETURN(card->ctx, rv);
@@ -1732,14 +1728,14 @@ auth_pin_change_pinpad(struct sc_card *card, struct sc_pin_cmd_data *data,
 
 static int
 auth_pin_change(struct sc_card *card, unsigned int type,
-		struct sc_pin_cmd_data *data, int *tries_left)
+		struct sc_pin_cmd_data *data)
 {
 	struct sc_card_driver *iso_drv = sc_get_iso7816_driver();
 	int rv = SC_ERROR_INTERNAL;
 
 	LOG_FUNC_CALLED(card->ctx);
 
-	if (data->pin1.len && data->pin2.len)   {
+	if (data->pin1.len && data->pin2.len) {
 		/* Direct unblock style */
 		data->flags |= SC_PIN_CMD_NEED_PADDING;
 		data->flags &= ~SC_PIN_CMD_USE_PINPAD;
@@ -1750,15 +1746,13 @@ auth_pin_change(struct sc_card *card, unsigned int type,
 		auth_init_pin_info(card, &data->pin1, OBERTHUR_AUTH_TYPE_PIN);
 		auth_init_pin_info(card, &data->pin2, OBERTHUR_AUTH_TYPE_PIN);
 
-		rv = iso_drv->ops->pin_cmd(card, data, tries_left);
+		rv = iso_drv->ops->pin_cmd(card, data);
 		LOG_TEST_RET(card->ctx, rv, "CMD 'PIN CHANGE' failed");
-	}
-	else if (!data->pin1.len && !data->pin2.len)   {
+	} else if (!data->pin1.len && !data->pin2.len) {
 		/* Oberthur unblock style with PIN pad. */
-		rv = auth_pin_change_pinpad(card, data, tries_left);
+		rv = auth_pin_change_pinpad(card, data);
 		LOG_TEST_RET(card->ctx, rv, "'PIN CHANGE' failed: SOPIN verify with pinpad failed");
-	}
-	else   {
+	} else {
 		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_ARGUMENTS, "'PIN CHANGE' failed");
 	}
 
@@ -1768,7 +1762,7 @@ auth_pin_change(struct sc_card *card, unsigned int type,
 
 static int
 auth_pin_reset_oberthur_style(struct sc_card *card, unsigned int type,
-		struct sc_pin_cmd_data *data, int *tries_left)
+		struct sc_pin_cmd_data *data)
 {
 	struct sc_card_driver *iso_drv = sc_get_iso7816_driver();
 	struct sc_pin_cmd_data pin_cmd;
@@ -1794,7 +1788,7 @@ auth_pin_reset_oberthur_style(struct sc_card *card, unsigned int type,
 	pin_cmd.pin_reference = OBERTHUR_PIN_REFERENCE_PUK;
 	memcpy(&pin_cmd.pin1, &data->pin1, sizeof(pin_cmd.pin1));
 
-	rv = auth_pin_verify(card, SC_AC_CHV, &pin_cmd, tries_left);
+	rv = auth_pin_verify(card, SC_AC_CHV, &pin_cmd);
 	LOG_TEST_RET(card->ctx, rv, "Oberthur style 'PIN RESET' failed: SOPIN verify error");
 
 	sc_format_path("2000", &tmp_path);
@@ -1802,8 +1796,11 @@ auth_pin_reset_oberthur_style(struct sc_card *card, unsigned int type,
 	rv = iso_ops->select_file(card, &tmp_path, &tmp_file);
 	LOG_TEST_RET(card->ctx, rv, "select PUK file");
 
-	if (!tmp_file || tmp_file->size < OBERTHUR_AUTH_MAX_LENGTH_PUK)
+	if (!tmp_file || tmp_file->size < OBERTHUR_AUTH_MAX_LENGTH_PUK) {
+		sc_file_free(tmp_file);
 		LOG_TEST_RET(card->ctx, SC_ERROR_FILE_TOO_SMALL, "Oberthur style 'PIN RESET' failed");
+	}
+	sc_file_free(tmp_file);
 
 	rv = iso_ops->read_binary(card, 0, puk, OBERTHUR_AUTH_MAX_LENGTH_PUK, 0);
 	LOG_TEST_RET(card->ctx, rv, "read PUK file error");
@@ -1821,9 +1818,9 @@ auth_pin_reset_oberthur_style(struct sc_card *card, unsigned int type,
 	pin_cmd.pin1.data = ffs1;
 	pin_cmd.pin1.len = OBERTHUR_AUTH_MAX_LENGTH_PUK;
 
-	if (data->pin2.data)   {
+	if (data->pin2.data) {
 		memcpy(&pin_cmd.pin2, &data->pin2, sizeof(pin_cmd.pin2));
-		rv = auth_pin_reset(card, SC_AC_CHV, &pin_cmd, tries_left);
+		rv = auth_pin_reset(card, SC_AC_CHV, &pin_cmd);
 		LOG_FUNC_RETURN(card->ctx, rv);
 	}
 
@@ -1847,7 +1844,7 @@ auth_pin_reset_oberthur_style(struct sc_card *card, unsigned int type,
 	pin_cmd.pin2.max_length = 8;
 	pin_cmd.pin2.encoding = SC_PIN_ENCODING_ASCII;
 
-	rvv = iso_drv->ops->pin_cmd(card, &pin_cmd, tries_left);
+	rvv = iso_drv->ops->pin_cmd(card, &pin_cmd);
 	if (rvv)
 		sc_log(card->ctx,
 				"%s: PIN CMD 'VERIFY' with pinpad failed",
@@ -1872,14 +1869,14 @@ auth_pin_reset_oberthur_style(struct sc_card *card, unsigned int type,
 
 static int
 auth_pin_reset(struct sc_card *card, unsigned int type,
-		struct sc_pin_cmd_data *data, int *tries_left)
+		struct sc_pin_cmd_data *data)
 {
 	int rv;
 
 	LOG_FUNC_CALLED(card->ctx);
 
 	/* Oberthur unblock style: PUK value is a SOPIN */
-	rv = auth_pin_reset_oberthur_style(card, SC_AC_CHV, data, tries_left);
+	rv = auth_pin_reset_oberthur_style(card, SC_AC_CHV, data);
 	LOG_TEST_RET(card->ctx, rv, "Oberthur style 'PIN RESET' failed");
 
 	LOG_FUNC_RETURN(card->ctx, rv);
@@ -1887,7 +1884,7 @@ auth_pin_reset(struct sc_card *card, unsigned int type,
 
 
 static int
-auth_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+auth_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	int rv = SC_ERROR_INTERNAL;
 
@@ -1895,20 +1892,20 @@ auth_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left
 	if (data->pin_type != SC_AC_CHV)
 		LOG_TEST_RET(card->ctx, SC_ERROR_NOT_SUPPORTED, "auth_pin_cmd() unsupported PIN type");
 
-	sc_log(card->ctx, "PIN CMD:%i; reference:%i; pin1:%p/%i, pin2:%p/%i", data->cmd,
+	sc_log(card->ctx, "PIN CMD:%i; reference:%i; pin1:%p/%zu, pin2:%p/%zu", data->cmd,
 			data->pin_reference, data->pin1.data, data->pin1.len,
 			data->pin2.data, data->pin2.len);
 	switch (data->cmd) {
 	case SC_PIN_CMD_VERIFY:
-		rv = auth_pin_verify(card, SC_AC_CHV, data, tries_left);
+		rv = auth_pin_verify(card, SC_AC_CHV, data);
 		LOG_TEST_RET(card->ctx, rv, "CMD 'PIN VERIFY' failed");
 		break;
 	case SC_PIN_CMD_CHANGE:
-		rv = auth_pin_change(card, SC_AC_CHV, data, tries_left);
+		rv = auth_pin_change(card, SC_AC_CHV, data);
 		LOG_TEST_RET(card->ctx, rv, "CMD 'PIN VERIFY' failed");
 		break;
 	case SC_PIN_CMD_UNBLOCK:
-		rv = auth_pin_reset(card, SC_AC_CHV, data, tries_left);
+		rv = auth_pin_reset(card, SC_AC_CHV, data);
 		LOG_TEST_RET(card->ctx, rv, "CMD 'PIN VERIFY' failed");
 		break;
 	default:
@@ -1956,7 +1953,7 @@ auth_create_reference_data (struct sc_card *card,
 	len += pin_info.pad_length;
 	sc_log(card->ctx, "len %i", len);
 
-	if (args->puk && args->puk_len)   {
+	if (args->puk && args->puk_len) {
 		sbuf[len++] = args->puk_tries;
 		sbuf[len++] = args->puk_len / puk_info.pad_length;
 		sc_log(card->ctx, "len %i", len);
@@ -1987,7 +1984,7 @@ auth_logout(struct sc_card *card)
 	int ii, rv = 0, pin_ref;
 	int reset_flag = 0x20;
 
-	for (ii=0; ii < 4; ii++)   {
+	for (ii = 0; ii < 4; ii++) {
 		rv = auth_get_pin_reference (card, SC_AC_CHV, ii+1, SC_PIN_CMD_UNBLOCK, &pin_ref);
 		LOG_TEST_RET(card->ctx, rv, "Cannot get PIN reference");
 
@@ -1996,7 +1993,6 @@ auth_logout(struct sc_card *card)
 		apdu.p2 = pin_ref | reset_flag;
 		rv = sc_transmit_apdu(card, &apdu);
 		LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
-
 	}
 
 	LOG_FUNC_RETURN(card->ctx, rv);
@@ -2008,7 +2004,7 @@ write_publickey (struct sc_card *card, unsigned int offset,
 				const unsigned char *buf, size_t count)
 {
 	struct auth_update_component_info args;
-	struct sc_pkcs15_pubkey_rsa key;
+	struct sc_pkcs15_pubkey_rsa key = {0};
 	int ii, rv;
 	size_t len = 0, der_size = 0;
 
@@ -2024,7 +2020,7 @@ write_publickey (struct sc_card *card, unsigned int offset,
 	memcpy(rsa_der + offset, buf, len);
 	rsa_der_len = offset + len;
 
-	if (rsa_der[0]==0x30)   {
+	if (rsa_der[0] == 0x30) {
 		if (rsa_der[1] & 0x80)
 			for (ii=0; ii < (rsa_der[1]&0x0F); ii++)
 				der_size = der_size*0x100 + rsa_der[2+ii];
@@ -2032,14 +2028,23 @@ write_publickey (struct sc_card *card, unsigned int offset,
 			der_size = rsa_der[1];
 	}
 
-	sc_log(card->ctx, "der_size %"SC_FORMAT_LEN_SIZE_T"u", der_size);
+	sc_log(card->ctx, "der_size %zu", der_size);
 	if (offset + len < der_size + 2)
-		LOG_FUNC_RETURN(card->ctx, len);
+		LOG_FUNC_RETURN(card->ctx, (int)len);
 
 	rv = sc_pkcs15_decode_pubkey_rsa(card->ctx, &key, rsa_der, rsa_der_len);
 	rsa_der_len = 0;
 	memset(rsa_der, 0, sizeof(rsa_der));
 	LOG_TEST_RET(card->ctx, rv, "cannot decode public key");
+	if (key.modulus.len == 0 || key.exponent.len == 0) {
+		if (key.modulus.len > 0) {
+			free(key.modulus.data);
+		}
+		if (key.exponent.len > 0) {
+			free(key.exponent.data);
+		}
+		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid key decoded from DER");
+	}
 
 	memset(&args, 0, sizeof(args));
 	args.type = SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC;
@@ -2047,7 +2052,11 @@ write_publickey (struct sc_card *card, unsigned int offset,
 	args.data = key.modulus.data;
 	args.len = key.modulus.len;
 	rv = auth_update_component(card, &args);
-	LOG_TEST_RET(card->ctx, rv, "Update component failed");
+	free(args.data);
+	if (rv != SC_SUCCESS) {
+		free(key.exponent.data);
+		LOG_TEST_RET(card->ctx, rv, "Update component failed");
+	}
 
 	memset(&args, 0, sizeof(args));
 	args.type = SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC;
@@ -2055,9 +2064,10 @@ write_publickey (struct sc_card *card, unsigned int offset,
 	args.data = key.exponent.data;
 	args.len = key.exponent.len;
 	rv = auth_update_component(card, &args);
+	free(args.data);
 	LOG_TEST_RET(card->ctx, rv, "Update component failed");
 
-	LOG_FUNC_RETURN(card->ctx, len);
+	LOG_FUNC_RETURN(card->ctx, (int)len);
 }
 
 
@@ -2072,20 +2082,18 @@ auth_update_binary(struct sc_card *card, unsigned int offset,
 	if (!auth_current_ef)
 		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid auth_current_ef");
 
-	sc_log(card->ctx, "offset %i; count %"SC_FORMAT_LEN_SIZE_T"u", offset,
-	       count);
+	sc_log(card->ctx, "offset %i; count %zu", offset, count);
 	sc_log(card->ctx, "last selected : magic %X; ef %X",
 			auth_current_ef->magic, auth_current_ef->ef_structure);
 
 	if (offset & ~0x7FFF)
 		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid file offset");
 
-	if (auth_current_ef->magic==SC_FILE_MAGIC &&
-			 auth_current_ef->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC)  {
+	if (auth_current_ef->magic == SC_FILE_MAGIC &&
+			auth_current_ef->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC) {
 		rv = write_publickey(card, offset, buf, count);
-	}
-	else if (auth_current_ef->magic==SC_FILE_MAGIC &&
-			auth_current_ef->ef_structure == SC_CARDCTL_OBERTHUR_KEY_DES)   {
+	} else if (auth_current_ef->magic == SC_FILE_MAGIC &&
+			auth_current_ef->ef_structure == SC_CARDCTL_OBERTHUR_KEY_DES) {
 		struct auth_update_component_info args;
 
 		memset(&args, 0, sizeof(args));
@@ -2093,8 +2101,7 @@ auth_update_binary(struct sc_card *card, unsigned int offset,
 		args.data = (unsigned char *)buf;
 		args.len = count;
 		rv = auth_update_component(card, &args);
-	}
-	else   {
+	} else {
 		rv = iso_ops->update_binary(card, offset, buf, count, 0);
 	}
 
@@ -2104,9 +2111,10 @@ auth_update_binary(struct sc_card *card, unsigned int offset,
 
 static int
 auth_read_binary(struct sc_card *card, unsigned int offset,
-		unsigned char *buf, size_t count, unsigned long flags)
+		unsigned char *buf, size_t count, unsigned long *flags)
 {
 	int rv;
+	size_t sz;
 	struct sc_pkcs15_bignum bn[2];
 	unsigned char *out = NULL;
 	bn[0].data = NULL;
@@ -2117,19 +2125,17 @@ auth_read_binary(struct sc_card *card, unsigned int offset,
 	if (!auth_current_ef)
 		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid auth_current_ef");
 
-	sc_log(card->ctx,
-	       "offset %i; size %"SC_FORMAT_LEN_SIZE_T"u; flags 0x%lX",
-	       offset, count, flags);
-	sc_log(card->ctx,"last selected : magic %X; ef %X",
+	sc_log(card->ctx, "offset %i; size %zu; flags 0x%lX", offset, count, flags ? *flags : 0);
+	sc_log(card->ctx, "last selected : magic %X; ef %X",
 			auth_current_ef->magic, auth_current_ef->ef_structure);
 
 	if (offset & ~0x7FFF)
 		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_ARGUMENTS, "Invalid file offset");
 
-	if (auth_current_ef->magic==SC_FILE_MAGIC &&
-			auth_current_ef->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC)   {
+	if (auth_current_ef->magic == SC_FILE_MAGIC &&
+			auth_current_ef->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC) {
 		int jj;
-		unsigned char resp[256];
+		unsigned char resp[SC_MAX_APDU_RESP_SIZE];
 		size_t resp_len, out_len;
 		struct sc_pkcs15_pubkey_rsa key;
 
@@ -2175,13 +2181,13 @@ auth_read_binary(struct sc_card *card, unsigned int offset,
 				rv = SC_ERROR_UNKNOWN_DATA_RECEIVED;
 				goto err;
 			}
-			rv = ((out_len - offset) > count) ? count : (out_len - offset);
-			memcpy(buf, out + offset, rv);
+			sz = MIN(out_len - offset, count);
+			memcpy(buf, out + offset, sz);
 
-			sc_log_hex(card->ctx, "write_publickey", buf, rv);
+			sc_log_hex(card->ctx, "write_publickey", buf, sz);
+			rv = (int)sz;
 		}
-	}
-	else {
+	} else {
 		rv = iso_ops->read_binary(card, offset, buf, count, 0);
 	}
 
@@ -2195,18 +2201,16 @@ err:
 
 
 static int
-auth_read_record(struct sc_card *card, unsigned int nr_rec,
+auth_read_record(struct sc_card *card, unsigned int nr_rec, unsigned int idx,
 		unsigned char *buf, size_t count, unsigned long flags)
 {
 	struct sc_apdu apdu;
 	int rv = 0;
 	unsigned char recvbuf[SC_MAX_APDU_BUFFER_SIZE];
 
-	sc_log(card->ctx,
-	       "auth_read_record(): nr_rec %i; count %"SC_FORMAT_LEN_SIZE_T"u",
-	       nr_rec, count);
+	sc_log(card->ctx, "auth_read_record(): nr_rec %i; count %zu", nr_rec, count);
 
-	if (nr_rec > 0xFF)
+	if (nr_rec > 0xFF || idx != 0)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_2_SHORT, 0xB2, nr_rec, 0);
@@ -2214,20 +2218,22 @@ auth_read_record(struct sc_card *card, unsigned int nr_rec,
 	if (flags & SC_RECORD_BY_REC_NR)
 		apdu.p2 |= 0x04;
 
-	apdu.le = count;
-	apdu.resplen = count;
+	apdu.le = MIN(count, SC_MAX_APDU_BUFFER_SIZE);
+	apdu.resplen = SC_MAX_APDU_BUFFER_SIZE;
 	apdu.resp = recvbuf;
 
 	rv = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
 	if (apdu.resplen == 0)
 		LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
+	if (count < apdu.resplen)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_WRONG_LENGTH);
 	memcpy(buf, recvbuf, apdu.resplen);
 
 	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(card->ctx, rv, "Card returned error");
 
-	LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+	LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 }
 
 
@@ -2279,8 +2285,8 @@ auth_check_sw(struct sc_card *card, unsigned int sw1, unsigned int sw2)
 {
 	int ii;
 
-	for (ii=0; auth_warnings[ii].SWs; ii++)   {
-		if (auth_warnings[ii].SWs == ((sw1 << 8) | sw2))   {
+	for (ii = 0; auth_warnings[ii].SWs; ii++) {
+		if (auth_warnings[ii].SWs == ((sw1 << 8) | sw2)) {
 			sc_log(card->ctx, "%s", auth_warnings[ii].errorstr);
 			return auth_warnings[ii].errorno;
 		}

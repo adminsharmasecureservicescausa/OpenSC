@@ -17,10 +17,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -61,7 +61,7 @@ static struct sc_card_driver tcos_drv = {
 static const struct sc_card_operations *iso_ops = NULL;
 
 typedef struct tcos_data_st {
-	unsigned int pad_flags;
+	unsigned long pad_flags;
 	unsigned int next_sign;
 } tcos_data;
 
@@ -338,9 +338,13 @@ static int tcos_select_file(sc_card_t *card,
 	sc_apdu_t apdu;
 	sc_file_t *file=NULL;
 	u8 buf[SC_MAX_APDU_BUFFER_SIZE], pathbuf[SC_MAX_PATH_SIZE], *path = pathbuf;
-	int r, pathlen;
+	int r;
+	size_t pathlen;
 
-	assert(card != NULL && in_path != NULL);
+	if (card == NULL || in_path == NULL)
+		return SC_ERROR_INTERNAL;
+	if (in_path->len > sizeof(pathbuf))
+		return SC_ERROR_INVALID_ARGUMENTS;
 	ctx=card->ctx;
 	memcpy(path, in_path->value, in_path->len);
 	pathlen = in_path->len;
@@ -416,7 +420,8 @@ static int tcos_list_files(sc_card_t *card, u8 *buf, size_t buflen)
 	u8 rbuf[SC_MAX_APDU_BUFFER_SIZE], p1;
 	int r, count = 0;
 
-	assert(card != NULL);
+	if (card == NULL)
+		return SC_ERROR_INTERNAL;
 	ctx = card->ctx;
 
 	for (p1=1; p1<=2; p1++) {
@@ -431,9 +436,7 @@ static int tcos_list_files(sc_card_t *card, u8 *buf, size_t buflen)
 		r = sc_check_sw(card, apdu.sw1, apdu.sw2);
 		LOG_TEST_RET(ctx, r, "List Dir failed");
 		if (apdu.resplen > buflen) return SC_ERROR_BUFFER_TOO_SMALL;
-		sc_log(ctx,
-			"got %"SC_FORMAT_LEN_SIZE_T"u %s-FileIDs\n",
-			apdu.resplen / 2, p1 == 1 ? "DF" : "EF");
+		sc_log(ctx, "got %zu %s-FileIDs", apdu.resplen / 2, p1 == 1 ? "DF" : "EF");
 
 		memcpy(buf, apdu.resp, apdu.resplen);
 		buf += apdu.resplen;
@@ -477,7 +480,8 @@ static int tcos_set_security_env(sc_card_t *card, const sc_security_env_t *env, 
 	int r, default_key, tcos3;
 	tcos_data *data;
 
-	assert(card != NULL && env != NULL);
+	if (card == NULL || env == NULL)
+		return SC_ERROR_INTERNAL;
 	ctx = card->ctx;
 	tcos3=(card->type==SC_CARD_TYPE_TCOS_V3);
 	data=(tcos_data *)card->drv_data;
@@ -489,14 +493,12 @@ static int tcos_set_security_env(sc_card_t *card, const sc_security_env_t *env, 
 		sc_log(ctx,
 			"No Key-Reference in SecEnvironment\n");
 	else
-		sc_log(ctx,
-			"Key-Reference %02X (len=%"SC_FORMAT_LEN_SIZE_T"u)\n",
-			env->key_ref[0], env->key_ref_len);
+		sc_log(ctx, "Key-Reference %02X (len=%zu)", env->key_ref[0], env->key_ref_len);
 	/* Key-Reference 0x80 ?? */
 	default_key= !(env->flags & SC_SEC_ENV_KEY_REF_PRESENT) || (env->key_ref_len==1 && env->key_ref[0]==0x80);
-	sc_log(ctx,
-		"TCOS3:%d PKCS1:%d\n", tcos3,
-		!!(env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1));
+	sc_log(ctx, "TCOS3:%d PKCS1 type 01:%d PKCS1 type 02: %d\n", tcos3,
+			!!(env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01),
+			!!(env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02));
 
 	data->pad_flags = env->algorithm_flags;
 	data->next_sign = default_key;
@@ -611,7 +613,7 @@ static int tcos_compute_signature(sc_card_t *card, const u8 * data, size_t datal
 	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
 		size_t len = apdu.resplen>outlen ? outlen : apdu.resplen;
 		memcpy(out, apdu.resp, len);
-		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, len);
+		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, (int)len);
 	}
 	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
@@ -634,9 +636,8 @@ static int tcos_decipher(sc_card_t *card, const u8 * crgram, size_t crgram_len, 
 	data = (tcos_data *)card->drv_data;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-		"TCOS3:%d PKCS1:%d\n", tcos3,
-		!!(data->pad_flags & SC_ALGORITHM_RSA_PAD_PKCS1));
+	sc_log(ctx, "TCOS3:%d PKCS1 type 02:%d\n", tcos3,
+			!!(data->pad_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02));
 
 	sc_format_apdu(card, &apdu, crgram_len > 255 ? SC_APDU_CASE_4_EXT : SC_APDU_CASE_4_SHORT, 0x2A, 0x80, 0x86);
 	apdu.resp = rbuf;
@@ -645,7 +646,7 @@ static int tcos_decipher(sc_card_t *card, const u8 * crgram, size_t crgram_len, 
 
 	apdu.data = sbuf;
 	apdu.lc = apdu.datalen = crgram_len + 1;
-	sbuf[0] = tcos3 ? 0x00 : ((data->pad_flags & SC_ALGORITHM_RSA_PAD_PKCS1) ? 0x81 : 0x02);
+	sbuf[0] = tcos3 ? 0x00 : ((data->pad_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02) ? 0x81 : 0x02);
 	if (sizeof sbuf - 1 < crgram_len)
 		return SC_ERROR_INVALID_ARGUMENTS;
 	memcpy(sbuf + 1, crgram, crgram_len);
@@ -653,21 +654,6 @@ static int tcos_decipher(sc_card_t *card, const u8 * crgram, size_t crgram_len, 
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(ctx, r, "APDU transmit failed");
 
-	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
-		size_t len = (apdu.resplen > outlen) ? outlen : apdu.resplen;
-		unsigned int offset = 0;
-
-		if (tcos3 && (data->pad_flags & SC_ALGORITHM_RSA_PAD_PKCS1)
-				&& len > 2 && apdu.resp[0] == 0 && apdu.resp[1] == 2) {
-			offset = 2;
-			while (offset < len && apdu.resp[offset] != 0)
-				++offset;
-			offset = (offset < len - 1) ? offset + 1 : 0;
-		}
-		if (offset < len)
-		    memcpy(out, apdu.resp + offset, len - offset);
-		SC_FUNC_RETURN(ctx, SC_LOG_DEBUG_VERBOSE, len - offset);
-	}
 	SC_FUNC_RETURN(ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
 

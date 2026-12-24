@@ -18,7 +18,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -67,15 +67,16 @@ static const struct option options[] = {
 };
 
 static const char *option_help[] = {
-	"Uses reader number <arg> [0]",
-	"Wait for a card to be inserted",
-	"Specify PIN",
-	"Retrieve IDESP",
-	"Gets DNIe software version",
-	"Show DNIe number, Name, and SurName",
-	"Show DNIe serial number",
-	"Display all the information available",
-	"Verbose operation, may be used several times",
+		"Uses reader number <arg> [0]",
+		"Wait for a card to be inserted",
+		"Specify PIN",
+		"Retrieve IDESP",
+		"Gets DNIe software version",
+		"Show DNIe number, Name, and SurName",
+		"Show DNIe serial number",
+		"Display all the information available",
+		"Verbose operation, may be used several times",
+		"",
 };
 
 /*  Get DNIe device extra information  */
@@ -133,6 +134,9 @@ int main(int argc, char* argv[])
 
 	memset(&ctx_param, 0, sizeof(ctx_param));
 	ctx_param.app_name = app_name;
+	ctx_param.debug    = verbose;
+	if (verbose)
+		ctx_param.debug_file = stderr;
 	r = sc_context_create(&ctx, &ctx_param);
 	if (r) {
 		fprintf(stderr, "Error: Failed to establish context: %s\n",
@@ -149,7 +153,7 @@ int main(int argc, char* argv[])
 		goto dnie_tool_end;
 	}
 	
-	if (util_connect_card(ctx, &card, opt_reader, opt_wait, verbose) ) {
+	if (util_connect_card(ctx, &card, opt_reader, opt_wait) ) {
 		fprintf(stderr, "Error: Cannot connect with card\n");
 		err = -1;
 		goto dnie_tool_end;

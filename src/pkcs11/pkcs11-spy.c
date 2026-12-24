@@ -13,14 +13,15 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307,
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301
  * USA
  */
 
 #include "config.h"
 
-#include <stdlib.h>
+#include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -32,6 +33,10 @@
 #include <sys/time.h>
 #endif
 #include <time.h>
+#include <unistd.h>
+#endif
+#ifdef HAVE_PTHREAD
+#include <pthread.h>
 #endif
 
 #define CRYPTOKI_EXPORTS
@@ -45,21 +50,33 @@
 /* Spy Module Function List */
 static CK_FUNCTION_LIST_PTR pkcs11_spy = NULL;
 static CK_FUNCTION_LIST_3_0_PTR pkcs11_spy_3_0 = NULL;
+static CK_FUNCTION_LIST_3_2_PTR pkcs11_spy_3_2 = NULL;
 /* Real Module Function List */
-static CK_FUNCTION_LIST_3_0_PTR po = NULL;
+/** Function pointer list of the module that is spied on
+ *
+ * If this pointer is `NULL`, then PKCS#11 Spy was not yet initialized. */
+static CK_FUNCTION_LIST_3_2_PTR po = NULL;
+/* Real module interface list */
+static CK_INTERFACE_PTR orig_interfaces = NULL;
+static unsigned long num_orig_interfaces = 0;
 /* Dynamic Module Handle */
 static void *modhandle = NULL;
 /* Spy module output */
 static FILE *spy_output = NULL;
 
 static void *
-allocate_function_list(int v3)
+allocate_function_list(int v)
 {
 	CK_FUNCTION_LIST_PTR list = NULL;
 	CK_FUNCTION_LIST_3_0_PTR list_3_0 = NULL;
+	CK_FUNCTION_LIST_3_2_PTR list_3_2 = NULL;
 
-	if (v3) {
-		list = malloc(sizeof(CK_FUNCTION_LIST_3_0));
+	if (v == 30) {
+		list_3_0 = malloc(sizeof(CK_FUNCTION_LIST_3_0));
+		list = (CK_FUNCTION_LIST_PTR)list_3_0;
+	} else if (v == 32) {
+		list_3_2 = malloc(sizeof(CK_FUNCTION_LIST_3_2));
+		list = (CK_FUNCTION_LIST_PTR)list_3_2;
 	} else {
 		list = malloc(sizeof(CK_FUNCTION_LIST));
 	}
@@ -137,7 +154,7 @@ allocate_function_list(int v3)
 	list->C_GetFunctionStatus = C_GetFunctionStatus;
 	list->C_CancelFunction = C_CancelFunction;
 	list->C_WaitForSlotEvent = C_WaitForSlotEvent;
-	if (!v3) {
+	if (v < 30) {
 		return list;
 	}
 
@@ -170,23 +187,46 @@ allocate_function_list(int v3)
 	list_3_0->C_VerifyMessageNext = C_VerifyMessageNext;
 	list_3_0->C_MessageVerifyFinal = C_MessageVerifyFinal;
 
-	return list_3_0;
+	if (v < 32) {
+		return list_3_0;
+	}
+
+	/* Add also PKCS #11 3.2 functions if requested and fixup version */
+	list_3_2 = (CK_FUNCTION_LIST_3_2_PTR)list;
+	list_3_2->version.major = 3;
+	list_3_2->version.minor = 2;
+	list_3_2->C_EncapsulateKey = C_EncapsulateKey;
+	list_3_2->C_DecapsulateKey = C_DecapsulateKey;
+	list_3_2->C_VerifySignatureInit = C_VerifySignatureInit;
+	list_3_2->C_VerifySignature = C_VerifySignature;
+	list_3_2->C_VerifySignatureUpdate = C_VerifySignatureUpdate;
+	list_3_2->C_VerifySignatureFinal = C_VerifySignatureFinal;
+	list_3_2->C_GetSessionValidationFlags = C_GetSessionValidationFlags;
+	list_3_2->C_AsyncComplete = C_AsyncComplete;
+	list_3_2->C_AsyncGetID = C_AsyncGetID;
+	list_3_2->C_AsyncJoin = C_AsyncJoin;
+	list_3_2->C_WrapKeyAuthenticated = C_WrapKeyAuthenticated;
+	list_3_2->C_UnwrapKeyAuthenticated = C_UnwrapKeyAuthenticated;
+	return list_3_2;
 }
 
 /* The compatibility interfaces that can be returned from Interface functions
  * if the V3 API is used, but the proxied module does not support V3 API */
 #define NUM_INTERFACES 1
 CK_INTERFACE compat_interfaces[NUM_INTERFACES] = {
-	{"PKCS 11", NULL, 0}
+		{(CK_UTF8CHAR_PTR) "PKCS 11", NULL, 0}
 };
+
+CK_INTERFACE spy_interface = {(CK_UTF8CHAR_PTR) "PKCS 11", NULL, 0};
 
 /* Inits the spy. If successful, po != NULL */
 static CK_RV
 init_spy(void)
 {
+	CK_VERSION_PTR version = NULL;
 	CK_FUNCTION_LIST_PTR po_v2 = NULL;
 	const char *output, *module;
-	CK_RV rv = CKR_OK;
+	CK_RV rv = CKR_GENERAL_ERROR;
 #ifdef _WIN32
         char temp_path[PATH_MAX], expanded_path[PATH_MAX];
         DWORD temp_len, expanded_len;
@@ -195,14 +235,12 @@ init_spy(void)
 #endif
 
 	/* Allocates and initializes the pkcs11_spy structure */
-	pkcs11_spy = allocate_function_list(0);
-	if (pkcs11_spy == NULL) {
-		return CKR_HOST_MEMORY;
-	}
-	pkcs11_spy_3_0 = allocate_function_list(1);
-	if (pkcs11_spy_3_0 == NULL) {
-		free(pkcs11_spy);
-		return CKR_HOST_MEMORY;
+	pkcs11_spy = allocate_function_list(2);
+	pkcs11_spy_3_0 = allocate_function_list(30);
+	pkcs11_spy_3_2 = allocate_function_list(32);
+	if (pkcs11_spy == NULL || pkcs11_spy_3_0 == NULL || pkcs11_spy_3_2 == NULL) {
+		rv = CKR_HOST_MEMORY;
+		goto err;
 	}
 
 	compat_interfaces[0].pFunctionList = pkcs11_spy;
@@ -221,12 +259,9 @@ init_spy(void)
 
 #ifdef _WIN32
 	if (!spy_output) {
-		/* try for the machine version first, as we may be running
-		 * without a user during login
-		 */
-		rc = RegOpenKeyEx( HKEY_LOCAL_MACHINE, "Software\\OpenSC Project\\PKCS11-Spy", 0, KEY_QUERY_VALUE, &hKey );
+		rc = RegOpenKeyEx(HKEY_CURRENT_USER, "Software\\" OPENSC_VS_FF_COMPANY_NAME "\\PKCS11-Spy" OPENSC_ARCH_SUFFIX, 0, KEY_QUERY_VALUE, &hKey);
 		if (rc != ERROR_SUCCESS )
-			rc = RegOpenKeyEx( HKEY_CURRENT_USER, "Software\\OpenSC Project\\PKCS11-Spy", 0, KEY_QUERY_VALUE, &hKey );
+			rc = RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\" OPENSC_VS_FF_COMPANY_NAME "\\PKCS11-Spy" OPENSC_ARCH_SUFFIX, 0, KEY_QUERY_VALUE, &hKey);
 
 		if( rc == ERROR_SUCCESS ) {
 			temp_len = PATH_MAX;
@@ -256,14 +291,11 @@ init_spy(void)
 	module = getenv("PKCS11SPY");
 #ifdef _WIN32
 	if (!module) {
-		/* try for the machine version first, as we may be running
-		 * without a user during login
-		 */
-		rc = RegOpenKeyEx( HKEY_LOCAL_MACHINE, "Software\\OpenSC Project\\PKCS11-Spy",
-				0, KEY_QUERY_VALUE, &hKey );
+		rc = RegOpenKeyEx(HKEY_CURRENT_USER, "Software\\" OPENSC_VS_FF_COMPANY_NAME "\\PKCS11-Spy" OPENSC_ARCH_SUFFIX,
+				0, KEY_QUERY_VALUE, &hKey);
 		if (rc != ERROR_SUCCESS)
-			rc = RegOpenKeyEx( HKEY_CURRENT_USER, "Software\\OpenSC Project\\PKCS11-Spy",
-					0, KEY_QUERY_VALUE, &hKey );
+			rc = RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\" OPENSC_VS_FF_COMPANY_NAME "\\PKCS11-Spy" OPENSC_ARCH_SUFFIX,
+					0, KEY_QUERY_VALUE, &hKey);
 
 		if (rc == ERROR_SUCCESS) {
 			temp_len = PATH_MAX;
@@ -285,19 +317,71 @@ init_spy(void)
 #endif
 	if (module == NULL) {
 		fprintf(spy_output, "Error: no module specified. Please set PKCS11SPY environment.\n");
-		free(pkcs11_spy);
-		return CKR_DEVICE_ERROR;
+		rv = CKR_DEVICE_ERROR;
+		goto err;
 	}
+
 	modhandle = C_LoadModule(module, &po_v2);
-	po = (CK_FUNCTION_LIST_3_0_PTR) po_v2;
-	if (modhandle && po) {
-		fprintf(spy_output, "Loaded: \"%s\"\n", module);
+	if (modhandle == NULL) {
+		fprintf(spy_output, "Error: Could not load PKCS#11 interfaces from \"%s\".\n", module);
+		rv = CKR_DEVICE_ERROR;
+		goto err;
 	}
-	else {
-		po = NULL;
-		free(pkcs11_spy);
-		rv = CKR_GENERAL_ERROR;
+	version = C_GetModuleVersion(modhandle);
+	if (version == NULL) {
+		fprintf(spy_output, "Error: Could not get interface version from \"%s\".\n", module);
+		rv = CKR_DEVICE_ERROR;
+		goto err;
 	}
+
+	po = calloc(1, sizeof(CK_FUNCTION_LIST_3_2));
+	if (po == NULL) {
+		rv = CKR_HOST_MEMORY;
+		goto err;
+	}
+
+	if (version->major < 3) {
+		memcpy(po, po_v2, sizeof(CK_FUNCTION_LIST));
+		if (po_v2->version.major > 2) {
+			/* SoftHSM bug: The version in function list SHOULD NOT be > 2. Override with last
+			 * valid 2.* version also on the SPY interface.
+			 * https://github.com/softhsm/SoftHSMv2/issues/839
+			 */
+			po_v2->version.major = 2;
+			po_v2->version.minor = 40;
+		}
+	} else {
+		/* this function works only with PKCS#11 3.* */
+		CK_FUNCTION_LIST_3_0_PTR funcs;
+		CK_INTERFACE_PTR interface = C_GetModuleInterface(modhandle);
+		if (interface == NULL) {
+			free(po);
+			fprintf(spy_output, "Error: Could not get interface from \"%s\".\n", module);
+			rv = CKR_DEVICE_ERROR;
+			goto err;
+		}
+
+		funcs = interface->pFunctionList;
+		if (funcs->version.minor < 2) {
+			memcpy(po, (CK_FUNCTION_LIST_3_0_PTR)funcs, sizeof(CK_FUNCTION_LIST_3_0));
+		} else {
+			memcpy(po, (CK_FUNCTION_LIST_3_2_PTR)funcs, sizeof(CK_FUNCTION_LIST_3_2));
+		}
+	}
+	fprintf(spy_output, "Loaded: \"%s\", PKCS#11 v. %d.%d\n", module, version->major, version->minor);
+
+	return CKR_OK;
+
+err:
+	po = NULL;
+	C_UnloadModule(modhandle);
+	modhandle = NULL;
+	free(pkcs11_spy);
+	pkcs11_spy = NULL;
+	free(pkcs11_spy_3_0);
+	pkcs11_spy_3_0 = NULL;
+	free(pkcs11_spy_3_2);
+	pkcs11_spy_3_2 = NULL;
 
 	return rv;
 }
@@ -317,14 +401,17 @@ enter(const char *function)
 
 	fprintf(spy_output, "\n%d: %s\n", count++, function);
 #ifdef _WIN32
-        GetLocalTime(&st);
-        fprintf(spy_output, "%i-%02i-%02i %02i:%02i:%02i.%03i\n", st.wYear, st.wMonth, st.wDay,
-			st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+	GetLocalTime(&st);
+	fprintf(spy_output, "P:%lu; T:%lu %i-%02i-%02i %02i:%02i:%02i.%03i\n",
+			(unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(),
+			st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
 #else
 	gettimeofday (&tv, NULL);
 	tm = localtime (&tv.tv_sec);
 	strftime (time_string, sizeof(time_string), "%F %H:%M:%S", tm);
-	fprintf(spy_output, "%s.%03ld\n", time_string, (long)tv.tv_usec / 1000);
+	fprintf(spy_output, "P:%lu; T:0x%lu %s.%03ld\n",
+			(unsigned long)getpid(), (unsigned long)pthread_self(),
+			time_string, (long)tv.tv_usec / 1000);
 #endif
 
 }
@@ -342,14 +429,14 @@ static void
 spy_dump_string_in(const char *name, CK_VOID_PTR data, CK_ULONG size)
 {
 	fprintf(spy_output, "[in] %s ", name);
-	print_generic(spy_output, 0, data, size, NULL);
+	print_generic(spy_output, 0, data, size, NULL, -1);
 }
 
 static void
 spy_dump_string_out(const char *name, CK_VOID_PTR data, CK_ULONG size)
 {
 	fprintf(spy_output, "[out] %s ", name);
-	print_generic(spy_output, 0, data, size, NULL);
+	print_generic(spy_output, 0, data, size, NULL, -1);
 }
 
 static void
@@ -401,7 +488,7 @@ spy_attribute_list_out(const char *name, CK_ATTRIBUTE_PTR pTemplate,
 }
 
 static void
-spy_dump_mechanism_in(const char *name, CK_MECHANISM_PTR pMechanism)
+spy_dump_mechanism_in(const char *name, CK_MECHANISM_PTR pMechanism, bool is_c_message)
 {
 	char param_name[64];
 	const char *mec_name;
@@ -424,103 +511,182 @@ spy_dump_mechanism_in(const char *name, CK_MECHANISM_PTR pMechanism)
 		}
 	}
 
+	/* This is common case for all mechanisms */
+	if (pMechanism->pParameter == NULL) {
+		fprintf(spy_output, "[in] %s->pParameter = NULL\n", name);
+		return;
+	}
+
 	switch (pMechanism->mechanism) {
-	case CKM_AES_GCM:
-		if (pMechanism->pParameter != NULL) {
-			CK_GCM_PARAMS *param =
-				(CK_GCM_PARAMS *) pMechanism->pParameter;
+	case CKM_AES_GCM: {
+		if (!is_c_message && pMechanism->ulParameterLen == sizeof(CK_GCM_PARAMS)) {
+			CK_GCM_PARAMS *param = (CK_GCM_PARAMS *)pMechanism->pParameter;
 			snprintf(param_name, sizeof(param_name), "%s->pParameter->pIv[ulIvLen]", name);
-			spy_dump_string_in(param_name,
-				param->pIv, param->ulIvLen);
+			spy_dump_string_in(param_name, param->pIv, param->ulIvLen);
 			snprintf(param_name, sizeof(param_name), "%s->pParameter->ulIvBits", name);
 			spy_dump_ulong_in(param_name, param->ulIvBits);
 			snprintf(param_name, sizeof(param_name), "%s->pParameter->pAAD[ulAADLen]", name);
-			spy_dump_string_in(param_name,
-				param->pAAD, param->ulAADLen);
+			spy_dump_string_in(param_name, param->pAAD, param->ulAADLen);
 			fprintf(spy_output, "[in] %s->pParameter->ulTagBits = %lu\n", name, param->ulTagBits);
+		} else if (is_c_message && pMechanism->ulParameterLen == sizeof(CK_GCM_MESSAGE_PARAMS)) {
+			CK_GCM_MESSAGE_PARAMS *param = (CK_GCM_MESSAGE_PARAMS *)pMechanism->pParameter;
+			snprintf(param_name, sizeof(param_name), "%s->pParameter->pIv[ulIvLen]", name);
+			spy_dump_string_in(param_name, param->pIv, param->ulIvLen);
+			snprintf(param_name, sizeof(param_name), "%s->pParameter->ulIvFixedBits", name);
+			spy_dump_ulong_in(param_name, param->ulIvFixedBits);
+			fprintf(spy_output, "[in] %s->pParameter->ivGenerator = %s\n", name,
+					lookup_enum(GENERATE_T, param->ivGenerator));
+			snprintf(param_name, sizeof(param_name), "%s->pParameter->pTag", name);
+			spy_dump_string_in(param_name, param->pTag, param->ulTagBits / 8);
 		} else {
-			fprintf(spy_output, "[in] %s->pParameter = NULL\n", name);
-			break;
+			snprintf(param_name, sizeof(param_name), "%s->pParameter[ulParameterLen]", name);
+			spy_dump_string_in(param_name, pMechanism->pParameter, pMechanism->ulParameterLen);
+			fprintf(spy_output, "(unknown type -- the length does not match any known type\n");
 		}
 		break;
+	}
+	case CKM_AES_CCM: {
+		if (pMechanism->ulParameterLen != sizeof(CK_CCM_PARAMS)) {
+			snprintf(param_name, sizeof(param_name), "%s->pParameter[ulParameterLen]", name);
+			spy_dump_string_in(param_name, pMechanism->pParameter, pMechanism->ulParameterLen);
+			fprintf(spy_output, "(unknown type -- the length does not match any known type\n");
+			break;
+		}
+
+		CK_CCM_PARAMS *param = (CK_CCM_PARAMS *)pMechanism->pParameter;
+		snprintf(param_name, sizeof(param_name), "%s->pParameter->ulDataLen", name);
+		spy_dump_ulong_in(param_name, param->ulDataLen);
+		snprintf(param_name, sizeof(param_name), "%s->pParameter->pNonce[ulNonceLen]", name);
+		spy_dump_string_in(param_name, param->pNonce, param->ulNonceLen);
+		snprintf(param_name, sizeof(param_name), "%s->pParameter->pAAD[ulAADLen]", name);
+		spy_dump_string_in(param_name, param->pAAD, param->ulAADLen);
+		fprintf(spy_output, "[in] %s->pParameter->ulMacLen = %lu\n", name, param->ulMACLen);
+		break;
+	}
 	case CKM_ECDH1_DERIVE:
-	case CKM_ECDH1_COFACTOR_DERIVE:
-		if (pMechanism->pParameter != NULL) {
-			CK_ECDH1_DERIVE_PARAMS *param =
-				(CK_ECDH1_DERIVE_PARAMS *) pMechanism->pParameter;
-			fprintf(spy_output, "[in] %s->pParameter->kdf = %s\n", name,
-				lookup_enum(CKD_T, param->kdf));
-			fprintf(spy_output, "[in] %s->pParameter->pSharedData[ulSharedDataLen] = ", name);
-			print_generic(spy_output, 0, param->pSharedData,
-				param->ulSharedDataLen, NULL);
-			fprintf(spy_output, "[in] %s->pParameter->pPublicData[ulPublicDataLen] = ", name);
-			print_generic(spy_output, 0, param->pPublicData,
-				param->ulPublicDataLen, NULL);
-		} else {
-			fprintf(spy_output, "[in] %s->pParameter = NULL\n", name);
+	case CKM_ECDH1_COFACTOR_DERIVE: {
+		if (pMechanism->ulParameterLen != sizeof(CK_ECDH1_DERIVE_PARAMS)) {
+			snprintf(param_name, sizeof(param_name), "%s->pParameter[ulParameterLen]", name);
+			spy_dump_string_in(param_name, pMechanism->pParameter, pMechanism->ulParameterLen);
+			fprintf(spy_output, "(unknown type -- the length does not match any known type\n");
 			break;
 		}
+
+		CK_ECDH1_DERIVE_PARAMS *param = (CK_ECDH1_DERIVE_PARAMS *)pMechanism->pParameter;
+		fprintf(spy_output, "[in] %s->pParameter->kdf = %s\n", name, lookup_enum(CKD_T, param->kdf));
+		fprintf(spy_output, "[in] %s->pParameter->pSharedData[ulSharedDataLen] = ", name);
+		print_generic(spy_output, 0, param->pSharedData, param->ulSharedDataLen, NULL, -1);
+		fprintf(spy_output, "[in] %s->pParameter->pPublicData[ulPublicDataLen] = ", name);
+		print_generic(spy_output, 0, param->pPublicData, param->ulPublicDataLen, NULL, -1);
 		break;
-	case CKM_ECMQV_DERIVE:
-		if (pMechanism->pParameter != NULL) {
-			CK_ECMQV_DERIVE_PARAMS *param =
-				(CK_ECMQV_DERIVE_PARAMS *) pMechanism->pParameter;
-			fprintf(spy_output, "[in] %s->pParameter->kdf = %s\n", name,
-				lookup_enum(CKD_T, param->kdf));
-			fprintf(spy_output, "%s->pParameter->pSharedData[ulSharedDataLen] = ", name);
-			print_generic(spy_output, 0, param->pSharedData,
-				param->ulSharedDataLen, NULL);
-			fprintf(spy_output, "%s->pParameter->pPublicData[ulPublicDataLen] = ", name);
-			print_generic(spy_output, 0, param->pPublicData,
-				param->ulPublicDataLen, NULL);
-			fprintf(spy_output, "%s->pParameter->ulPrivateDataLen = %lu", name,
-				param->ulPrivateDataLen);
-			fprintf(spy_output, "%s->pParameter->hPrivateData = %lu", name, param->hPrivateData);
-			fprintf(spy_output, "%s->pParameter->pPublicData2[ulPublicDataLen2] = ", name);
-			print_generic(spy_output, 0, param->pPublicData2,
-				param->ulPublicDataLen2, NULL);
-			fprintf(spy_output, "%s->pParameter->publicKey = %lu", name, param->publicKey);
-		} else {
-			fprintf(spy_output, "[in] %s->pParameter = NULL\n", name);
+	}
+	case CKM_ECMQV_DERIVE: {
+		if (pMechanism->ulParameterLen != sizeof(CK_ECMQV_DERIVE_PARAMS)) {
+			snprintf(param_name, sizeof(param_name), "%s->pParameter[ulParameterLen]", name);
+			spy_dump_string_in(param_name, pMechanism->pParameter, pMechanism->ulParameterLen);
+			fprintf(spy_output, "(unknown type -- the length does not match any known type\n");
 			break;
 		}
+
+		CK_ECMQV_DERIVE_PARAMS *param = (CK_ECMQV_DERIVE_PARAMS *)pMechanism->pParameter;
+		fprintf(spy_output, "[in] %s->pParameter->kdf = %s\n", name, lookup_enum(CKD_T, param->kdf));
+		fprintf(spy_output, "%s->pParameter->pSharedData[ulSharedDataLen] = ", name);
+		print_generic(spy_output, 0, param->pSharedData, param->ulSharedDataLen, NULL, -1);
+		fprintf(spy_output, "%s->pParameter->pPublicData[ulPublicDataLen] = ", name);
+		print_generic(spy_output, 0, param->pPublicData, param->ulPublicDataLen, NULL, -1);
+		fprintf(spy_output, "%s->pParameter->ulPrivateDataLen = %lu", name, param->ulPrivateDataLen);
+		fprintf(spy_output, "%s->pParameter->hPrivateData = %lu", name, param->hPrivateData);
+		fprintf(spy_output, "%s->pParameter->pPublicData2[ulPublicDataLen2] = ", name);
+		print_generic(spy_output, 0, param->pPublicData2, param->ulPublicDataLen2, NULL, -1);
+		fprintf(spy_output, "%s->pParameter->publicKey = %lu", name, param->publicKey);
 		break;
-	case CKM_RSA_PKCS_OAEP:
-		if (pMechanism->pParameter != NULL) {
-			CK_RSA_PKCS_OAEP_PARAMS *param =
-				(CK_RSA_PKCS_OAEP_PARAMS *) pMechanism->pParameter;
-			fprintf(spy_output, "[in] %s->pParameter->hashAlg = %s\n", name,
+	}
+	case CKM_RSA_PKCS_OAEP: {
+		if (pMechanism->ulParameterLen != sizeof(CK_RSA_PKCS_OAEP_PARAMS)) {
+			snprintf(param_name, sizeof(param_name), "%s->pParameter[ulParameterLen]", name);
+			spy_dump_string_in(param_name, pMechanism->pParameter, pMechanism->ulParameterLen);
+			fprintf(spy_output, "(unknown type -- the length does not match any known type\n");
+			break;
+		}
+		CK_RSA_PKCS_OAEP_PARAMS *param = (CK_RSA_PKCS_OAEP_PARAMS *)pMechanism->pParameter;
+		fprintf(spy_output, "[in] %s->pParameter->hashAlg = %s\n", name,
 				lookup_enum(MEC_T, param->hashAlg));
-			fprintf(spy_output, "[in] %s->pParameter->mgf = %s\n", name,
-				lookup_enum(MGF_T, param->mgf));
-			fprintf(spy_output, "[in] %s->pParameter->source = %lu\n", name, param->source);
-			snprintf(param_name, sizeof(param_name), "%s->pParameter->pSourceData[ulSourceDalaLen]", name);
-			spy_dump_string_in(param_name,
-				param->pSourceData, param->ulSourceDataLen);
-		} else {
-			fprintf(spy_output, "[in] %s->pParameter = NULL\n", name);
-			break;
-		}
+		fprintf(spy_output, "[in] %s->pParameter->mgf = %s\n", name, lookup_enum(MGF_T, param->mgf));
+		fprintf(spy_output, "[in] %s->pParameter->source = %lu\n", name, param->source);
+		snprintf(param_name, sizeof(param_name), "%s->pParameter->pSourceData[ulSourceDalaLen]", name);
+		spy_dump_string_in(param_name, param->pSourceData, param->ulSourceDataLen);
 		break;
+	}
 	case CKM_RSA_PKCS_PSS:
 	case CKM_SHA1_RSA_PKCS_PSS:
 	case CKM_SHA256_RSA_PKCS_PSS:
 	case CKM_SHA384_RSA_PKCS_PSS:
-	case CKM_SHA512_RSA_PKCS_PSS:
-		if (pMechanism->pParameter != NULL) {
-			CK_RSA_PKCS_PSS_PARAMS *param =
-				(CK_RSA_PKCS_PSS_PARAMS *) pMechanism->pParameter;
-			fprintf(spy_output, "[in] %s->pParameter->hashAlg = %s\n", name,
-				lookup_enum(MEC_T, param->hashAlg));
-			fprintf(spy_output, "[in] %s->pParameter->mgf = %s\n", name,
-				lookup_enum(MGF_T, param->mgf));
-			fprintf(spy_output, "[in] %s->pParameter->sLen = %lu\n", name,
-				param->sLen);
-		} else {
-			fprintf(spy_output, "[in] %s->pParameter = NULL\n", name);
+	case CKM_SHA512_RSA_PKCS_PSS: {
+		if (pMechanism->ulParameterLen != sizeof(CK_RSA_PKCS_PSS_PARAMS)) {
+			snprintf(param_name, sizeof(param_name), "%s->pParameter[ulParameterLen]", name);
+			spy_dump_string_in(param_name, pMechanism->pParameter, pMechanism->ulParameterLen);
+			fprintf(spy_output, "(unknown type -- the length does not match any known type\n");
 			break;
 		}
+		CK_RSA_PKCS_PSS_PARAMS *param = (CK_RSA_PKCS_PSS_PARAMS *)pMechanism->pParameter;
+		fprintf(spy_output, "[in] %s->pParameter->hashAlg = %s\n", name,
+				lookup_enum(MEC_T, param->hashAlg));
+		fprintf(spy_output, "[in] %s->pParameter->mgf = %s\n", name, lookup_enum(MGF_T, param->mgf));
+		fprintf(spy_output, "[in] %s->pParameter->sLen = %lu\n", name, param->sLen);
 		break;
+	}
+	case CKM_ML_DSA:
+	case CKM_HASH_ML_DSA_SHA224:
+	case CKM_HASH_ML_DSA_SHA256:
+	case CKM_HASH_ML_DSA_SHA384:
+	case CKM_HASH_ML_DSA_SHA512:
+	case CKM_HASH_ML_DSA_SHA3_224:
+	case CKM_HASH_ML_DSA_SHA3_256:
+	case CKM_HASH_ML_DSA_SHA3_384:
+	case CKM_HASH_ML_DSA_SHA3_512:
+	case CKM_HASH_ML_DSA_SHAKE128:
+	case CKM_HASH_ML_DSA_SHAKE256:
+	case CKM_SLH_DSA:
+	case CKM_HASH_SLH_DSA_SHA224:
+	case CKM_HASH_SLH_DSA_SHA256:
+	case CKM_HASH_SLH_DSA_SHA384:
+	case CKM_HASH_SLH_DSA_SHA512:
+	case CKM_HASH_SLH_DSA_SHA3_224:
+	case CKM_HASH_SLH_DSA_SHA3_256:
+	case CKM_HASH_SLH_DSA_SHA3_384:
+	case CKM_HASH_SLH_DSA_SHA3_512:
+	case CKM_HASH_SLH_DSA_SHAKE128:
+	case CKM_HASH_SLH_DSA_SHAKE256: {
+		if (pMechanism->ulParameterLen != sizeof(CK_SIGN_ADDITIONAL_CONTEXT)) {
+			snprintf(param_name, sizeof(param_name), "%s->pParameter[ulParameterLen]", name);
+			spy_dump_string_in(param_name, pMechanism->pParameter, pMechanism->ulParameterLen);
+			fprintf(spy_output, "(unknown type -- the length does not match any known type\n");
+			break;
+		}
+		CK_SIGN_ADDITIONAL_CONTEXT *param = (CK_SIGN_ADDITIONAL_CONTEXT *)pMechanism->pParameter;
+		fprintf(spy_output, "[in] %s->pParameter->hedgeVariant = %s\n", name,
+				lookup_enum(HG_T, param->hedgeVariant));
+		fprintf(spy_output, "%s->pParameter->pContent[ulContextLen] = ", name);
+		print_generic(spy_output, 0, param->pContext, param->ulContextLen, NULL, 1);
+		break;
+	}
+	case CKM_HASH_ML_DSA:
+	case CKM_HASH_SLH_DSA: {
+		if (pMechanism->ulParameterLen != sizeof(CK_HASH_SIGN_ADDITIONAL_CONTEXT)) {
+			snprintf(param_name, sizeof(param_name), "%s->pParameter[ulParameterLen]", name);
+			spy_dump_string_in(param_name, pMechanism->pParameter, pMechanism->ulParameterLen);
+			fprintf(spy_output, "(unknown type -- the length does not match any known type\n");
+			break;
+		}
+		CK_HASH_SIGN_ADDITIONAL_CONTEXT *param = (CK_HASH_SIGN_ADDITIONAL_CONTEXT *)pMechanism->pParameter;
+		fprintf(spy_output, "[in] %s->pParameter->hedgeVariant = %s\n", name,
+				lookup_enum(HG_T, param->hedgeVariant));
+		fprintf(spy_output, "%s->pParameter->pContent[ulContextLen] = ", name);
+		print_generic(spy_output, 0, param->pContext, param->ulContextLen, NULL, -1);
+		fprintf(spy_output, "[in] %s->pParameter->hash = %s\n", name,
+				lookup_enum(MEC_T, param->hash));
+		break;
+	}
 	default:
 		snprintf(param_name, sizeof(param_name), "%s->pParameter[ulParameterLen]", name);
 		spy_dump_string_in(param_name, pMechanism->pParameter, pMechanism->ulParameterLen);
@@ -576,6 +742,8 @@ C_Initialize(CK_VOID_PTR pInitArgs)
 		if (rv != CKR_OK)
 			return rv;
 	}
+	if (po == NULL)
+		return CKR_CRYPTOKI_NOT_INITIALIZED;
 
 	enter("C_Initialize");
 	print_ptr_in("pInitArgs", pInitArgs);
@@ -689,7 +857,7 @@ C_GetMechanismInfo(CK_SLOT_ID  slotID, CK_MECHANISM_TYPE type,
 
 	enter("C_GetMechanismInfo");
 	spy_dump_ulong_in("slotID", slotID);
-	FPRINTF_LOOKUP_ENUM("[in] type = %s", MEC_T, type);
+	FPRINTF_LOOKUP_ENUM("[in] type = %s\n", MEC_T, type);
 
 	rv = po->C_GetMechanismInfo(slotID, type, pInfo);
 	if(rv == CKR_OK) {
@@ -997,7 +1165,7 @@ C_EncryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK_OBJECT
 
 	enter("C_EncryptInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_EncryptInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -1013,8 +1181,11 @@ C_Encrypt(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pData, CK_ULONG  ulDataLen,
 	spy_dump_ulong_in("hSession", hSession);
 	spy_dump_string_in("pData[ulDataLen]", pData, ulDataLen);
 	rv = po->C_Encrypt(hSession, pData, ulDataLen, pEncryptedData, pulEncryptedDataLen);
-	if (rv == CKR_OK)
+	if (rv == CKR_OK) {
 		spy_dump_string_out("pEncryptedData[*pulEncryptedDataLen]", pEncryptedData, *pulEncryptedDataLen);
+	} else if (rv == CKR_BUFFER_TOO_SMALL) {
+		spy_dump_ulong_out("pulEncryptedDataLen", *pulEncryptedDataLen);
+	}
 	return retne(rv);
 }
 
@@ -1041,9 +1212,12 @@ C_EncryptFinal(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pLastEncryptedPart, CK_UL
 	enter("C_EncryptFinal");
 	spy_dump_ulong_in("hSession", hSession);
 	rv = po->C_EncryptFinal(hSession, pLastEncryptedPart, pulLastEncryptedPartLen);
-	if (rv == CKR_OK)
+	if (rv == CKR_OK) {
 		spy_dump_string_out("pLastEncryptedPart[*pulLastEncryptedPartLen]", pLastEncryptedPart,
 				*pulLastEncryptedPartLen);
+	} else if (rv == CKR_BUFFER_TOO_SMALL) {
+		spy_dump_ulong_out("pulLastEncryptedPartLen", *pulLastEncryptedPartLen);
+	}
 
 	return retne(rv);
 }
@@ -1055,7 +1229,7 @@ C_DecryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK_OBJECT
 
 	enter("C_DecryptInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_DecryptInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -1071,8 +1245,11 @@ C_Decrypt(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pEncryptedData, CK_ULONG  ulEn
 	spy_dump_ulong_in("hSession", hSession);
 	spy_dump_string_in("pEncryptedData[ulEncryptedDataLen]", pEncryptedData, ulEncryptedDataLen);
 	rv = po->C_Decrypt(hSession, pEncryptedData, ulEncryptedDataLen, pData, pulDataLen);
-	if (rv == CKR_OK)
+	if (rv == CKR_OK) {
 		spy_dump_string_out("pData[*pulDataLen]", pData, *pulDataLen);
+	} else if (rv == CKR_BUFFER_TOO_SMALL) {
+		spy_dump_ulong_out("pulDataLen", *pulDataLen);
+	}
 
 	return retne(rv);
 }
@@ -1101,8 +1278,11 @@ C_DecryptFinal(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pLastPart, CK_ULONG_PTR p
 	enter("C_DecryptFinal");
 	spy_dump_ulong_in("hSession", hSession);
 	rv = po->C_DecryptFinal(hSession, pLastPart, pulLastPartLen);
-	if (rv == CKR_OK)
+	if (rv == CKR_OK) {
 		spy_dump_string_out("pLastPart[*pulLastPartLen]", pLastPart, *pulLastPartLen);
+	} else if (rv == CKR_BUFFER_TOO_SMALL) {
+		spy_dump_ulong_out("pulLastPartLen", *pulLastPartLen);
+	}
 
 	return retne(rv);
 }
@@ -1114,7 +1294,7 @@ C_DigestInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism)
 
 	enter("C_DigestInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	rv = po->C_DigestInit(hSession, pMechanism);
 	return retne(rv);
 }
@@ -1180,7 +1360,7 @@ C_SignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK_OBJECT_HA
 
 	enter("C_SignInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_SignInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -1196,8 +1376,11 @@ C_Sign(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pData, CK_ULONG  ulDataLen,
 	spy_dump_ulong_in("hSession", hSession);
 	spy_dump_string_in("pData[ulDataLen]", pData, ulDataLen);
 	rv = po->C_Sign(hSession, pData, ulDataLen, pSignature, pulSignatureLen);
-	if (rv == CKR_OK)
+	if (rv == CKR_OK) {
 		spy_dump_string_out("pSignature[*pulSignatureLen]", pSignature, *pulSignatureLen);
+	} else if (rv == CKR_BUFFER_TOO_SMALL) {
+		spy_dump_ulong_out("pulSignatureLen", *pulSignatureLen);
+	}
 
 	return retne(rv);
 }
@@ -1222,8 +1405,11 @@ C_SignFinal(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pSignature, CK_ULONG_PTR pul
 	enter("C_SignFinal");
 	spy_dump_ulong_in("hSession", hSession);
 	rv = po->C_SignFinal(hSession, pSignature, pulSignatureLen);
-	if (rv == CKR_OK)
+	if (rv == CKR_OK) {
 		spy_dump_string_out("pSignature[*pulSignatureLen]", pSignature, *pulSignatureLen);
+	} else if (rv == CKR_BUFFER_TOO_SMALL) {
+		spy_dump_ulong_out("pulSignatureLen", *pulSignatureLen);
+	}
 
 	return retne(rv);
 }
@@ -1235,7 +1421,7 @@ C_SignRecoverInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK_OB
 
 	enter("C_SignRecoverInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_SignRecoverInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -1251,8 +1437,11 @@ C_SignRecover(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pData, CK_ULONG  ulDataLen
 	spy_dump_ulong_in("hSession", hSession);
 	spy_dump_string_in("pData[ulDataLen]", pData, ulDataLen);
 	rv = po->C_SignRecover(hSession, pData, ulDataLen, pSignature, pulSignatureLen);
-	if (rv == CKR_OK)
+	if (rv == CKR_OK) {
 		spy_dump_string_out("pSignature[*pulSignatureLen]", pSignature, *pulSignatureLen);
+	} else if (rv == CKR_BUFFER_TOO_SMALL) {
+		spy_dump_ulong_out("pulSignatureLen", *pulSignatureLen);
+	}
 	return retne(rv);
 }
 
@@ -1263,7 +1452,7 @@ C_VerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK_OBJECT_
 
 	enter("C_VerifyInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_VerifyInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -1316,7 +1505,7 @@ C_VerifyRecoverInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism,
 
 	enter("C_VerifyRecoverInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_VerifyRecoverInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -1409,7 +1598,7 @@ C_GenerateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism,
 
 	enter("C_GenerateKey");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_attribute_list_in("pTemplate", pTemplate, ulCount);
 	rv = po->C_GenerateKey(hSession, pMechanism, pTemplate, ulCount, phKey);
 	if (rv == CKR_OK)
@@ -1428,7 +1617,7 @@ C_GenerateKeyPair(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism,
 
 	enter("C_GenerateKeyPair");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_attribute_list_in("pPublicKeyTemplate", pPublicKeyTemplate, ulPublicKeyAttributeCount);
 	spy_attribute_list_in("pPrivateKeyTemplate", pPrivateKeyTemplate, ulPrivateKeyAttributeCount);
 	rv = po->C_GenerateKeyPair(hSession, pMechanism,
@@ -1451,12 +1640,15 @@ C_WrapKey(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism,
 
 	enter("C_WrapKey");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_dump_ulong_in("hWrappingKey", hWrappingKey);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_WrapKey(hSession, pMechanism, hWrappingKey, hKey, pWrappedKey, pulWrappedKeyLen);
-	if (rv == CKR_OK)
+	if (rv == CKR_OK) {
 		spy_dump_string_out("pWrappedKey[*pulWrappedKeyLen]", pWrappedKey, *pulWrappedKeyLen);
+	} else if (rv == CKR_BUFFER_TOO_SMALL) {
+		spy_dump_ulong_out("pulWrappedKeyLen", *pulWrappedKeyLen);
+	}
 
 	return retne(rv);
 }
@@ -1471,7 +1663,7 @@ C_UnwrapKey(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism,
 
 	enter("C_UnwrapKey");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_dump_ulong_in("hUnwrappingKey", hUnwrappingKey);
 	spy_dump_string_in("pWrappedKey[ulWrappedKeyLen]", pWrappedKey, ulWrappedKeyLen);
 	spy_attribute_list_in("pTemplate", pTemplate, ulAttributeCount);
@@ -1490,7 +1682,7 @@ C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK_OBJECT_H
 
 	enter("C_DeriveKey");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
 	spy_dump_ulong_in("hBaseKey", hBaseKey);
 	spy_attribute_list_in("pTemplate", pTemplate, ulAttributeCount);
 	rv = po->C_DeriveKey(hSession, pMechanism, hBaseKey, pTemplate, ulAttributeCount, phKey);
@@ -1561,22 +1753,35 @@ C_WaitForSlotEvent(CK_FLAGS flags, CK_SLOT_ID_PTR pSlot, CK_VOID_PTR pRserved)
 	return retne(rv);
 }
 
-/* PKCS #11 3.0 functions */
+/* Returns spied PKCS #11 3.0 interface based on the interface version returned from the
+ * underlying pkcs11 module, respecting major versions */
 static void
-spy_interface_function_list(CK_INTERFACE_PTR pInterface)
+spy_interface_function_list(CK_INTERFACE_PTR pInterface, CK_INTERFACE_PTR_PTR retInterface)
 {
 	CK_VERSION *version;
 
 	/* Do not touch unknown interfaces. We can not do anything with these */
-	if (strcmp(pInterface->pInterfaceName, "PKCS 11") != 0) {
+	if (strcmp((char *)pInterface->pInterfaceName, "PKCS 11") != 0) {
+		*retInterface = pInterface;
 		return;
 	}
 
 	version = (CK_VERSION *)pInterface->pFunctionList;
-	if (version->major == 2) {
-		pInterface->pFunctionList = pkcs11_spy;
-	} else if (version->major == 3 && version->minor == 0) {
-		pInterface->pFunctionList = pkcs11_spy_3_0;
+	if (version->major == 3 && version->minor >= 2) {
+		/* init_spy() recorded the module's default interface in po. That
+		 * one can be older than 3.2 while the module also offers 3.2 as a
+		 * non-default interface, which the caller is now asking for. Record
+		 * the 3.2 function list here, so that the 3.2 functions of
+		 * pkcs11_spy_3_2 have somewhere to forward the calls. When a newer
+		 * function list is added, this needs the same treatment. */
+		if (po->version.minor < 2) {
+			memcpy(po, pInterface->pFunctionList, sizeof(CK_FUNCTION_LIST_3_2));
+		}
+		(*retInterface)->pFunctionList = pkcs11_spy_3_2;
+	} else if (version->major == 3) {
+		(*retInterface)->pFunctionList = pkcs11_spy_3_0;
+	} else {
+		(*retInterface)->pFunctionList = pkcs11_spy;
 	}
 }
 
@@ -1592,8 +1797,23 @@ C_GetInterfaceList(CK_INTERFACE_PTR pInterfacesList, CK_ULONG_PTR pulCount)
 	}
 
 	enter("C_GetInterfaceList");
-	if (po->version.major < 3) {
+	if (po->version.major < 3 || po->C_GetInterfaceList == NULL) {
 		fprintf(spy_output, "[compat]\n");
+
+		if (pulCount == NULL_PTR)
+			return retne(CKR_ARGUMENTS_BAD);
+
+		if (pInterfacesList == NULL_PTR) {
+			*pulCount = NUM_INTERFACES;
+			spy_dump_ulong_out("*pulCount", *pulCount);
+			return retne(CKR_OK);
+		}
+		spy_dump_ulong_in("*pulCount", *pulCount);
+		if (*pulCount < NUM_INTERFACES) {
+			*pulCount = NUM_INTERFACES;
+			spy_dump_ulong_out("*pulCount", *pulCount);
+			return retne(CKR_BUFFER_TOO_SMALL);
+		}
 
 		memcpy(pInterfacesList, compat_interfaces, NUM_INTERFACES * sizeof(CK_INTERFACE));
 		*pulCount = NUM_INTERFACES;
@@ -1605,17 +1825,31 @@ C_GetInterfaceList(CK_INTERFACE_PTR pInterfacesList, CK_ULONG_PTR pulCount)
 	}
 	rv = po->C_GetInterfaceList(pInterfacesList, pulCount);
 	if (rv == CKR_OK) {
-		spy_dump_desc_out("pInterfacesList");
+		spy_dump_desc_out("pInterfacesList (original)");
 		print_interfaces_list(spy_output, pInterfacesList, *pulCount);
-		spy_dump_ulong_out("*pulCount", *pulCount);
 
-		/* Now, replace function lists of known interfaces (PKCS 11, v 2.x and 3.0) */
 		if (pInterfacesList != NULL) {
 			unsigned long i;
+			/* Record the module interface so we can transparently proxy the GetInterface calls */
+			free(orig_interfaces);
+			num_orig_interfaces = 0;
+			orig_interfaces = malloc(*pulCount * sizeof(CK_INTERFACE));
+			if (orig_interfaces == NULL) {
+				return CKR_HOST_MEMORY;
+			}
+			memcpy(orig_interfaces, pInterfacesList, *pulCount * sizeof(CK_INTERFACE));
+			num_orig_interfaces = *pulCount;
+
+			/* Now, replace function lists of known interfaces (PKCS 11, v 2.x and 3.0) */
 			for (i = 0; i < *pulCount; i++) {
-				spy_interface_function_list(&pInterfacesList[i]);
+				CK_INTERFACE_PTR pInterface = &pInterfacesList[i];
+				spy_interface_function_list(pInterface, &pInterface);
 			}
 		}
+
+		spy_dump_desc_out("pInterfacesList (faked)");
+		print_interfaces_list(spy_output, pInterfacesList, *pulCount);
+		spy_dump_ulong_out("*pulCount", *pulCount);
 	}
 	return retne(rv);
 }
@@ -1633,7 +1867,7 @@ C_GetInterface(CK_UTF8CHAR_PTR pInterfaceName, CK_VERSION_PTR pVersion,
 	}
 
 	enter("C_GetInterface");
-	if (po->version.major < 3) {
+	if (po->version.major < 3 || po->C_GetInterface == NULL) {
 		fprintf(spy_output, "[compat]\n");
 	}
 	if (pInterfaceName != NULL) {
@@ -1646,12 +1880,43 @@ C_GetInterface(CK_UTF8CHAR_PTR pInterfaceName, CK_VERSION_PTR pVersion,
 	} else {
 		fprintf(spy_output, "[in] pVersion = NULL\n");
 	}
-	fprintf(spy_output, "[in] flags = %s\n",
-		(flags & CKF_INTERFACE_FORK_SAFE ? "CKF_INTERFACE_FORK_SAFE" : ""));
-	if (po->version.major >= 3) {
-		rv = po->C_GetInterface(pInterfaceName, pVersion, ppInterface, flags);
-		if (ppInterface != NULL) {
-			spy_interface_function_list(*ppInterface);
+	fprintf(spy_output, "[in] flags = %s (%lx)\n",
+			(flags & CKF_INTERFACE_FORK_SAFE ? "CKF_INTERFACE_FORK_SAFE" : "<UNKNOWN_VALUE>"), flags);
+	if (po->version.major >= 3 && po->C_GetInterface != NULL) {
+		CK_VERSION in_version = {0, 0};
+		CK_VERSION_PTR fakeVersion = NULL;
+		CK_INTERFACE_PTR rInterface = NULL;
+
+		/* make a copy of the in parameter to avoid modifying it directly */
+		if (pVersion) {
+			in_version = *pVersion;
+			fakeVersion = &in_version;
+		}
+
+		/* We can not assume the version we told the caller matches the version in the underlying
+		 * pkcs11 module so map it back to the known ones. Only the 2.x minor is faked (2.11);
+		 * 3.x versions are passed on as the module reported them, so a 3.2 request must not be
+		 * rewritten to the first 3.x interface the module lists. */
+		if ((pInterfaceName == NULL || strcmp((char *)pInterfaceName, "PKCS 11") == 0) && pVersion &&
+				pVersion->major == 2) {
+			for (unsigned long i = 0; i < num_orig_interfaces; i++) {
+				CK_VERSION *v = (CK_VERSION *)orig_interfaces[i].pFunctionList;
+				/* We found the same major version. Copy the minor and call it a day */
+				if (v->major == pVersion->major) {
+					in_version.major = v->major;
+					in_version.minor = v->minor;
+					fprintf(spy_output, "[in] fakeVersion = %d.%d (faked pVersion)\n",
+							in_version.major, in_version.minor);
+					break;
+				}
+			}
+			/* If not found, see what we will get */
+		}
+
+		rv = po->C_GetInterface(pInterfaceName, fakeVersion, &rInterface, flags);
+		if (rv == CKR_OK && rInterface != NULL) {
+			*ppInterface = &spy_interface;
+			spy_interface_function_list(rInterface, ppInterface);
 		}
 	} else {
 		if ((pInterfaceName == NULL_PTR || strcmp((char *)pInterfaceName, "PKCS 11") == 0) &&
@@ -1714,7 +1979,7 @@ C_MessageEncryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK
 
 	enter("C_MessageEncryptInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, true);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_MessageEncryptInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -1797,7 +2062,7 @@ C_MessageDecryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK
 
 	enter("C_MessageDecryptInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, true);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_MessageDecryptInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -1880,7 +2145,7 @@ C_MessageSignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK_OB
 
 	enter("C_MessageSignInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, true);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_MessageSignInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -1946,13 +2211,13 @@ C_MessageSignFinal(CK_SESSION_HANDLE hSession)
 }
 
 CK_RV
-C_MessageVerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK_OBJECT_HANDLE  hKey)
+C_MessageVerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism, CK_OBJECT_HANDLE hKey)
 {
 	CK_RV rv;
 
 	enter("C_MessageVerifyInit");
 	spy_dump_ulong_in("hSession", hSession);
-	spy_dump_mechanism_in("pMechanism", pMechanism);
+	spy_dump_mechanism_in("pMechanism", pMechanism, true);
 	spy_dump_ulong_in("hKey", hKey);
 	rv = po->C_MessageVerifyInit(hSession, pMechanism, hKey);
 	return retne(rv);
@@ -2008,5 +2273,253 @@ CK_RV C_MessageVerifyFinal(CK_SESSION_HANDLE hSession)
 	enter("C_MessageVerifyFinal");
 	spy_dump_ulong_in("hSession", hSession);
 	rv = po->C_MessageVerifyFinal(hSession);
+	return retne(rv);
+}
+
+CK_RV
+C_EncapsulateKey(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hPublicKey,
+		CK_ATTRIBUTE_PTR pTemplate,
+		CK_ULONG ulAttributeCount,
+		CK_BYTE_PTR pCiphertext,
+		CK_ULONG_PTR pulCiphertextLen,
+		CK_OBJECT_HANDLE_PTR phKey)
+{
+	CK_RV rv;
+
+	enter("C_EncapsulateKey");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
+	spy_dump_ulong_in("hPublicKey", hPublicKey);
+	spy_attribute_list_in("pTemplate", pTemplate, ulAttributeCount);
+	rv = po->C_EncapsulateKey(hSession, pMechanism, hPublicKey, pTemplate, ulAttributeCount,
+			pCiphertext, pulCiphertextLen, phKey);
+	if (rv == CKR_OK) {
+		spy_dump_string_out("pCiphertext[*pulCiphertextLen]",
+				pCiphertext, *pulCiphertextLen);
+		spy_dump_ulong_out("phKey", *phKey);
+	}
+	return retne(rv);
+}
+
+CK_RV
+C_DecapsulateKey(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hPrivateKey,
+		CK_ATTRIBUTE_PTR pTemplate,
+		CK_ULONG ulAttributeCount,
+		CK_BYTE_PTR pCiphertext,
+		CK_ULONG ulCiphertextLen,
+		CK_OBJECT_HANDLE_PTR phKey)
+{
+	CK_RV rv;
+
+	enter("C_DecapsulateKey");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
+	spy_dump_ulong_in("hPrivateKey", hPrivateKey);
+	spy_attribute_list_in("pTemplate", pTemplate, ulAttributeCount);
+	spy_dump_string_in("pCiphertext[ulCiphertextLen]",
+			pCiphertext, ulCiphertextLen);
+	rv = po->C_DecapsulateKey(hSession, pMechanism, hPrivateKey, pTemplate, ulAttributeCount,
+			pCiphertext, ulCiphertextLen, phKey);
+	if (rv == CKR_OK) {
+		spy_dump_ulong_out("phKey", *phKey);
+	}
+	return retne(rv);
+}
+
+CK_RV
+C_VerifySignatureInit(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hKey,
+		CK_BYTE_PTR pSignature,
+		CK_ULONG ulSignatureLen)
+{
+	CK_RV rv;
+
+	enter("C_VerifySignatureInit");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
+	spy_dump_ulong_in("hKey", hKey);
+	spy_dump_string_in("pSignature[ulSignatureLen]",
+			pSignature, ulSignatureLen);
+	rv = po->C_VerifySignatureInit(hSession, pMechanism, hKey,
+			pSignature, ulSignatureLen);
+	return retne(rv);
+}
+
+CK_RV
+C_VerifySignature(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pData, CK_ULONG ulDataLen)
+{
+	CK_RV rv;
+
+	enter("C_VerifySignature");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_string_in("pData[ulDataLen]", pData, ulDataLen);
+	rv = po->C_VerifySignature(hSession, pData, ulDataLen);
+	return retne(rv);
+}
+
+CK_RV
+C_VerifySignatureUpdate(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pPart, CK_ULONG ulPartLen)
+{
+	CK_RV rv;
+
+	enter("C_VerifySignatureUpdate");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_string_in("pPart[ulPartLen]", pPart, ulPartLen);
+	rv = po->C_VerifySignatureUpdate(hSession, pPart, ulPartLen);
+	return retne(rv);
+}
+
+CK_RV
+C_VerifySignatureFinal(CK_SESSION_HANDLE hSession)
+{
+	CK_RV rv;
+
+	enter("C_VerifySignatureFinal");
+	spy_dump_ulong_in("hSession", hSession);
+	rv = po->C_VerifySignatureFinal(hSession);
+	return retne(rv);
+}
+
+CK_RV
+C_GetSessionValidationFlags(CK_SESSION_HANDLE hSession,
+		CK_SESSION_VALIDATION_FLAGS_TYPE type,
+		CK_FLAGS_PTR pFlags)
+{
+	CK_RV rv;
+
+	enter("C_GetSessionValidationFlags");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_ulong_in("type", type);
+	rv = po->C_GetSessionValidationFlags(hSession, type, pFlags);
+	if (rv == CKR_OK) {
+		spy_dump_ulong_out("pFlags", *pFlags);
+	}
+	return retne(rv);
+}
+
+CK_RV
+C_AsyncComplete(CK_SESSION_HANDLE hSession,
+		CK_UTF8CHAR_PTR pFunctionName,
+		CK_ASYNC_DATA_PTR pResult)
+{
+	CK_RV rv;
+
+	enter("C_AsyncComplete");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_string_in("pFunctionName", pFunctionName, strlen((char *)pFunctionName));
+	rv = po->C_AsyncComplete(hSession, pFunctionName, pResult);
+	if (rv == CKR_OK) {
+		if (pResult == NULL) {
+			fprintf(spy_output, "[out] pResult = NULL\n");
+		} else {
+			spy_dump_ulong_out("pResult->ulVersion", pResult->ulVersion);
+			spy_dump_string_out("pResult->pValue[pResult->ulValue]",
+					pResult->pValue, pResult->ulValue);
+			spy_dump_ulong_out("pResult->hObject", pResult->hObject);
+			spy_dump_ulong_out("pResult->hAdditionalObject", pResult->hAdditionalObject);
+		}
+	}
+	return retne(rv);
+}
+
+CK_RV
+C_AsyncGetID(CK_SESSION_HANDLE hSession,
+		CK_UTF8CHAR_PTR pFunctionName,
+		CK_ULONG_PTR pulID)
+{
+	CK_RV rv;
+
+	enter("C_AsyncGetID");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_string_in("pFunctionName", pFunctionName, strlen((char *)pFunctionName));
+	rv = po->C_AsyncGetID(hSession, pFunctionName, pulID);
+	if (rv == CKR_OK) {
+		spy_dump_ulong_out("pulID", *pulID);
+	}
+	return retne(rv);
+}
+
+CK_RV
+C_AsyncJoin(CK_SESSION_HANDLE hSession,
+		CK_UTF8CHAR_PTR pFunctionName,
+		CK_ULONG ulID,
+		CK_BYTE_PTR pData,
+		CK_ULONG ulData)
+{
+	CK_RV rv;
+
+	enter("C_AsyncJoin");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_string_in("pFunctionName", pFunctionName, strlen((char *)pFunctionName));
+	spy_dump_ulong_in("ulID", ulID);
+	rv = po->C_AsyncJoin(hSession, pFunctionName, ulID, pData, ulData);
+	if (rv == CKR_OK) {
+		spy_dump_string_out("pData[ulData]", pData, ulData);
+	}
+	return retne(rv);
+}
+
+CK_RV
+C_WrapKeyAuthenticated(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hWrappingKey,
+		CK_OBJECT_HANDLE hKey,
+		CK_BYTE_PTR pAssociatedData,
+		CK_ULONG ulAssociatedDataLen,
+		CK_BYTE_PTR pWrappedKey,
+		CK_ULONG_PTR pulWrappedKeyLen)
+{
+	CK_RV rv;
+
+	enter("C_WrapKeyAuthenticated");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
+	spy_dump_ulong_in("hWrappingKey", hWrappingKey);
+	spy_dump_ulong_in("hKey", hKey);
+	spy_dump_string_in("pAssociatedData[ulAssociatedDataLen]",
+			pAssociatedData, ulAssociatedDataLen);
+	rv = po->C_WrapKeyAuthenticated(hSession, pMechanism, hWrappingKey, hKey,
+			pAssociatedData, ulAssociatedDataLen, pWrappedKey, pulWrappedKeyLen);
+	if (rv == CKR_OK) {
+		spy_dump_string_out("pWrappedKey[*pulWrappedKeyLen]", pWrappedKey, *pulWrappedKeyLen);
+	} else if (rv == CKR_BUFFER_TOO_SMALL) {
+		spy_dump_ulong_out("pulWrappedKeyLen", *pulWrappedKeyLen);
+	}
+
+	return retne(rv);
+}
+
+CK_RV
+C_UnwrapKeyAuthenticated(CK_SESSION_HANDLE hSession,
+		CK_MECHANISM_PTR pMechanism,
+		CK_OBJECT_HANDLE hUnwrappingKey,
+		CK_BYTE_PTR pWrappedKey,
+		CK_ULONG ulWrappedKeyLen,
+		CK_ATTRIBUTE_PTR pTemplate,
+		CK_ULONG ulAttributeCount,
+		CK_BYTE_PTR pAssociatedData,
+		CK_ULONG ulAssociatedDataLen,
+		CK_OBJECT_HANDLE_PTR phKey)
+{
+	CK_RV rv;
+
+	enter("C_UnwrapKeyAuthenticated");
+	spy_dump_ulong_in("hSession", hSession);
+	spy_dump_mechanism_in("pMechanism", pMechanism, false);
+	spy_dump_ulong_in("hUnwrappingKey", hUnwrappingKey);
+	spy_dump_string_in("pWrappedKey[ulWrappedKeyLen]", pWrappedKey, ulWrappedKeyLen);
+	spy_attribute_list_in("pTemplate", pTemplate, ulAttributeCount);
+	spy_dump_string_in("pAssociatedData[ulAssociatedDataLen]",
+			pAssociatedData, ulAssociatedDataLen);
+	rv = po->C_UnwrapKeyAuthenticated(hSession, pMechanism, hUnwrappingKey,
+			pWrappedKey, ulWrappedKeyLen, pTemplate, ulAttributeCount,
+			pAssociatedData, ulAssociatedDataLen, phKey);
+	if (rv == CKR_OK)
+		spy_dump_ulong_out("hKey", *phKey);
 	return retne(rv);
 }

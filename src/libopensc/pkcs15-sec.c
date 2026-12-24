@@ -16,10 +16,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -194,56 +194,56 @@ static int format_senv(struct sc_pkcs15_card *p15card,
 		case SC_PKCS15_TYPE_PRKEY_RSA:
 			*alg_info_out = sc_card_find_rsa_alg(p15card->card, prkey->modulus_length);
 			if (*alg_info_out == NULL) {
-				sc_log(ctx,
-				       "Card does not support RSA with key length %"SC_FORMAT_LEN_SIZE_T"u",
-				       prkey->modulus_length);
+				sc_log(ctx, "Card does not support RSA with key length %zu",
+						prkey->modulus_length);
 				LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
 			}
 			senv_out->algorithm = SC_ALGORITHM_RSA;
+			senv_out->key_size_bits = prkey->modulus_length;
 			break;
 
 		case SC_PKCS15_TYPE_PRKEY_GOSTR3410:
 			*alg_info_out = sc_card_find_gostr3410_alg(p15card->card, prkey->modulus_length);
 			if (*alg_info_out == NULL) {
-				sc_log(ctx,
-				       "Card does not support GOSTR3410 with key length %"SC_FORMAT_LEN_SIZE_T"u",
-				       prkey->modulus_length);
+				sc_log(ctx, "Card does not support GOSTR3410 with key length %zu",
+						prkey->modulus_length);
 				LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
 			}
 			senv_out->algorithm = SC_ALGORITHM_GOSTR3410;
+			senv_out->key_size_bits = prkey->modulus_length;
 			break;
 
 		case SC_PKCS15_TYPE_PRKEY_EDDSA:
 			*alg_info_out = sc_card_find_eddsa_alg(p15card->card, prkey->field_length, NULL);
 			if (*alg_info_out == NULL) {
-				sc_log(ctx,
-				       "Card does not support EDDSA with field_size %"SC_FORMAT_LEN_SIZE_T"u",
-				       prkey->field_length);
+				sc_log(ctx, "Card does not support EDDSA with field_size %zu",
+						prkey->field_length);
 				LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
 			}
 			senv_out->algorithm = SC_ALGORITHM_EDDSA;
+			senv_out->key_size_bits = prkey->field_length;
 			break;
 
 		case SC_PKCS15_TYPE_PRKEY_XEDDSA:
 			*alg_info_out = sc_card_find_xeddsa_alg(p15card->card, prkey->field_length, NULL);
 			if (*alg_info_out == NULL) {
-				sc_log(ctx,
-				       "Card does not support XEDDSA with field_size %"SC_FORMAT_LEN_SIZE_T"u",
-				       prkey->field_length);
+				sc_log(ctx, "Card does not support XEDDSA with field_size %zu",
+						prkey->field_length);
 				LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
 			}
 			senv_out->algorithm = SC_ALGORITHM_XEDDSA;
+			senv_out->key_size_bits = prkey->field_length;
 			break;
 
 		case SC_PKCS15_TYPE_PRKEY_EC:
 			*alg_info_out = sc_card_find_ec_alg(p15card->card, prkey->field_length, NULL);
 			if (*alg_info_out == NULL) {
-				sc_log(ctx,
-				       "Card does not support EC with field_size %"SC_FORMAT_LEN_SIZE_T"u",
-				       prkey->field_length);
+				sc_log(ctx, "Card does not support EC with field_size %zu",
+						prkey->field_length);
 				LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
 			}
 			senv_out->algorithm = SC_ALGORITHM_EC;
+			senv_out->key_size_bits = prkey->field_length;
 
 			senv_out->flags |= SC_SEC_ENV_ALG_REF_PRESENT;
 			senv_out->algorithm_ref = prkey->field_length;
@@ -252,14 +252,13 @@ static int format_senv(struct sc_pkcs15_card *p15card,
 			if (skey->key_type != CKK_AES)
 				LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Key type not supported");
 			*alg_info_out = sc_card_find_alg(p15card->card, SC_ALGORITHM_AES,
-			skey->value_len, NULL);
+					skey->value_len, NULL);
 			if (*alg_info_out == NULL) {
-				sc_log(ctx,
-				"Card does not support AES with key length %"SC_FORMAT_LEN_SIZE_T"u",
-				skey->value_len);
+				sc_log(ctx, "Card does not support AES with key length %zu", skey->value_len);
 				LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
 			}
 			senv_out->algorithm = SC_ALGORITHM_AES;
+			senv_out->key_size_bits = skey->value_len;
 			break;
 			/* add other crypto types here */
 		default:
@@ -307,14 +306,14 @@ int sc_pkcs15_decipher(struct sc_pkcs15_card *p15card,
 	LOG_TEST_RET(ctx, r, "use_key() failed");
 
 	/* Strip any padding */
-	if (pad_flags & SC_ALGORITHM_RSA_PAD_PKCS1) {
-		size_t s = r;
-		r = sc_pkcs1_strip_02_padding(ctx, out, s, out, &s);
-		LOG_TEST_RET(ctx, r, "Invalid PKCS#1 padding");
+	if (pad_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02) {
+		unsigned int s = r;
+		unsigned int key_size = (unsigned int)alg_info->key_length;
+		r = sc_pkcs1_strip_02_padding_constant_time(ctx, key_size / 8, out, s, out, &s);
+		/* for keeping PKCS#1 v1.5 depadding constant-time, do not log error here */
 	}
 #ifdef ENABLE_OPENSSL
-	if (pad_flags & SC_ALGORITHM_RSA_PAD_OAEP)
-	{
+	else if (pad_flags & SC_ALGORITHM_RSA_PAD_OAEP) {
 		size_t s = r;
 		uint8_t *param = NULL;
 		size_t paramlen = 0;
@@ -332,7 +331,8 @@ int sc_pkcs15_decipher(struct sc_pkcs15_card *p15card,
 		LOG_TEST_RET(ctx, r, "Invalid OAEP padding");
 	}
 #endif
-	LOG_FUNC_RETURN(ctx, r);
+	/* do not log error code to prevent side channel attack */
+	return r;
 }
 
 /* derive one key from another. RSA can use decipher, so this is for only ECDH
@@ -362,8 +362,8 @@ int sc_pkcs15_derive(struct sc_pkcs15_card *p15card,
 	switch (obj->type) {
 		case SC_PKCS15_TYPE_PRKEY_EC:
 		case SC_PKCS15_TYPE_PRKEY_XEDDSA:
-			if (out == NULL || *poutlen < (prkey->field_length + 7) / 8) {
-				*poutlen = (prkey->field_length + 7) / 8;
+			if (out == NULL || *poutlen < BYTES4BITS(prkey->field_length)) {
+				*poutlen = BYTES4BITS(prkey->field_length);
 				r = 0; /* say no data to return */
 				LOG_FUNC_RETURN(ctx, r);
 			}
@@ -616,15 +616,15 @@ int sc_pkcs15_compute_signature(struct sc_pkcs15_card *p15card,
 
 	switch (obj->type) {
 		case SC_PKCS15_TYPE_PRKEY_RSA:
-			modlen = (prkey->modulus_length + 7) / 8;
+			modlen = BYTES4BITS(prkey->modulus_length);
 			break;
 		case SC_PKCS15_TYPE_PRKEY_GOSTR3410:
-			modlen = (prkey->modulus_length + 7) / 8 * 2;
+			modlen = BYTES4BITS(prkey->modulus_length) * 2;
 			break;
 		case SC_PKCS15_TYPE_PRKEY_EC:
 		case SC_PKCS15_TYPE_PRKEY_EDDSA:
 		case SC_PKCS15_TYPE_PRKEY_XEDDSA:
-			modlen = ((prkey->field_length +7) / 8) * 2;  /* 2*nLen */
+			modlen = BYTES4BITS(prkey->field_length) * 2;  /* 2*nLen */
 			break;
 		default:
 			LOG_TEST_RET(ctx, SC_ERROR_NOT_SUPPORTED, "Key type not supported");
@@ -657,7 +657,7 @@ int sc_pkcs15_compute_signature(struct sc_pkcs15_card *p15card,
 	/* if the card has SC_ALGORITHM_NEED_USAGE set, and the
 	 * key is for signing and decryption, we need to emulate signing */
 
-	sc_log(ctx, "supported algorithm flags 0x%X, private key usage 0x%X", alg_info->flags, prkey->usage);
+	sc_log(ctx, "supported algorithm flags 0x%lX, private key usage 0x%X", alg_info->flags, prkey->usage);
 	if (obj->type == SC_PKCS15_TYPE_PRKEY_RSA) {
 		if ((alg_info->flags & SC_ALGORITHM_NEED_USAGE) &&
 			((prkey->usage & USAGE_ANY_SIGN) &&
@@ -667,8 +667,10 @@ int sc_pkcs15_compute_signature(struct sc_pkcs15_card *p15card,
 				r = sc_pkcs15_decipher(p15card, obj, flags, in, inlen, out, outlen, NULL);
 				goto err;
 			}
-			if (modlen > tmplen)
-				LOG_TEST_GOTO_ERR(ctx, SC_ERROR_NOT_ALLOWED, "Buffer too small, needs recompile!");
+			if (modlen > tmplen) {
+				r = SC_ERROR_NOT_ALLOWED;
+				LOG_TEST_GOTO_ERR(ctx, r, "Buffer too small, needs recompile!");
+			}
 
 			/* XXX Assuming RSA key here */
 			r = sc_pkcs1_encode(ctx, flags, in, inlen, buf, &tmplen, prkey->modulus_length, pMechanism);
@@ -691,10 +693,10 @@ int sc_pkcs15_compute_signature(struct sc_pkcs15_card *p15card,
 		 * succeed by stripping padding if the card only offers higher-level
 		 * signature operations.  The only thing we can strip is the DigestInfo
 		 * block from PKCS1 padding. */
-		if ((flags == (SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_HASH_NONE)) &&
-		    !(alg_info->flags & SC_ALGORITHM_RSA_RAW) &&
-		    !(alg_info->flags & SC_ALGORITHM_RSA_HASH_NONE) &&
-		    (alg_info->flags & SC_ALGORITHM_RSA_PAD_PKCS1)) {
+		if ((flags == (SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01 | SC_ALGORITHM_RSA_HASH_NONE)) &&
+			!(alg_info->flags & SC_ALGORITHM_RSA_RAW) &&
+			!(alg_info->flags & SC_ALGORITHM_RSA_HASH_NONE) &&
+			(alg_info->flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01)) {
 			unsigned int algo;
 			size_t tmplen = buflen;
 
@@ -728,7 +730,7 @@ int sc_pkcs15_compute_signature(struct sc_pkcs15_card *p15card,
 	/* senv now has flags card or driver will do */
 	senv.algorithm_flags = sec_flags;
 
-	sc_log(ctx, "DEE flags:0x%8.8lx alg_info->flags:0x%8.8x pad:0x%8.8lx sec:0x%8.8lx",
+	sc_log(ctx, "DEE flags:0x%8.8lx alg_info->flags:0x%8.8lx pad:0x%8.8lx sec:0x%8.8lx",
 		flags, alg_info->flags, pad_flags, sec_flags);
 
 	/* add the padding bytes (if necessary) */
@@ -762,7 +764,7 @@ int sc_pkcs15_compute_signature(struct sc_pkcs15_card *p15card,
 	 */
 	else if (senv.algorithm == SC_ALGORITHM_EC &&
 			(senv.algorithm_flags & SC_ALGORITHM_ECDSA_HASHES) == 0) {
-		inlen = MIN(inlen, (prkey->field_length+7)/8);
+		inlen = MIN(inlen, BYTES4BITS(prkey->field_length));
 	}
 
 
@@ -775,7 +777,7 @@ int sc_pkcs15_compute_signature(struct sc_pkcs15_card *p15card,
 	if (obj->type == SC_PKCS15_TYPE_PRKEY_RSA && (unsigned)r < modlen) {
 		memmove(out + modlen - r, out, r);
 		memset(out, 0, modlen - r);
-		r = modlen;
+		r = (int)modlen;
 	}
 
 err:
@@ -856,6 +858,93 @@ sc_pkcs15_encrypt_sym(struct sc_pkcs15_card *p15card,
 
 		if (r == SC_SUCCESS)
 			r = sc_encrypt_sym(p15card->card, in, inlen, out, outlen);
+
+		if (revalidated_cached_pin)
+			/* only re-validate once */
+			break;
+		if (r == SC_ERROR_SECURITY_STATUS_NOT_SATISFIED) {
+			r = sc_pkcs15_pincache_revalidate(p15card, obj);
+			if (r < 0)
+				break;
+			revalidated_cached_pin = 1;
+		}
+	} while (revalidated_cached_pin);
+
+	LOG_FUNC_RETURN(ctx, r);
+}
+
+int
+sc_pkcs15_decrypt_sym(struct sc_pkcs15_card *p15card,
+		const struct sc_pkcs15_object *obj,
+		unsigned long flags,
+		const u8 *in, size_t inlen, u8 *out, size_t *outlen,
+		const u8 *param, size_t paramlen)
+{
+
+	sc_context_t *ctx = p15card->card->ctx;
+
+	int i, r;
+	sc_algorithm_info_t *alg_info = NULL;
+	sc_security_env_t senv;
+	sc_sec_env_param_t senv_param;
+	const struct sc_pkcs15_skey_info *skey;
+	unsigned long pad_flags = 0, sec_flags = 0;
+	int revalidated_cached_pin = 0;
+	sc_path_t path;
+
+	sc_log(ctx, "called with flags 0x%lX", flags);
+
+	skey = (const struct sc_pkcs15_skey_info *)obj->data;
+	if (!(skey->usage & SC_PKCS15_PRKEY_USAGE_DECRYPT))
+		LOG_TEST_RET(ctx, SC_ERROR_NOT_ALLOWED, "This key cannot be used for encryption");
+
+	r = format_senv(p15card, obj, &senv, &alg_info);
+	LOG_TEST_RET(ctx, r, "Could not initialize security environment");
+	senv.operation = SC_SEC_OPERATION_DECRYPT_SYM;
+
+	r = sc_get_encoding_flags(ctx, flags, alg_info->flags, &pad_flags, &sec_flags);
+	LOG_TEST_RET(ctx, r, "cannot encode security operation flags");
+	senv.algorithm_flags = sec_flags;
+
+	for (i = 0; i < SC_MAX_SUPPORTED_ALGORITHMS && senv.supported_algos[i].reference; i++) {
+		if ((senv.supported_algos[i].mechanism == CKM_AES_ECB && sec_flags == SC_ALGORITHM_AES_ECB) ||
+				(senv.supported_algos[i].mechanism == CKM_AES_CBC && sec_flags == SC_ALGORITHM_AES_CBC) ||
+				(senv.supported_algos[i].mechanism == CKM_AES_CBC_PAD && sec_flags == SC_ALGORITHM_AES_CBC_PAD)) {
+			senv.algorithm_ref = senv.supported_algos[i].algo_ref;
+			senv.flags |= SC_SEC_ENV_ALG_REF_PRESENT;
+			break;
+		}
+	}
+
+	if ((sec_flags & (SC_ALGORITHM_AES_CBC | SC_ALGORITHM_AES_CBC_PAD)) > 0) {
+		senv_param = (sc_sec_env_param_t){
+				SC_SEC_ENV_PARAM_IV, (void *)param, paramlen};
+		LOG_TEST_RET(ctx, sec_env_add_param(&senv, &senv_param), "failed to add IV to security environment");
+	}
+
+	LOG_TEST_RET(p15card->card->ctx, get_file_path(obj, &path), "Failed to get key file path.");
+
+	LOG_TEST_RET(p15card->card->ctx, r, "sc_lock() failed");
+
+	do {
+		r = SC_SUCCESS;
+		if (outlen == NULL) {
+			/* C_DecryptInit */
+			/* select key file and set sec env */
+			if (path.len != 0 || path.aid.len != 0) {
+				r = select_key_file(p15card, obj, &senv);
+				if (r < 0)
+					sc_log(p15card->card->ctx, "Unable to select key file");
+			}
+			if (r == SC_SUCCESS) {
+				r = sc_set_security_env(p15card->card, &senv, 0);
+				if (r < 0)
+					sc_log(p15card->card->ctx, "Unable to set security env");
+			}
+		}
+
+		if (r == SC_SUCCESS)
+			r = sc_decrypt_sym(p15card->card, in, inlen, out, outlen);
 
 		if (revalidated_cached_pin)
 			/* only re-validate once */

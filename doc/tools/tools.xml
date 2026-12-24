@@ -6,12 +6,14 @@
 	<title>OpenSC Manual Pages: Section 1</title>
 
 	<xi:include href="cardos-tool.1.xml"/>
+	<xi:include href="cedulauy-tool.1.xml"/>
 	<xi:include href="cryptoflex-tool.1.xml"/>
 	<xi:include href="dnie-tool.1.xml"/>
 	<xi:include href="egk-tool.1.xml"/>
 	<xi:include href="eidenv.1.xml"/>
 	<xi:include href="gids-tool.1.xml"/>
 	<xi:include href="iasecc-tool.1.xml"/>
+	<xi:include href="lteid-tool.1.xml"/>
 	<xi:include href="netkey-tool.1.xml"/>
 	<xi:include href="npa-tool.1.xml"/>
 	<xi:include href="openpgp-tool.1.xml"/>

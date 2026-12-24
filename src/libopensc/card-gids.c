@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 /*
@@ -33,7 +33,6 @@ Some features are undocumented like the format used to store certificates. They 
 
 #include <stdlib.h>
 #include <string.h>
-#include "../common/compat_strlcpy.h"
 
 #ifdef ENABLE_OPENSSL
 /* openssl only needed for card administration */
@@ -52,6 +51,8 @@ Some features are undocumented like the format used to store certificates. They 
 // used for changing the default label if used twice
 #include "../pkcs15init/pkcs15-init.h"
 #include "card-gids.h"
+#include "../common/compat_strlcat.h"
+#include "../common/compat_strlcpy.h"
 
 #define GIDS_STATE_NONE 0
 #define GIDS_STATE_READ_DATA_PRESENT 1
@@ -137,11 +138,10 @@ static struct gids_aid gids_aids[] = {
 // stolen from cardmod.h for the cardcf file
 typedef struct _CARD_CACHE_FILE_FORMAT
 {
-    unsigned char bVersion;			// Cache version
-    unsigned char bPinsFreshness;		// Card PIN
-    unsigned short wContainersFreshness;
-    unsigned short wFilesFreshness;
-
+	unsigned char bVersion;	      // Cache version
+	unsigned char bPinsFreshness; // Card PIN
+	unsigned short wContainersFreshness;
+	unsigned short wFilesFreshness;
 } CARD_CACHE_FILE_FORMAT, *PCARD_CACHE_FILE_FORMAT;
 
 struct gids_private_data {
@@ -156,25 +156,6 @@ struct gids_private_data {
 	size_t buffersize;
 };
 
-static void fixup_transceive_length(const struct sc_card *card,
-		struct sc_apdu *apdu)
-{
-	if (card == NULL || apdu == NULL) {
-		return;
-	}
-
-	if (apdu->lc > sc_get_max_send_size(card)) {
-		/* The lower layers will automatically do chaining */
-		apdu->flags |= SC_APDU_FLAGS_CHAINING;
-	}
-
-	if (apdu->le > sc_get_max_recv_size(card)) {
-		/* The lower layers will automatically do a GET RESPONSE, if possible.
-		 * All other workarounds must be carried out by the upper layers. */
-		apdu->le = sc_get_max_recv_size(card);
-	}
-}
-
 // LOW LEVEL API
 ///////////////////////////////////////////
 
@@ -183,18 +164,19 @@ static int gids_get_identifiers(sc_card_t* card, u8* masterfile, size_t masterfi
 	gids_mf_record_t *records = (gids_mf_record_t *) (masterfile+1);
 	size_t recordcount = ((masterfilesize-1) / sizeof(gids_mf_record_t));
 	size_t i;
-	assert(masterfilesize >= 1);
+	if (masterfilesize < 1)
+		return SC_ERROR_INTERNAL;
 
 	for (i = 0; i < recordcount; i++) {
-		if (strcmp(directory, records[i].directory) == 0 && strcmp(filename, records[i].filename) == 0) {
+		if (strncmp(directory, records[i].directory, sizeof(records[i].directory)) == 0 && strncmp(filename, records[i].filename, sizeof(records[i].filename)) == 0) {
 			*fileIdentifier = records[i].fileIdentifier;
 			*dataObjectIdentifier = records[i].dataObjectIdentifier;
-			sc_log(card->ctx, 
+			sc_log(card->ctx,
 		"Identifiers of %s %s is fileIdentifier=%x, dataObjectIdentifier=%x\n", directory, filename, *fileIdentifier, *dataObjectIdentifier);
 			return 0;
 		}
 	}
-	sc_log(card->ctx,  "file %s %s not found\n", directory, filename);
+	sc_log(card->ctx, "file %s %s not found\n", directory, filename);
 	return SC_ERROR_FILE_NOT_FOUND;
 }
 
@@ -206,7 +188,8 @@ static int gids_find_available_DO(sc_card_t *card, u8* masterfile, size_t master
 	size_t recordcount = (masterfilesize / sizeof(gids_mf_record_t));
 	size_t i;
 
-	assert(masterfilesize >= 1);
+	if (masterfilesize < 1)
+		return SC_ERROR_INTERNAL;
 
 	*fileIdentifier = CERT_FI;
 
@@ -231,12 +214,11 @@ static int gids_get_DO(sc_card_t* card, int fileIdentifier, int dataObjectIdenti
 	size_t datasize = 0;
 	const u8* p;
 	u8 buffer[MAX_GIDS_FILE_SIZE];
+	size_t buffer_len = sizeof(buffer);
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	sc_log(card->ctx, 
-		 "Got args: fileIdentifier=%x, dataObjectIdentifier=%x, response=%p, responselen=%"SC_FORMAT_LEN_SIZE_T"u\n",
-		 fileIdentifier, dataObjectIdentifier, response,
-		 responselen ? *responselen : 0);
+	sc_log(card->ctx, "Got args: fileIdentifier=%x, dataObjectIdentifier=%x, response=%p, responselen=%zu",
+			fileIdentifier, dataObjectIdentifier, response, responselen ? *responselen : 0);
 
 	sc_format_apdu(card, &apdu,
 		response == NULL ? SC_APDU_CASE_3_SHORT : SC_APDU_CASE_4_SHORT, INS_GET_DATA, (fileIdentifier&0xFF00)>>8, (fileIdentifier&0xFF));
@@ -244,14 +226,15 @@ static int gids_get_DO(sc_card_t* card, int fileIdentifier, int dataObjectIdenti
 	apdu.data = data;
 	apdu.datalen = 04;
 	apdu.resp = buffer;
-	apdu.resplen = sizeof(buffer);
+	apdu.resplen = buffer_len;
 	apdu.le = 256;
 
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "gids get data failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	buffer_len = apdu.resplen;
 
-	p = sc_asn1_find_tag(card->ctx, buffer, sizeof(buffer), dataObjectIdentifier, &datasize);
+	p = sc_asn1_find_tag(card->ctx, buffer, buffer_len, dataObjectIdentifier, &datasize);
 	if (!p) {
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_FILE_NOT_FOUND);
 	}
@@ -272,9 +255,8 @@ static int gids_put_DO(sc_card_t* card, int fileIdentifier, int dataObjectIdenti
 	u8 buffer[SC_MAX_EXT_APDU_BUFFER_SIZE];
 	u8* p = buffer;
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	sc_log(card->ctx, 
-		 "Got args: fileIdentifier=%x, dataObjectIdentifier=%x, data=%p, datalen=%"SC_FORMAT_LEN_SIZE_T"u\n",
-		 fileIdentifier, dataObjectIdentifier, data, datalen);
+	sc_log(card->ctx, "Got args: fileIdentifier=%x, dataObjectIdentifier=%x, data=%p, datalen=%zu",
+			fileIdentifier, dataObjectIdentifier, data, datalen);
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, INS_PUT_DATA, (fileIdentifier&0xFF00)>>8, (fileIdentifier&0xFF));
 
@@ -288,7 +270,7 @@ static int gids_put_DO(sc_card_t* card, int fileIdentifier, int dataObjectIdenti
 
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "gids put data failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
 
 	return SC_SUCCESS;
 }
@@ -300,9 +282,8 @@ static int gids_select_aid(sc_card_t* card, u8* aid, size_t aidlen, u8* response
 	int r;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	sc_log(card->ctx, 
-		 "Got args: aid=%p, aidlen=%"SC_FORMAT_LEN_SIZE_T"u, response=%p, responselen=%"SC_FORMAT_LEN_SIZE_T"u\n",
-		 aid, aidlen, response, responselen ? *responselen : 0);
+	sc_log(card->ctx, "Got args: aid=%p, aidlen=%zu, response=%p, responselen=%zu",
+			aid, aidlen, response, responselen ? *responselen : 0);
 
 	sc_format_apdu(card, &apdu,
 		response == NULL ? SC_APDU_CASE_3_SHORT : SC_APDU_CASE_4_SHORT, INS_SELECT, P1_SELECT_DF_BY_NAME, P2_SELECT_FIRST_OR_ONLY_OCCURENCE);
@@ -311,13 +292,13 @@ static int gids_select_aid(sc_card_t* card, u8* aid, size_t aidlen, u8* response
 	apdu.datalen = aidlen;
 	apdu.resp = response;
 	apdu.resplen = responselen ? *responselen : 0;
-	apdu.le = response == NULL ? 0 : 256; /* could be 21  for fci */
+	apdu.le = response == NULL ? 0 : 256; /* could be 21 for fci */
 
 	r = sc_transmit_apdu(card, &apdu);
 	if (responselen)
 		*responselen = apdu.resplen;
 	LOG_TEST_RET(card->ctx, r, "gids select failed");
-	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE,  sc_check_sw(card, apdu.sw1, apdu.sw2));
+	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
 
 // DIRECT FILE MANIPULATION
@@ -465,7 +446,7 @@ static int gids_create_file(sc_card_t *card, char* directory, char* filename) {
 	struct gids_private_data* privatedata = (struct gids_private_data*) card->drv_data;
 	int fileIdentifier, dataObjectIdentifier;
 	size_t records;
-	int offset;
+	size_t offset;
 	gids_mf_record_t* record;
 
 	r = gids_find_available_DO(card, privatedata->masterfile, privatedata->masterfilesize, &fileIdentifier, &dataObjectIdentifier);
@@ -477,7 +458,7 @@ static int gids_create_file(sc_card_t *card, char* directory, char* filename) {
 		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_NOT_ENOUGH_MEMORY);
 	}
 
-	records = ((privatedata->masterfilesize -1)  / sizeof(gids_mf_record_t));
+	records = ((privatedata->masterfilesize - 1) / sizeof(gids_mf_record_t));
 	offset = 1 + sizeof(gids_mf_record_t) * records;
 	memcpy(masterfilebuffer + offset + sizeof(gids_mf_record_t), masterfilebuffer + offset,
 		privatedata->masterfilesize - offset);
@@ -573,7 +554,7 @@ static int gids_get_pin_status(sc_card_t *card, int pinreference, int *tries_lef
 			*max_tries = p[0];
 	}
 
-	sc_log(card->ctx, 
+	sc_log(card->ctx,
 		"Pin information for PIN 0x%x: triesleft=%d trieslimit=%d\n", pinreference, (tries_left?*tries_left:-1), (max_tries?*max_tries:-1));
 	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 }
@@ -768,7 +749,8 @@ static int gids_set_security_env(sc_card_t *card,
 	u8 *p;
 	int r, locked = 0;
 
-	assert(card != NULL && env != NULL);
+	if (card == NULL || env == NULL)
+		return SC_ERROR_INTERNAL;
 
 	LOG_FUNC_CALLED(card->ctx);
 	memset(sbuf, 0, sizeof(sbuf));
@@ -806,7 +788,8 @@ static int gids_set_security_env(sc_card_t *card,
 	else
 		*p++ = 0x84;
 	*p++ = (u8) env->key_ref_len;
-	assert(sizeof(sbuf) - (p - sbuf) >= env->key_ref_len);
+	if (sizeof(sbuf) - (p - sbuf) < env->key_ref_len)
+		return SC_ERROR_INTERNAL;
 	memcpy(p, env->key_ref, env->key_ref_len);
 	p += env->key_ref_len;
 
@@ -858,15 +841,13 @@ gids_decipher(struct sc_card *card,
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx,
-	       "Gids decipher: in-len %"SC_FORMAT_LEN_SIZE_T"u, out-len %"SC_FORMAT_LEN_SIZE_T"u",
-	       crgram_len, outlen);
+	sc_log(card->ctx, "Gids decipher: in-len %zu, out-len %zu", crgram_len, outlen);
 
 	/* INS: 0x2A  PERFORM SECURITY OPERATION
 	 * P1:  0x80  Resp: Plain value
 	 * P2:  0x86  Cmd: Padding indicator byte followed by cryptogram
 	 * Implementation by Microsoft indicates that Padding indicator
-	 * must not be sent. It may only be needed if Secure Messaging 
+	 * must not be sent. It may only be needed if Secure Messaging
 	 * is used. This driver does not support SM.
 	 */
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4, 0x2A, 0x80, 0x86);
@@ -878,12 +859,12 @@ gids_decipher(struct sc_card *card,
 	apdu.lc = crgram_len;
 	apdu.datalen = crgram_len;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 
 	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00)
-		LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+		LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 
 	LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
@@ -893,7 +874,8 @@ static int gids_logout(sc_card_t *card)
 {
 	struct sc_apdu apdu;
 	int r;
-	assert(card && card->ctx);
+	if (card == NULL || card->ctx == NULL)
+		return SC_ERROR_INTERNAL;
 
 	LOG_FUNC_CALLED(card->ctx);
 
@@ -902,7 +884,7 @@ static int gids_logout(sc_card_t *card)
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 
-	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE,  sc_check_sw(card, apdu.sw1, apdu.sw2));
+	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
 
 // read a public key
@@ -924,9 +906,8 @@ static int gids_read_public_key (struct sc_card *card , unsigned int algorithm,
 	size_t buffersize = sizeof(buffer);
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	sc_log(card->ctx, 
-		 "Got args: key_reference=%x, response=%p, responselen=%"SC_FORMAT_LEN_SIZE_T"u\n",
-		 key_reference, response, responselen ? *responselen : 0);
+	sc_log(card->ctx, "Got args: key_reference=%x, response=%p, responselen=%zu",
+			key_reference, response, responselen ? *responselen : 0);
 
 	sc_format_apdu(card, &apdu,
 		response == NULL ? SC_APDU_CASE_3_SHORT : SC_APDU_CASE_4_SHORT, INS_GET_DATA, 0x3F, 0xFF);
@@ -939,12 +920,12 @@ static int gids_read_public_key (struct sc_card *card , unsigned int algorithm,
 
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "gids read public key failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
 	buffersize = apdu.resplen;
 
 	keytemplate = sc_asn1_find_tag(card->ctx, buffer, buffersize, GIDS_PUBKEY_TAG, &tlen);
 	if (keytemplate == NULL) {
-		sc_log(card->ctx,  "invalid public key data: missing tag");
+		sc_log(card->ctx, "invalid public key data: missing tag");
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 	}
 
@@ -968,7 +949,7 @@ static int gids_read_public_key (struct sc_card *card , unsigned int algorithm,
 		r = sc_pkcs15_encode_pubkey_rsa(card->ctx, &rsa_key, response, responselen);
 		LOG_TEST_RET(card->ctx, r, "failed to read public key: cannot encode RSA public key");
 	} else {
-		sc_log(card->ctx,  "it is not a known public key");
+		sc_log(card->ctx, "it is not a known public key");
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 	}
 
@@ -1024,7 +1005,7 @@ static int gids_select_file(sc_card_t *card, const struct sc_path *in_path,
 
 static int gids_get_pin_policy(struct sc_card *card, struct sc_pin_cmd_data *data) {
 	int r;
-	if (data->pin_type != SC_AC_CHV)   {
+	if (data->pin_type != SC_AC_CHV) {
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 	}
 	r = gids_get_pin_status(card, data->pin_reference, &(data->pin1.tries_left), &(data->pin1.max_tries));
@@ -1038,17 +1019,17 @@ static int gids_get_pin_policy(struct sc_card *card, struct sc_pin_cmd_data *dat
 }
 
 static int
-gids_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left) {
+gids_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data) {
 	if (data->cmd == SC_PIN_CMD_GET_INFO) {
 		return gids_get_pin_policy(card, data);
 	} else {
-		return iso_ops->pin_cmd(card, data, tries_left);
+		return iso_ops->pin_cmd(card, data);
 	}
 }
 
 // used to read existing certificates
 static int gids_read_binary(sc_card_t *card, unsigned int offset,
-		unsigned char *buf, size_t count, unsigned long flags) {
+		unsigned char *buf, size_t count, unsigned long *flags) {
 	struct gids_private_data *data = (struct gids_private_data *) card->drv_data;
 	struct sc_context *ctx = card->ctx;
 	int r;
@@ -1069,21 +1050,13 @@ static int gids_read_binary(sc_card_t *card, unsigned int offset,
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
 		}
 		if (buffer[0] == 1 && buffer[1] == 0) {
-			size_t expectedsize = buffer[2] + buffer[3] * 0x100;
-			data->buffersize = sizeof(data->buffer);
-			r = sc_decompress(data->buffer, &(data->buffersize), buffer+4, buffersize-4, COMPRESSION_ZLIB);
-			if (r != SC_SUCCESS) {
-				sc_log(card->ctx,  "Zlib error: %d", r);
-				LOG_FUNC_RETURN(card->ctx, r);
-			}
-			if (data->buffersize != expectedsize) {
-				sc_log(card->ctx, 
-					 "expected size: %"SC_FORMAT_LEN_SIZE_T"u real size: %"SC_FORMAT_LEN_SIZE_T"u",
-					 expectedsize, data->buffersize);
-				LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
-			}
+			if (flags)
+				*flags |= SC_FILE_FLAG_COMPRESSED_ZLIB;
+			/* compressed data are starting on position buffer + 4 */
+			data->buffersize = buffersize - 4;
+			memcpy(data->buffer, buffer + 4, buffersize - 4);
 		} else {
-			sc_log(card->ctx,  "unknown compression method %d", buffer[0] + (buffer[1] <<8));
+			sc_log(card->ctx, "unknown compression method %d", buffer[0] + (buffer[1] << 8));
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
 		}
 		data->state = GIDS_STATE_READ_DATA_PRESENT;
@@ -1192,13 +1165,11 @@ gids_select_key_reference(sc_card_t *card, sc_pkcs15_prkey_info_t* key_info) {
 		// key was specified. Search if the key can be used
 		size_t i = key_info->key_reference - GIDS_FIRST_KEY_IDENTIFIER;
 		if (i > GIDS_MAX_CONTAINER) {
-			sc_log(card->ctx,  "invalid key ref %d", key_info->key_reference);
+			sc_log(card->ctx, "invalid key ref %d", key_info->key_reference);
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 		}
 		if (i > recordsnum) {
-			sc_log(card->ctx, 
-				 "container num is not allowed %"SC_FORMAT_LEN_SIZE_T"u %"SC_FORMAT_LEN_SIZE_T"u",
-				 i, recordsnum);
+			sc_log(card->ctx, "container num is not allowed %zu %zu", i, recordsnum);
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 		}
 	}
@@ -1238,6 +1209,7 @@ static int gids_perform_create_keyfile(sc_card_t *card, u8 keytype, u8 kid, u8 a
 									0x83,0x01,kid,
 									0x95,0x01,0x40
 	};
+	/* clang-format off */
 	u8 sign[] = {0x62,0x26,
 					0x82,0x01,0x18,  // file type
 					0x83,0x02,0xB0,kid, // key id = 81
@@ -1245,12 +1217,13 @@ static int gids_perform_create_keyfile(sc_card_t *card, u8 keytype, u8 kid, u8 a
 					0xA5,0x16,
 						0xB6,0x09, // signature
 							0x80,0x01,0x10+ algid, // Full SHA off-card authorized
-							0x83,0x01,0x83, // key id
+							0x83,0x01,kid, // key id
 							0x95,0x01,0x40, // usage
 						0xB6,0x09, // signature
 							0x80,0x01,0x50 + algid, // RSASSA PKCS1-v 1_5 padding scheme (for RSA only; otherwise, RFU)
-							0x83,0x01,0x83,
+							0x83,0x01,kid,
 							0x95,0x01,0x40};
+	/* clang-format on */
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
@@ -1308,7 +1281,8 @@ static int gids_create_keyfile(sc_card_t *card, sc_pkcs15_object_t *object) {
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 	// sanity check
-	assert((object->type & SC_PKCS15_TYPE_CLASS_MASK) == SC_PKCS15_TYPE_PRKEY);
+	if ((object->type & SC_PKCS15_TYPE_CLASS_MASK) != SC_PKCS15_TYPE_PRKEY)
+		return SC_ERROR_INTERNAL;
 
 	if (!algid) {
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_NOT_SUPPORTED);
@@ -1335,10 +1309,8 @@ static int gids_create_keyfile(sc_card_t *card, sc_pkcs15_object_t *object) {
 	} else {
 		keymaprecordnum = (keymapbuffersize - 1) / sizeof(struct gids_keymap_record);
 		if (keymaprecordnum != recordnum) {
-			sc_log(card->ctx , "Error: Unable to create the key file because the keymap and cmapfile are inconsistent");
-			sc_log(card->ctx ,
-				 "keymaprecordnum = %"SC_FORMAT_LEN_SIZE_T"u recordnum = %"SC_FORMAT_LEN_SIZE_T"u",
-				 keymaprecordnum, recordnum);
+			sc_log(card->ctx, "Error: Unable to create the key file because the keymap and cmapfile are inconsistent");
+			sc_log(card->ctx, "keymaprecordnum = %zu recordnum = %zu", keymaprecordnum, recordnum);
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 		}
 	}
@@ -1385,7 +1357,7 @@ static int gids_create_keyfile(sc_card_t *card, sc_pkcs15_object_t *object) {
 		char addition[4] = " 00";
 		addition[1] += containernum % 10;
 		addition[2] += (containernum & 0xFF) / 10;
-		strcat(object->label, addition);
+		strlcat(object->label, addition, SC_PKCS15_MAX_LABEL_SIZE);
 	}
 
 	// convert char to wchar
@@ -1433,7 +1405,8 @@ static int gids_generate_key(sc_card_t *card, sc_pkcs15_object_t *object, struct
 	size_t buffersize = 0;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	assert((object->type & SC_PKCS15_TYPE_CLASS_MASK) == SC_PKCS15_TYPE_PRKEY);
+	if ((object->type & SC_PKCS15_TYPE_CLASS_MASK) != SC_PKCS15_TYPE_PRKEY)
+		return SC_ERROR_INTERNAL;
 
 	if ((key_info->key_reference > GIDS_FIRST_KEY_IDENTIFIER + GIDS_MAX_CONTAINER) || (kid < GIDS_FIRST_KEY_IDENTIFIER)) {
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
@@ -1450,12 +1423,16 @@ static int gids_generate_key(sc_card_t *card, sc_pkcs15_object_t *object, struct
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(card->ctx, r, "generate key returned error");
 
-	r = gids_read_public_key(card, 0, NULL, kid, 0, &buffer, &buffersize);
-	LOG_TEST_RET(card->ctx, r, "read public key returned error");
-	r = sc_pkcs15_decode_pubkey(card->ctx, pubkey, buffer, buffersize);
-	if (buffer)
-		free(buffer);
-	LOG_FUNC_RETURN(card->ctx, r);
+	if (pubkey != NULL) {
+		r = gids_read_public_key(card, 0, NULL, kid, 0, &buffer, &buffersize);
+		LOG_TEST_RET(card->ctx, r, "read public key returned error");
+		pubkey->algorithm = SC_ALGORITHM_RSA;
+		r = sc_pkcs15_decode_pubkey(card->ctx, pubkey, buffer, buffersize);
+		if (buffer)
+			free(buffer);
+		LOG_FUNC_RETURN(card->ctx, r);
+	}
+	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 }
 
 // import the key in an existing container
@@ -1501,15 +1478,23 @@ static int gids_import_key(sc_card_t *card, sc_pkcs15_object_t *object, sc_pkcs1
 		{ NULL, 0, 0, 0, NULL, NULL }
 	};
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	assert((object->type & SC_PKCS15_TYPE_CLASS_MASK) == SC_PKCS15_TYPE_PRKEY);
+	if ((object->type & SC_PKCS15_TYPE_CLASS_MASK) != SC_PKCS15_TYPE_PRKEY)
+		return SC_ERROR_INTERNAL;
 
 	if (object->type != SC_PKCS15_TYPE_PRKEY_RSA || key->algorithm != SC_ALGORITHM_RSA) {
-		sc_log(card->ctx,  "GIDS supports RSA keys only (but may support ECC one day).");
+		sc_log(card->ctx, "GIDS supports RSA keys only (but may support ECC one day).");
 		return SC_ERROR_NOT_SUPPORTED;
 	}
-	if (!key->u.rsa.dmp1.len || !key->u.rsa.dmq1.len || !key->u.rsa.iqmp.len) {
-		sc_log(card->ctx,  "GIDS needs dmp1 & dmq1 & iqmp");
-		return SC_ERROR_NOT_SUPPORTED;
+	if (!key->u.rsa.modulus.len || !key->u.rsa.modulus.data ||
+			!key->u.rsa.exponent.len || !key->u.rsa.exponent.data ||
+			!key->u.rsa.d.len || !key->u.rsa.d.data ||
+			!key->u.rsa.p.len || !key->u.rsa.p.data ||
+			!key->u.rsa.q.len || !key->u.rsa.q.data ||
+			!key->u.rsa.dmp1.len || !key->u.rsa.dmp1.data ||
+			!key->u.rsa.dmq1.len || !key->u.rsa.dmq1.data ||
+			!key->u.rsa.iqmp.len || !key->u.rsa.iqmp.data) {
+		sc_log(card->ctx, "GIDS requires complete RSA CRT private key components");
+		return SC_ERROR_INVALID_ARGUMENTS;
 	}
 	sc_format_asn1_entry(asn1_rsa_priv_coefficients_gids + 0, &version, NULL, 1);
 	sc_format_asn1_entry(asn1_rsa_priv_coefficients_gids + 1, key->u.rsa.modulus.data, &key->u.rsa.modulus.len, 1);
@@ -1537,7 +1522,10 @@ static int gids_import_key(sc_card_t *card, sc_pkcs15_object_t *object, sc_pkcs1
 	SC_TEST_GOTO_ERR(card->ctx, SC_LOG_DEBUG_VERBOSE, r, "unable to put the private key - key greater than 2048 bits ?");
 	r = SC_SUCCESS;
 err:
-	sc_mem_clear(buffer, buflen);
+	if (buffer) {
+		sc_mem_clear(buffer, buflen);
+		free(buffer);
+	}
 	LOG_FUNC_RETURN(card->ctx, r);
 }
 
@@ -1592,8 +1580,10 @@ static int gids_save_certificate(sc_card_t *card, sc_pkcs15_object_t *certobject
 	struct sc_pkcs15_prkey_info *prkey_info = (struct sc_pkcs15_prkey_info *) privkeyobject->data;
 	unsigned char containernum;
 	char filename[9];
-	assert((certobject->type & SC_PKCS15_TYPE_CLASS_MASK) == SC_PKCS15_TYPE_CERT);
-	assert((privkeyobject->type & SC_PKCS15_TYPE_CLASS_MASK) == SC_PKCS15_TYPE_PRKEY);
+	if ((certobject->type & SC_PKCS15_TYPE_CLASS_MASK) != SC_PKCS15_TYPE_CERT)
+		return SC_ERROR_INTERNAL;
+	if ((privkeyobject->type & SC_PKCS15_TYPE_CLASS_MASK) != SC_PKCS15_TYPE_PRKEY)
+		return SC_ERROR_INTERNAL;
 
 	// refresh the cached data in case some thing has been modified
 	r = gids_read_masterfile(card);
@@ -1699,8 +1689,8 @@ static int gids_delete_cert(sc_card_t *card, sc_pkcs15_object_t* object) {
 	size_t recordcount, recordnum = (size_t) -1;
 	size_t i;
 
-
-	assert((object->type & SC_PKCS15_TYPE_CLASS_MASK) == SC_PKCS15_TYPE_CERT);
+	if ((object->type & SC_PKCS15_TYPE_CLASS_MASK) != SC_PKCS15_TYPE_CERT)
+		return SC_ERROR_INTERNAL;
 	// refresh the cached data in case some thing has been modified
 	r = gids_read_masterfile(card);
 	LOG_TEST_RET(card->ctx, r, "gids read masterfile failed");
@@ -1754,7 +1744,8 @@ static int gids_delete_key(sc_card_t *card, sc_pkcs15_object_t* object) {
 	size_t containernum;
 	struct sc_pkcs15_prkey_info *key_info = (struct sc_pkcs15_prkey_info *) object->data;
 
-	assert((object->type & SC_PKCS15_TYPE_CLASS_MASK) == SC_PKCS15_TYPE_PRKEY);
+	if ((object->type & SC_PKCS15_TYPE_CLASS_MASK) != SC_PKCS15_TYPE_PRKEY)
+		return SC_ERROR_INTERNAL;
 	// refresh the cached data in case some thing has been modified
 	r = gids_read_masterfile(card);
 	LOG_TEST_RET(card->ctx, r, "gids read masterfile failed");
@@ -1778,14 +1769,14 @@ static int gids_initialize_create_file(sc_card_t *card, u8* command, size_t comm
 
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU1 transmit failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
 
 	// activate file
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_1, INS_ACTIVATE_FILE, 0x00, 0x00);
 
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU2 transmit failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
 	LOG_FUNC_RETURN(card->ctx, r);
 }
 
@@ -1870,7 +1861,8 @@ static int gids_initialize(sc_card_t *card, sc_cardctl_gids_init_param_t* param)
 	pindata.pin2.data = param->user_pin;
 	pindata.pin_reference = 0x80;
 
-	r = sc_pin_cmd(card, &pindata, NULL);
+	r = sc_pin_cmd(card, &pindata);
+	sc_mem_clear(&pindata, sizeof(pindata));
 	LOG_TEST_RET(card->ctx, r, "gids set pin");
 
 	// create file
@@ -1909,9 +1901,10 @@ static int gids_initialize(sc_card_t *card, sc_cardctl_gids_init_param_t* param)
 	}
 	if (i < 0) {
 		// set a random cardid if not set
-		r = RAND_bytes(param->cardid, sizeof(param->cardid));
-		LOG_TEST_RET(card->ctx, r, "unable to set a random serial number");
-
+		if (RAND_bytes(param->cardid, sizeof(param->cardid)) != 1) {
+			sc_log_openssl(card->ctx);
+			LOG_TEST_RET(card->ctx, SC_ERROR_INTERNAL, "unable to set a random serial number");
+		}
 	}
 #endif
 	r = gids_put_DO(card, CARDID_FI, CARDID_DO, param->cardid, sizeof(param->cardid));
@@ -1925,12 +1918,12 @@ static int gids_initialize(sc_card_t *card, sc_cardctl_gids_init_param_t* param)
 
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
 	// activate file
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_1, INS_ACTIVATE_FILE, 0x00, 0x00);
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
 	LOG_FUNC_RETURN(card->ctx, r);
 }
 
@@ -1959,14 +1952,9 @@ static int gids_authenticate_admin(sc_card_t *card, u8* key) {
 	u8 buffer3[16+16+8];
 	int buffer3size = 40;
 	sc_apdu_t apdu;
-	const EVP_CIPHER *cipher;
+	EVP_CIPHER *cipher;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	// this is CBC instead of ECB
-	cipher = EVP_des_ede3_cbc();
-	if (!cipher) {
-		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
-	}
 
 	// select the admin key
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3, INS_MANAGE_SECURITY_ENVIRONMENT, 0xC1, 0xA4);
@@ -1975,11 +1963,13 @@ static int gids_authenticate_admin(sc_card_t *card, u8* key) {
 	apdu.datalen = 3;
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
 
 	// generate a challenge
-	r = RAND_bytes(randomR1, 16);
-	LOG_TEST_RET(card->ctx, r, "unable to set computer random");
+	if (RAND_bytes(randomR1, 16) != 1) {
+		sc_log_openssl(card->ctx);
+		LOG_TEST_RET(card->ctx, SC_ERROR_INTERNAL, "unable to set computer random");
+	}
 
 	// send it to the card
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4, INS_GENERAL_AUTHENTICATE, 0x00, 0x00);
@@ -1991,11 +1981,14 @@ static int gids_authenticate_admin(sc_card_t *card, u8* key) {
 	apdu.le = 256;
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
 
 	// compute the half size of the mutual authentication secret
-	r = RAND_bytes(z1, 7);
-	LOG_TEST_RET(card->ctx, r, "unable to set computer random");
+	if (RAND_bytes(z1, 7) != 1) {
+		sc_log_openssl(card->ctx);
+		LOG_TEST_RET(card->ctx, SC_ERROR_INTERNAL, "unable to set computer random");
+	}
+
 	// set the padding
 	z1[7] = 0x80;
 
@@ -2006,25 +1999,34 @@ static int gids_authenticate_admin(sc_card_t *card, u8* key) {
 	// init crypto
 	ctx = EVP_CIPHER_CTX_new();
 	if (ctx == NULL) {
-	    LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
+		sc_log_openssl(card->ctx);
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 	}
-
+	cipher = sc_evp_cipher(card->ctx, "DES-EDE3-CBC");
 	if (!EVP_EncryptInit(ctx, cipher, key, NULL)) {
+		sc_log_openssl(card->ctx);
 		EVP_CIPHER_CTX_free(ctx);
+		sc_evp_cipher_free(cipher);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 	}
 	EVP_CIPHER_CTX_set_padding(ctx,0);
 	if (!EVP_EncryptUpdate(ctx, buffer2, &buffer2size, buffer, sizeof(buffer))) {
+		sc_log_openssl(card->ctx);
 		EVP_CIPHER_CTX_free(ctx);
+		sc_evp_cipher_free(cipher);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 	}
 
-	if(!EVP_EncryptFinal(ctx, buffer2+buffer2size, &buffer2size)) {
+	if (!EVP_EncryptFinal(ctx, buffer2 + buffer2size, &buffer2size)) {
+		sc_log_openssl(card->ctx);
 		EVP_CIPHER_CTX_free(ctx);
+		sc_evp_cipher_free(cipher);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 	}
 	EVP_CIPHER_CTX_free(ctx);
 	ctx = NULL;
+	sc_evp_cipher_free(cipher);
+	cipher = NULL;
 	// send it to the card
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4, INS_GENERAL_AUTHENTICATE, 0x00, 0x00);
 	apdu.lc = sizeof(apduSendReponse);
@@ -2035,48 +2037,66 @@ static int gids_authenticate_admin(sc_card_t *card, u8* key) {
 	apdu.le = 256;
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-	LOG_TEST_RET(card->ctx,  sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
-	
+	LOG_TEST_RET(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2), "invalid return");
+
 	if (apdu.resplen != 44)
 	{
-		sc_log(card->ctx,  "Expecting a response len of 44 - found %d",(int) apdu.resplen);
+		sc_log(card->ctx, "Expecting a response len of 44 - found %d", (int)apdu.resplen);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 	}
 	// init crypto
 	ctx = EVP_CIPHER_CTX_new();
 	if (ctx == NULL) {
-	    LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 	}
+	cipher = sc_evp_cipher(card->ctx, "DES-EDE3-CBC");
 	if (!EVP_DecryptInit(ctx, cipher, key, NULL)) {
+		sc_log_openssl(card->ctx);
+		sc_evp_cipher_free(cipher);
 		EVP_CIPHER_CTX_free(ctx);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INTERNAL);
 	}
 	EVP_CIPHER_CTX_set_padding(ctx,0);
-	if (!EVP_DecryptUpdate(ctx, buffer3, &buffer3size, apdu.resp + 4, apdu.resplen - 4)) {
-		sc_log(card->ctx,  "unable to decrypt data");
+	if (!EVP_DecryptUpdate(ctx, buffer3, &buffer3size, apdu.resp + 4, (int)apdu.resplen - 4)) {
+		sc_log_openssl(card->ctx);
+		sc_log(card->ctx, "unable to decrypt data");
+		sc_evp_cipher_free(cipher);
 		EVP_CIPHER_CTX_free(ctx);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_PIN_CODE_INCORRECT);
 	}
-	if(!EVP_DecryptFinal(ctx, buffer3+buffer3size, &buffer3size)) {
-		sc_log(card->ctx,  "unable to decrypt final data");
+	if (!EVP_DecryptFinal(ctx, buffer3 + buffer3size, &buffer3size)) {
+		sc_log_openssl(card->ctx);
+		sc_log(card->ctx, "unable to decrypt final data");
+		sc_evp_cipher_free(cipher);
 		EVP_CIPHER_CTX_free(ctx);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_PIN_CODE_INCORRECT);
 	}
-	sc_log(card->ctx,  "data has been decrypted using the key");
+	sc_log(card->ctx, "data has been decrypted using the key");
 	if (memcmp(buffer3, randomR1, 16) != 0) {
-		sc_log(card->ctx,  "R1 doesn't match");
+		sc_log_openssl(card->ctx);
+		sc_log(card->ctx, "R1 doesn't match");
+		sc_evp_cipher_free(cipher);
+		EVP_CIPHER_CTX_free(ctx);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_PIN_CODE_INCORRECT);
 	}
 	if (memcmp(buffer3 + 16, randomR2, 16) != 0) {
-		sc_log(card->ctx,  "R2 doesn't match");
+		sc_log_openssl(card->ctx);
+		sc_log(card->ctx, "R2 doesn't match");
+		sc_evp_cipher_free(cipher);
+		EVP_CIPHER_CTX_free(ctx);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_PIN_CODE_INCORRECT);
 	}
 	if (buffer[39] != 0x80) {
-		sc_log(card->ctx,  "Padding not found");
+		sc_log_openssl(card->ctx);
+		sc_log(card->ctx, "Padding not found");
+		sc_evp_cipher_free(cipher);
+		EVP_CIPHER_CTX_free(ctx);
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_PIN_CODE_INCORRECT);
 	}
 	EVP_CIPHER_CTX_free(ctx);
 	ctx = NULL;
+	sc_evp_cipher_free(cipher);
+	cipher = NULL;
 
 	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 #endif

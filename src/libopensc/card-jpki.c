@@ -15,10 +15,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -83,9 +83,7 @@ jpki_finish(sc_card_t * card)
 
 	LOG_FUNC_CALLED(card->ctx);
 	if (drvdata) {
-		if (drvdata->mf) {
-			free(drvdata->mf);
-		}
+		sc_file_free(drvdata->mf);
 		free(drvdata);
 		card->drv_data = NULL;
 	}
@@ -147,9 +145,9 @@ jpki_select_file(struct sc_card *card,
 	struct sc_file *file = NULL;
 
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx,
-	       "jpki_select_file: path=%s, len=%"SC_FORMAT_LEN_SIZE_T"u",
-	       sc_print_path(path), path->len);
+	if (!path)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+	sc_log(card->ctx, "jpki_select_file: path=%s, len=%zu", sc_print_path(path), path->len);
 	if (path->len == 2 && memcmp(path->value, "\x3F\x00", 2) == 0) {
 		drvdata->selected = SELECT_MF;
 		if (file_out) {
@@ -195,6 +193,8 @@ jpki_select_file(struct sc_card *card,
 		u8 buf[4];
 		rc = sc_read_binary(card, 0, buf, 4, 0);
 		LOG_TEST_RET(card->ctx, rc, "SW Check failed");
+		if (rc < 4)
+			LOG_TEST_RET(card->ctx, SC_ERROR_UNKNOWN_DATA_RECEIVED, "Received data too short");
 		file = sc_file_new();
 		if (!file) {
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
@@ -207,7 +207,7 @@ jpki_select_file(struct sc_card *card,
 }
 
 static int
-jpki_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data, int *tries_left)
+jpki_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data)
 {
 	int rc;
 	sc_path_t path;
@@ -216,10 +216,8 @@ jpki_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data, int *tries_left)
 	int max_tries = 0;
 
 	LOG_FUNC_CALLED(card->ctx);
-
-	if (tries_left) {
-		*tries_left = -1;
-	}
+	if (!data)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
 	switch (data->pin_reference) {
 	case 1:
@@ -242,6 +240,9 @@ jpki_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data, int *tries_left)
 
 	switch (data->cmd) {
 	case SC_PIN_CMD_VERIFY:
+		/* detect overloaded APDU with SC_PIN_CMD_GET_INFO */
+		if (data->pin1.len == 0 && !(data->flags & SC_PIN_CMD_USE_PINPAD))
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_PIN_LENGTH);
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_3, 0x20, 0x00, 0x80);
 		apdu.data = data->pin1.data;
 		apdu.datalen = data->pin1.len;
@@ -269,9 +270,6 @@ jpki_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data, int *tries_left)
 		}
 		data->pin1.logged_in = priv->logged_in;
 		data->pin1.tries_left = apdu.sw2 & 0xF;
-		if (tries_left) {
-			*tries_left = data->pin1.tries_left;
-		}
 		break;
 	default:
 		sc_log(card->ctx, "Card does not support PIN command: %d", data->cmd);
@@ -289,11 +287,11 @@ jpki_set_security_env(sc_card_t * card,
 	sc_path_t path;
 
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx,
-	       "flags=%08lx op=%d alg=%d algf=%08x algr=%08x kr0=%02x, krfl=%"SC_FORMAT_LEN_SIZE_T"u",
-	       env->flags, env->operation, env->algorithm,
-	       env->algorithm_flags, env->algorithm_ref, env->key_ref[0],
-	       env->key_ref_len);
+	if (!env)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+	sc_log(card->ctx, "flags=%08lx op=%d alg=%lu algf=%08lx algr=%08lx kr0=%02x, krfl=%zu",
+			env->flags, env->operation, env->algorithm, env->algorithm_flags, env->algorithm_ref,
+			env->key_ref[0], env->key_ref_len);
 
 	switch (env->operation) {
 	case SC_SEC_OPERATION_SIGN:
@@ -328,6 +326,8 @@ jpki_compute_signature(sc_card_t * card,
 	unsigned char resp[SC_MAX_APDU_BUFFER_SIZE];
 
 	LOG_FUNC_CALLED(card->ctx);
+	if (!data || !out)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0x2A, 0x00, 0x80);
 	apdu.cla = 0x80;
@@ -345,7 +345,7 @@ jpki_compute_signature(sc_card_t * card,
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
 	}
 	memcpy(out, resp, apdu.resplen);
-	LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+	LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 }
 
 static int jpki_card_reader_lock_obtained(sc_card_t *card, int was_reset)
@@ -359,6 +359,11 @@ static int jpki_card_reader_lock_obtained(sc_card_t *card, int was_reset)
 	}
 
 	LOG_FUNC_RETURN(card->ctx, r);
+}
+
+static int jpki_logout(sc_card_t *card)
+{
+	return jpki_select_ap(card);
 }
 
 static struct sc_card_driver *
@@ -375,6 +380,7 @@ sc_get_driver(void)
 	jpki_ops.set_security_env = jpki_set_security_env;
 	jpki_ops.compute_signature = jpki_compute_signature;
 	jpki_ops.card_reader_lock_obtained = jpki_card_reader_lock_obtained;
+	jpki_ops.logout = jpki_logout;
 
 	return &jpki_drv;
 }

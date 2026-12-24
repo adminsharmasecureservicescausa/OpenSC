@@ -16,16 +16,15 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
 #include <stdarg.h>
 #include <stdlib.h>
-#include <assert.h>
 #include <ctype.h>
 #include <string.h>
 #include <time.h>
@@ -44,6 +43,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#ifdef ENABLE_OPENSSL
+#include <openssl/err.h>
+#endif /* ENABLE_OPENSSL */
+#include "common/compat_strlcat.h"
 
 #include "internal.h"
 
@@ -67,6 +70,49 @@ void sc_do_log_color(sc_context_t *ctx, int level, const char *file, int line, c
 	sc_do_log_va(ctx, level, file, line, func, color, format, ap);
 	va_end(ap);
 }
+
+#ifdef ENABLE_OPENSSL
+void sc_do_log_openssl(sc_context_t *ctx, int level, const char *file, int line, const char *func)
+{
+	BIO *bio = NULL;
+	int length, rc;
+	char *buffer = NULL;
+
+	if ((bio = BIO_new(BIO_s_mem())) == NULL) {
+		sc_do_log(ctx, level, file, line, func, "Cannot log OpenSSL error");
+		goto end;
+	}
+	ERR_print_errors(bio);
+
+	length = BIO_pending(bio);
+	if (length <= 0) {
+		/* no error? */
+		goto end;
+	}
+	/* trailing null byte */
+	buffer = malloc(length + 1);
+	if (buffer == NULL) {
+		sc_do_log(ctx, level, file, line, func, "No memory!");
+		goto end;
+	}
+	rc = BIO_read(bio, buffer, length);
+	buffer[length] = '\0';
+	if (rc <= 0) {
+		sc_do_log(ctx, level, file, line, func, "Cannot read OpenSSL error");
+		goto end;
+	}
+
+	sc_do_log(ctx, level, file, line, func, "OpenSSL error\n%s", buffer);
+end:
+	free(buffer);
+	BIO_free(bio);
+}
+#else
+void sc_do_log_openssl(sc_context_t *ctx, int level, const char *file, int line, const char *func)
+{
+	sc_do_log(ctx, level, file, line, func, "OpenSSL not enabled");
+}
+#endif
 
 void sc_do_log_noframe(sc_context_t *ctx, int level, const char *format, va_list args)
 {
@@ -170,6 +216,11 @@ void _sc_log(struct sc_context *ctx, const char *format, ...)
 	va_start(ap, format);
 	sc_do_log_va(ctx, SC_LOG_DEBUG_NORMAL, NULL, 0, NULL, 0, format, ap);
 	va_end(ap);
+}
+
+void _sc_log_openssl(struct sc_context *ctx)
+{
+	sc_do_log_openssl(ctx, SC_LOG_DEBUG_DEPS, NULL, 0, NULL);
 }
 
 static int is_a_tty(FILE *fp)
@@ -289,21 +340,28 @@ int sc_color_fprintf_va(int colors, struct sc_context *ctx, FILE * stream, const
 void _sc_debug_hex(sc_context_t *ctx, int type, const char *file, int line,
 		const char *func, const char *label, const u8 *data, size_t len)
 {
-	size_t blen = len * 5 + 128;
-	char *buf = malloc(blen);
+	size_t blen;
+	char *buf;
+	const char *truncated = "";
+
+	if (len > SC_MAX_EXT_APDU_BUFFER_SIZE) {
+		len = SC_MAX_EXT_APDU_BUFFER_SIZE;
+		truncated = "truncated to ";
+	}
+	blen = len * 5 + 128;
+
+	buf = malloc(blen);
 	if (buf == NULL)
 		return;
 
 	sc_hex_dump(data, len, buf, blen);
 
 	if (label)
-		sc_do_log(ctx, type, file, line, func,
-			"\n%s (%"SC_FORMAT_LEN_SIZE_T"u byte%s):\n%s",
-			label, len, len==1?"":"s", buf);
+		sc_do_log(ctx, type, file, line, func, "\n%s (%s%zu byte%s):\n%s",
+				label, truncated, len, len == 1 ? "" : "s", buf);
 	else
-		sc_do_log(ctx, type, file, line, func,
-			"%"SC_FORMAT_LEN_SIZE_T"u byte%s:\n%s",
-			len, len==1?"":"s", buf);
+		sc_do_log(ctx, type, file, line, func, "%s%zu byte%s:\n%s",
+				truncated, len, len == 1 ? "" : "s", buf);
 
 	free(buf);
 }
@@ -311,37 +369,49 @@ void _sc_debug_hex(sc_context_t *ctx, int type, const char *file, int line,
 void sc_hex_dump(const u8 * in, size_t count, char *buf, size_t len)
 {
 	char *p = buf;
+	size_t p_len = len;
 	int lines = 0;
 
-	if (buf == NULL || (in == NULL && count != 0)) {
+	if (buf == NULL || len == 0 || (in == NULL && count != 0)) {
 		return;
 	}
 	buf[0] = 0;
-	if ((count * 5) > len)
+	if (count == 0)
 		return;
-	while (count) {
+	if (count > (SIZE_MAX - 15) / 65 || ((count + 15) / 16) * 65 >= len)
+		return;
+	while (count && p_len > 0) {
 		char ascbuf[17];
 		size_t i;
+		size_t asc_len;
 
 		for (i = 0; i < count && i < 16; i++) {
-			sprintf(p, "%02X ", *in);
+			if (p_len < 4)
+				return;
+			snprintf(p, p_len, "%02X ", *in);
 			if (isprint(*in))
 				ascbuf[i] = *in;
 			else
 				ascbuf[i] = '.';
 			p += 3;
+			p_len -= 3;
 			in++;
 		}
 		count -= i;
 		ascbuf[i] = 0;
+		asc_len = i;
 		for (; i < 16 && lines; i++) {
-			strcat(p, "   ");
+			if (p_len < 4)
+				return;
+			strlcat(p, "   ", p_len);
 			p += 3;
+			p_len -= 3;
 		}
-		strcat(p, ascbuf);
-		p += strlen(p);
-		sprintf(p, "\n");
-		p++;
+		if (p_len < asc_len + 2)
+			return;
+		snprintf(p, p_len, "%s\n", ascbuf);
+		p += asc_len + 1;
+		p_len -= asc_len + 1;
 		lines++;
 	}
 }

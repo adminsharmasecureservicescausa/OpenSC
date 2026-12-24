@@ -23,10 +23,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -49,9 +49,6 @@
 #include "internal.h"
 #include "simpletlv.h"
 #include "cardctl.h"
-#ifdef ENABLE_ZLIB
-#include "compression.h"
-#endif
 #include "iso7816.h"
 #include "card-cac-common.h"
 #include "pkcs15.h"
@@ -157,7 +154,7 @@ typedef struct {
 } cac_properties_object_t;
 
 typedef struct {
-	unsigned int num_objects;
+	size_t num_objects;
 	cac_properties_object_t objects[CAC_MAX_OBJECTS];
 } cac_properties_t;
 
@@ -232,7 +229,7 @@ static const cac_object_t *cac_find_obj_by_id(unsigned short object_id)
  */
 static int cac_is_cert(cac_private_data_t * priv, const sc_path_t *in_path)
 {
-	cac_object_t test_obj;
+	cac_object_t test_obj = {0};
 	test_obj.path = *in_path;
 	test_obj.path.index = 0;
 	test_obj.path.count = 0;
@@ -255,7 +252,7 @@ static int cac_apdu_io(sc_card_t *card, int ins, int p1, int p2,
 	size_t * recvbuflen)
 {
 	int r;
-	sc_apdu_t apdu;
+	sc_apdu_t apdu = {0};
 	u8 rbufinitbuf[CAC_MAX_SIZE];
 	u8 *rbuf;
 	size_t rbuflen;
@@ -264,10 +261,8 @@ static int cac_apdu_io(sc_card_t *card, int ins, int p1, int p2,
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
-	sc_log(card->ctx, 
-		 "%02x %02x %02x %"SC_FORMAT_LEN_SIZE_T"u : %"SC_FORMAT_LEN_SIZE_T"u %"SC_FORMAT_LEN_SIZE_T"u\n",
-		 ins, p1, p2, sendbuflen, card->max_send_size,
-		 card->max_recv_size);
+	sc_log(card->ctx, "%02x %02x %02x %zu : %zu %zu",
+			ins, p1, p2, sendbuflen, card->max_send_size, card->max_recv_size);
 
 	rbuf = rbufinitbuf;
 	rbuflen = sizeof(rbufinitbuf);
@@ -303,16 +298,14 @@ static int cac_apdu_io(sc_card_t *card, int ins, int p1, int p2,
 		 apdu.resplen = 0;
 	}
 
-	sc_log(card->ctx, 
-		 "calling sc_transmit_apdu flags=%lx le=%"SC_FORMAT_LEN_SIZE_T"u, resplen=%"SC_FORMAT_LEN_SIZE_T"u, resp=%p",
-		 apdu.flags, apdu.le, apdu.resplen, apdu.resp);
+	sc_log(card->ctx, "calling sc_transmit_apdu flags=%lx le=%zu, resplen=%zu, resp=%p",
+			apdu.flags, apdu.le, apdu.resplen, apdu.resp);
 
 	/* with new adpu.c and chaining, this actually reads the whole object */
 	r = sc_transmit_apdu(card, &apdu);
 
-	sc_log(card->ctx, 
-		 "result r=%d apdu.resplen=%"SC_FORMAT_LEN_SIZE_T"u sw1=%02x sw2=%02x",
-		 r, apdu.resplen, apdu.sw1, apdu.sw2);
+	sc_log(card->ctx, "result r=%d apdu.resplen=%zu sw1=%02x sw2=%02x",
+			r, apdu.resplen, apdu.sw1, apdu.sw2);
 	if (r < 0) {
 		sc_log(card->ctx, "Transmit failed");
 		goto err;
@@ -335,7 +328,7 @@ static int cac_apdu_io(sc_card_t *card, int ins, int p1, int p2,
 			memcpy(*recvbuf, rbuf, apdu.resplen);
 		}
 		*recvbuflen =  apdu.resplen;
-		r = *recvbuflen;
+		r = (int)*recvbuflen;
 	}
 
 err:
@@ -369,8 +362,7 @@ cac_get_acr(sc_card_t *card, int acr_type, u8 **out_buf, size_t *out_len)
 	if (r < 0)
 		goto fail;
 
-	sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
-	    "got %"SC_FORMAT_LEN_SIZE_T"u bytes out=%p", len, out);
+	sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE, "got %zu bytes out=%p", len, out);
 
 	*out_len = len;
 	*out_buf = out;
@@ -392,14 +384,16 @@ fail:
 static int cac_read_file(sc_card_t *card, int file_type, u8 **out_buf, size_t *out_len)
 {
 	u8 params[2];
-	u8 count[2];
+	u8 count[2] = {0};
 	u8 *out = NULL;
-	u8 *out_ptr;
+	u8 *out_ptr = NULL;
 	size_t offset = 0;
 	size_t size = 0;
 	size_t left = 0;
-	size_t len;
+	size_t len = 0;
 	int r;
+
+	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
 	params[0] = file_type;
 	params[1] = 2;
@@ -416,8 +410,8 @@ static int cac_read_file(sc_card_t *card, int file_type, u8 **out_buf, size_t *o
 
 	left = size = lebytes2ushort(count);
 	sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
-		 "got %"SC_FORMAT_LEN_SIZE_T"u bytes out_ptr=%p count&=%p count[0]=0x%02x count[1]=0x%02x, len=0x%04"SC_FORMAT_LEN_SIZE_T"x (%"SC_FORMAT_LEN_SIZE_T"u)",
-		 len, out_ptr, &count, count[0], count[1], size, size);
+			"got %zu bytes out_ptr=%p count&=%p count[0]=0x%02x count[1]=0x%02x, len=0x%04zx (%zu)",
+			len, out_ptr, &count, count[0], count[1], size, size);
 	out = out_ptr = malloc(size);
 	if (out == NULL) {
 		r = SC_ERROR_OUT_OF_MEMORY;
@@ -438,12 +432,12 @@ static int cac_read_file(sc_card_t *card, int file_type, u8 **out_buf, size_t *o
 	}
 	*out_len = size;
 	*out_buf = out;
-	return SC_SUCCESS;
+	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 fail:
 	if (out)
 		free(out);
 	*out_len = 0;
-	return r;
+	LOG_FUNC_RETURN(card->ctx, r);
 }
 
 
@@ -453,7 +447,7 @@ fail:
  * as well as set that we want the cert from the object.
  */
 static int cac_read_binary(sc_card_t *card, unsigned int idx,
-		unsigned char *buf, size_t count, unsigned long flags)
+		unsigned char *buf, size_t count, unsigned long *flags)
 {
 	cac_private_data_t * priv = CAC_DATA(card);
 	int r = 0;
@@ -461,7 +455,7 @@ static int cac_read_binary(sc_card_t *card, unsigned int idx,
 	const u8 *tl_ptr, *val_ptr, *tl_start;
 	u8 *tlv_ptr;
 	const u8 *cert_ptr;
-	size_t tl_len, val_len, tlv_len;
+	size_t tl_len = 0, val_len = 0, tlv_len;
 	size_t len, tl_head_len, cert_len;
 	u8 cert_type, tag;
 
@@ -469,20 +463,16 @@ static int cac_read_binary(sc_card_t *card, unsigned int idx,
 
 	/* if we didn't return it all last time, return the remainder */
 	if (priv->cached) {
-		sc_log(card->ctx, 
-			 "returning cached value idx=%d count=%"SC_FORMAT_LEN_SIZE_T"u",
-			 idx, count);
+		sc_log(card->ctx, "returning cached value idx=%d count=%zu", idx, count);
 		if (idx > priv->cache_buf_len) {
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_FILE_END_REACHED);
 		}
 		len = MIN(count, priv->cache_buf_len-idx);
 		memcpy(buf, &priv->cache_buf[idx], len);
-		LOG_FUNC_RETURN(card->ctx, len);
+		LOG_FUNC_RETURN(card->ctx, (int)len);
 	}
 
-	sc_log(card->ctx, 
-		 "clearing cache idx=%d count=%"SC_FORMAT_LEN_SIZE_T"u",
-		 idx, count);
+	sc_log(card->ctx, "clearing cache idx=%d count=%zu", idx, count);
 	if (priv->cache_buf) {
 		free(priv->cache_buf);
 		priv->cache_buf = NULL;
@@ -512,23 +502,23 @@ static int cac_read_binary(sc_card_t *card, unsigned int idx,
 		}
 		priv->cache_buf_len = tlv_len;
 
-		for (tl_ptr = tl, val_ptr=val, tlv_ptr = priv->cache_buf;
+		for (tl_ptr = tl, val_ptr = val, tlv_ptr = priv->cache_buf;
 				tl_len >= 2 && tlv_len > 0;
 				val_len -= len, tlv_len -= len, val_ptr += len, tlv_ptr += len) {
 			/* get the tag and the length */
 			tl_start = tl_ptr;
-			r = sc_simpletlv_read_tag(&tl_ptr, tl_len, &tag, &len);
+			r = sc_simpletlv_read_tag(&tl_ptr, tl_len, &tag, &len, SC_SIMPLETLV_LITTLE_ENDIAN);
 			if (r != SC_SUCCESS && r != SC_ERROR_TLV_END_OF_CONTENTS)
 				break;
 			tl_head_len = (tl_ptr - tl_start);
-			sc_simpletlv_put_tag(tag, len, tlv_ptr, tlv_len, &tlv_ptr);
+			sc_simpletlv_put_tag(tag, len, tlv_ptr, tlv_len, &tlv_ptr, SC_SIMPLETLV_LITTLE_ENDIAN);
 			tlv_len -= tl_head_len;
 			tl_len -= tl_head_len;
 
 			/* don't crash on bad data */
 			if (val_len < len) {
-				sc_log(card->ctx, "Received too long value %"SC_FORMAT_LEN_SIZE_T"u, "
-				    "while only %"SC_FORMAT_LEN_SIZE_T"u left. Truncating", len, val_len);
+				sc_log(card->ctx, "Received too long value %zu, while only %zu left. Truncating",
+						len, val_len);
 				len = val_len;
 			}
 			/* if we run out of return space, truncate */
@@ -537,28 +527,28 @@ static int cac_read_binary(sc_card_t *card, unsigned int idx,
 			}
 			memcpy(tlv_ptr, val_ptr, len);
 		}
+		/* fixup the cache_buf_le to reflect for the bad data ignored above */
+		priv->cache_buf_len = (tlv_ptr - priv->cache_buf);
 		break;
 
 	case CAC_OBJECT_TYPE_CERT:
 		/* read file */
-		sc_log(card->ctx, 
-			 " obj= cert_file, val_len=%"SC_FORMAT_LEN_SIZE_T"u (0x%04"SC_FORMAT_LEN_SIZE_T"x)",
-			 val_len, val_len);
+		sc_log(card->ctx, " obj= cert_file, val_len=%zu (0x%04zx)", val_len, val_len);
 		cert_len = 0;
 		cert_ptr = NULL;
 		cert_type = 0;
 		for (tl_ptr = tl, val_ptr = val; tl_len >= 2;
 		    val_len -= len, val_ptr += len, tl_len -= tl_head_len) {
 			tl_start = tl_ptr;
-			r = sc_simpletlv_read_tag(&tl_ptr, tl_len, &tag, &len);
+			r = sc_simpletlv_read_tag(&tl_ptr, tl_len, &tag, &len, SC_SIMPLETLV_LITTLE_ENDIAN);
 			if (r != SC_SUCCESS && r != SC_ERROR_TLV_END_OF_CONTENTS)
 				break;
 			tl_head_len = tl_ptr - tl_start;
 
 			/* incomplete value */
 			if (val_len < len) {
-				sc_log(card->ctx, "Read incomplete value %"SC_FORMAT_LEN_SIZE_T"u, "
-				    "while only %"SC_FORMAT_LEN_SIZE_T"u left", len, val_len);
+				sc_log(card->ctx, "Read incomplete value %zu, while only %zu left",
+						len, val_len);
 				break;
 			}
 
@@ -576,17 +566,10 @@ static int cac_read_binary(sc_card_t *card, unsigned int idx,
 			}
 		}
 		/* if the info byte is 1, then the cert is compressed, decompress it */
-		if ((cert_type & 0x3) == 1) {
-#ifdef ENABLE_ZLIB
-			r = sc_decompress_alloc(&priv->cache_buf, &priv->cache_buf_len,
-				cert_ptr, cert_len, COMPRESSION_AUTO);
-#else
-			sc_log(card->ctx, "CAC compression not supported, no zlib");
-			r = SC_ERROR_NOT_SUPPORTED;
-#endif
-			if (r)
-				goto done;
-		} else if (cert_len > 0) {
+		if ((cert_type & 0x3) == 1 && flags) {
+			*flags |= SC_FILE_FLAG_COMPRESSED_AUTO;
+		}
+		if (cert_len > 0) {
 			priv->cache_buf = malloc(cert_len);
 			if (priv->cache_buf == NULL) {
 				r = SC_ERROR_OUT_OF_MEMORY;
@@ -613,9 +596,14 @@ static int cac_read_binary(sc_card_t *card, unsigned int idx,
 
 	/* OK we've read the data, now copy the required portion out to the callers buffer */
 	priv->cached = 1;
+	if (idx > priv->cache_buf_len) {
+		r = SC_ERROR_FILE_END_REACHED;
+		goto done;
+	}
 	len = MIN(count, priv->cache_buf_len-idx);
-	memcpy(buf, &priv->cache_buf[idx], len);
-	r = len;
+	if (len && priv->cache_buf)
+		memcpy(buf, &priv->cache_buf[idx], len);
+	r = (int)len;
 done:
 	if (tl)
 		free(tl);
@@ -745,11 +733,9 @@ static int cac_set_security_env(sc_card_t *card, const sc_security_env_t *env, i
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
-	sc_log(card->ctx, 
-		 "flags=%08lx op=%d alg=%d algf=%08x algr=%08x kr0=%02x, krfl=%"SC_FORMAT_LEN_SIZE_T"u\n",
-		 env->flags, env->operation, env->algorithm,
-		 env->algorithm_flags, env->algorithm_ref, env->key_ref[0],
-		 env->key_ref_len);
+	sc_log(card->ctx, "flags=%08lx op=%d alg=%lu algf=%08lx algr=%08lx kr0=%02x, krfl=%zu",
+			env->flags, env->operation, env->algorithm, env->algorithm_flags, env->algorithm_ref,
+			env->key_ref[0], env->key_ref_len);
 
 	if (env->algorithm != SC_ALGORITHM_RSA) {
 		 r = SC_ERROR_NO_CARD_SUPPORT;
@@ -777,9 +763,7 @@ static int cac_rsa_op(sc_card_t *card,
 	size_t rbuflen, outplen;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	sc_log(card->ctx, 
-		 "datalen=%"SC_FORMAT_LEN_SIZE_T"u outlen=%"SC_FORMAT_LEN_SIZE_T"u\n",
-		 datalen, outlen);
+	sc_log(card->ctx, "datalen=%zu outlen=%zu\n", datalen, outlen);
 
 	outp = out;
 	outplen = outlen;
@@ -802,8 +786,8 @@ static int cac_rsa_op(sc_card_t *card,
 			break;
 		}
 		if (rbuflen != 0) {
-			int n = MIN(rbuflen, outplen);
-			memcpy(outp,rbuf, n);
+			size_t n = MIN(rbuflen, outplen);
+			memcpy(outp, rbuf, n);
 			outp += n;
 			outplen -= n;
 		}
@@ -821,14 +805,14 @@ static int cac_rsa_op(sc_card_t *card,
 		goto err;
 	}
 	if (rbuflen != 0) {
-		int n = MIN(rbuflen, outplen);
-		memcpy(outp,rbuf, n);
+		size_t n = MIN(rbuflen, outplen);
+		memcpy(outp, rbuf, n);
 		/*outp += n;     unused */
 		outplen -= n;
 	}
 	free(rbuf);
 	rbuf = NULL;
-	r = outlen-outplen;
+	r = (int)(outlen - outplen);
 
 err:
 	sc_unlock(card);
@@ -878,14 +862,13 @@ static int cac_parse_properties_object(sc_card_t *card, u8 type,
 	val_end = data + data_len;
 	for (; val < val_end; val += len) {
 		/* get the tag and the length */
-		if (sc_simpletlv_read_tag(&val, val_end - val, &tag, &len) != SC_SUCCESS)
+		if (sc_simpletlv_read_tag(&val, val_end - val, &tag, &len, SC_SIMPLETLV_LITTLE_ENDIAN) != SC_SUCCESS)
 			break;
 
 		switch (tag) {
 		case CAC_TAG_OBJECT_ID:
 			if (len != 2) {
-				sc_log(card->ctx, "TAG: Object ID: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: Object ID: Invalid length %zu", len);
 				break;
 			}
 			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
@@ -896,8 +879,7 @@ static int cac_parse_properties_object(sc_card_t *card, u8 type,
 
 		case CAC_TAG_BUFFER_PROPERTIES:
 			if (len != 5) {
-				sc_log(card->ctx, "TAG: Buffer Properties: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: Buffer Properties: Invalid length %zu", len);
 				break;
 			}
 			/* First byte is "Type of Tag Supported" */
@@ -911,8 +893,7 @@ static int cac_parse_properties_object(sc_card_t *card, u8 type,
 		case CAC_TAG_PKI_PROPERTIES:
 			/* 4th byte is "Private Key Initialized" */
 			if (len != 4) {
-				sc_log(card->ctx, "TAG: PKI Properties: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: PKI Properties: Invalid length %zu", len);
 				break;
 			}
 			if (type != CAC_TAG_PKI_OBJECT) {
@@ -960,14 +941,13 @@ static int cac_get_properties(sc_card_t *card, cac_properties_t *prop)
 	val_end = val + rbuflen;
 	for (; val < val_end; val += len) {
 		/* get the tag and the length */
-		if (sc_simpletlv_read_tag(&val, val_end - val, &tag, &len) != SC_SUCCESS)
+		if (sc_simpletlv_read_tag(&val, val_end - val, &tag, &len, SC_SIMPLETLV_LITTLE_ENDIAN) != SC_SUCCESS)
 			break;
 
 		switch (tag) {
 		case CAC_TAG_APPLET_INFORMATION:
 			if (len != 5) {
-				sc_log(card->ctx, "TAG: Applet Information: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: Applet Information: Invalid length %zu", len);
 				break;
 			}
 			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
@@ -979,8 +959,7 @@ static int cac_get_properties(sc_card_t *card, cac_properties_t *prop)
 
 		case CAC_TAG_NUMBER_OF_OBJECTS:
 			if (len != 1) {
-				sc_log(card->ctx, "TAG: Num objects: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: Num objects: Invalid length %zu", len);
 				break;
 			}
 			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
@@ -991,12 +970,10 @@ static int cac_get_properties(sc_card_t *card, cac_properties_t *prop)
 
 		case CAC_TAG_TV_BUFFER:
 			if (len != 17) {
-				sc_log(card->ctx, "TAG: TV Object: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: TV Object: Invalid length %zu", len);
 				break;
 			}
-			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
-			    "TAG: TV Object nr. %"SC_FORMAT_LEN_SIZE_T"u", i);
+			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE, "TAG: TV Object nr. %zu", i);
 			if (i >= CAC_MAX_OBJECTS) {
 				free(rbuf);
 				return SC_SUCCESS;
@@ -1009,12 +986,10 @@ static int cac_get_properties(sc_card_t *card, cac_properties_t *prop)
 
 		case CAC_TAG_PKI_OBJECT:
 			if (len != 17) {
-				sc_log(card->ctx, "TAG: PKI Object: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: PKI Object: Invalid length %zu", len);
 				break;
 			}
-			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
-			    "TAG: PKI Object nr. %"SC_FORMAT_LEN_SIZE_T"u", i);
+			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE, "TAG: PKI Object nr. %zu", i);
 			if (i >= CAC_MAX_OBJECTS) {
 				free(rbuf);
 				return SC_SUCCESS;
@@ -1027,17 +1002,15 @@ static int cac_get_properties(sc_card_t *card, cac_properties_t *prop)
 
 		default:
 			/* ignore tags we don't understand */
-			sc_log(card->ctx, "TAG: Unknown (0x%02x), len=%"
-			    SC_FORMAT_LEN_SIZE_T"u", tag, len);
+			sc_log(card->ctx, "TAG: Unknown (0x%02x), len=%zu", tag, len);
 			break;
 		}
 	}
 	free(rbuf);
 	/* sanity */
 	if (i != prop->num_objects)
-		sc_log(card->ctx, "The announced number of objects (%u) "
-		    "did not match reality (%"SC_FORMAT_LEN_SIZE_T"u)",
-		    prop->num_objects, i);
+		sc_log(card->ctx, "The announced number of objects (%zu) did not match reality (%zu)",
+				prop->num_objects, i);
 	prop->num_objects = i;
 
 	return SC_SUCCESS;
@@ -1057,11 +1030,17 @@ static int cac_select_file_by_type(sc_card_t *card, const sc_path_t *in_path, sc
 	struct sc_apdu apdu;
 	unsigned char buf[SC_MAX_APDU_BUFFER_SIZE];
 	unsigned char pathbuf[SC_MAX_PATH_SIZE], *path = pathbuf;
-	int r, pathlen, pathtype;
+	int r, pathtype;
+	size_t pathlen;
 	struct sc_file *file = NULL;
-	cac_private_data_t * priv = CAC_DATA(card);
+	cac_private_data_t *priv;
 
-	assert(card != NULL && in_path != NULL);
+	if (card == NULL || in_path == NULL)
+		return SC_ERROR_INTERNAL;
+	if (in_path->len > sizeof(pathbuf))
+		return SC_ERROR_INVALID_ARGUMENTS;
+
+	priv = CAC_DATA(card);
 	ctx = card->ctx;
 
 	SC_FUNC_CALLED(ctx, SC_LOG_DEBUG_VERBOSE);
@@ -1190,7 +1169,7 @@ static int cac_select_file_by_type(sc_card_t *card, const sc_path_t *in_path, sc
 		 * Do this only if we select applets for reading
 		 * (not during driver initialization)
 		 */
-		cac_properties_t prop;
+		cac_properties_t prop = {0};
 		size_t i = -1;
 
 		r = cac_get_properties(card, &prop);
@@ -1253,7 +1232,7 @@ static int cac_select_ACA(sc_card_t *card)
 	return cac_select_file_by_type(card, &cac_ACA_Path, NULL);
 }
 
-static int cac_path_from_cardurl(sc_card_t *card, sc_path_t *path, cac_card_url_t *val, int len)
+static int cac_path_from_cardurl(sc_card_t *card, sc_path_t *path, cac_card_url_t *val, size_t len)
 {
 	if (len < 10) {
 		return SC_ERROR_INVALID_DATA;
@@ -1266,17 +1245,15 @@ static int cac_path_from_cardurl(sc_card_t *card, sc_path_t *path, cac_card_url_
 	path->len = sizeof(val->objectID);
 	path->type = SC_PATH_TYPE_FILE_ID;
 	sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
-		 "path->aid=%x %x %x %x %x %x %x  len=%"SC_FORMAT_LEN_SIZE_T"u, path->value = %x %x len=%"SC_FORMAT_LEN_SIZE_T"u path->type=%d (%x)",
-		 path->aid.value[0], path->aid.value[1], path->aid.value[2],
-		 path->aid.value[3], path->aid.value[4], path->aid.value[5],
-		 path->aid.value[6], path->aid.len, path->value[0],
-		 path->value[1], path->len, path->type, path->type);
+			"path->aid=%x %x %x %x %x %x %x  len=%zu, path->value = %x %x len=%zu path->type=%d (%x)",
+			path->aid.value[0], path->aid.value[1], path->aid.value[2], path->aid.value[3],
+			path->aid.value[4], path->aid.value[5], path->aid.value[6], path->aid.len,
+			path->value[0], path->value[1], path->len, path->type, path->type);
 	sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
-		 "rid=%x %x %x %x %x  len=%"SC_FORMAT_LEN_SIZE_T"u appid= %x %x len=%"SC_FORMAT_LEN_SIZE_T"u objid= %x %x len=%"SC_FORMAT_LEN_SIZE_T"u",
-		 val->rid[0], val->rid[1], val->rid[2], val->rid[3],
-		 val->rid[4], sizeof(val->rid), val->applicationID[0],
-		 val->applicationID[1], sizeof(val->applicationID),
-		 val->objectID[0], val->objectID[1], sizeof(val->objectID));
+			"rid=%x %x %x %x %x  len=%zu appid= %x %x len=%zu objid= %x %x len=%zu",
+			val->rid[0], val->rid[1], val->rid[2], val->rid[3], val->rid[4],
+			sizeof(val->rid), val->applicationID[0], val->applicationID[1],
+			sizeof(val->applicationID), val->objectID[0], val->objectID[1], sizeof(val->objectID));
 
 	return SC_SUCCESS;
 }
@@ -1284,11 +1261,16 @@ static int cac_path_from_cardurl(sc_card_t *card, sc_path_t *path, cac_card_url_
 static int cac_parse_aid(sc_card_t *card, cac_private_data_t *priv, const u8 *aid, int aid_len)
 {
 	cac_object_t new_object;
-	cac_properties_t prop;
+	cac_properties_t prop = {0};
 	size_t i;
 	int r;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
+
+	if (aid_len < 0 || aid_len > SC_MAX_AID_SIZE) {
+		sc_log(card->ctx, "AID length too large (%d)", aid_len);
+		return SC_ERROR_INVALID_DATA;
+	}
 
 	/* Search for PKI applets (7 B). Ignore generic objects for now */
 	if (aid_len != 7 || (memcmp(aid, CAC_1_RID "\x01", 6) != 0
@@ -1302,10 +1284,10 @@ static int cac_parse_aid(sc_card_t *card, cac_private_data_t *priv, const u8 *ai
 	/* Call without OID set will just select the AID without subsequent
 	 * OID selection, which we need to figure out just now
 	 */
-	cac_select_file_by_type(card, &new_object.path, NULL);
+	r = cac_select_file_by_type(card, &new_object.path, NULL);
+	LOG_TEST_RET(card->ctx, r, "Cannot select AID");
 	r = cac_get_properties(card, &prop);
-	if (r < 0)
-		return SC_ERROR_INTERNAL;
+	LOG_TEST_RET(card->ctx, r, "Cannot get CAC properties");
 
 	for (i = 0; i < prop.num_objects; i++) {
 		/* don't fail just because we have more certs than we can support */
@@ -1339,7 +1321,7 @@ static int cac_parse_aid(sc_card_t *card, cac_private_data_t *priv, const u8 *ai
 	return SC_SUCCESS;
 }
 
-static int cac_parse_cardurl(sc_card_t *card, cac_private_data_t *priv, cac_card_url_t *val, int len)
+static int cac_parse_cardurl(sc_card_t *card, cac_private_data_t *priv, cac_card_url_t *val, size_t len)
 {
 	cac_object_t new_object;
 	const cac_object_t *obj;
@@ -1389,7 +1371,7 @@ static int cac_parse_cuid(sc_card_t *card, cac_private_data_t *priv, cac_cuid_t 
 {
 	size_t card_id_len;
 
-	if (len < sizeof(cac_cuid_t)) {
+	if (len < sizeof(cac_cuid_t) || len > 256) {
 		return SC_ERROR_INVALID_DATA;
 	}
 
@@ -1397,10 +1379,8 @@ static int cac_parse_cuid(sc_card_t *card, cac_private_data_t *priv, cac_cuid_t 
 	sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE, "manufacture id=%x", val->manufacturer_id);
 	sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE, "cac_type=%d", val->card_type);
 	card_id_len = len - (&val->card_id - (u8 *)val);
-	sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
-		 "card_id=%s (%"SC_FORMAT_LEN_SIZE_T"u)",
-		 sc_dump_hex(&val->card_id, card_id_len),
-		 card_id_len);
+	sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE, "card_id=%s (%zu)",
+			sc_dump_hex(&val->card_id, card_id_len), card_id_len);
 	priv->cuid = *val;
 	free(priv->cac_id);
 	priv->cac_id = malloc(card_id_len);
@@ -1426,13 +1406,13 @@ static int cac_parse_CCC(sc_card_t *card, cac_private_data_t *priv, const u8 *tl
 	for (; (tl < tl_end) && (val< val_end); val += len) {
 		/* get the tag and the length */
 		u8 tag;
-		r = sc_simpletlv_read_tag(&tl, tl_end - tl, &tag, &len);
+		r = sc_simpletlv_read_tag(&tl, tl_end - tl, &tag, &len, SC_SIMPLETLV_LITTLE_ENDIAN);
 		if (r != SC_SUCCESS && r != SC_ERROR_TLV_END_OF_CONTENTS) {
 			sc_log(card->ctx, "Failed to parse tag from buffer");
 			break;
 		}
 		if (val + len > val_end) {
-			sc_log(card->ctx, "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+			sc_log(card->ctx, "Invalid length %zu", len);
 			break;
 		}
 		switch (tag) {
@@ -1444,8 +1424,7 @@ static int cac_parse_CCC(sc_card_t *card, cac_private_data_t *priv, const u8 *tl
 			break;
 		case CAC_TAG_CC_VERSION_NUMBER:
 			if (len != 1) {
-				sc_log(card->ctx, "TAG: CC Version: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: CC Version: Invalid length %zu", len);
 				break;
 			}
 			/* ignore the version numbers for now */
@@ -1454,8 +1433,7 @@ static int cac_parse_CCC(sc_card_t *card, cac_private_data_t *priv, const u8 *tl
 			break;
 		case CAC_TAG_GRAMMAR_VERION_NUMBER:
 			if (len != 1) {
-				sc_log(card->ctx, "TAG: Grammar Version: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: Grammar Version: Invalid length %zu", len);
 				break;
 			}
 			/* ignore the version numbers for now */
@@ -1473,8 +1451,7 @@ static int cac_parse_CCC(sc_card_t *card, cac_private_data_t *priv, const u8 *tl
 		 */
 		case CAC_TAG_PKCS15:
 			if (len != 1) {
-				sc_log(card->ctx, "TAG: PKCS15: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: PKCS15: Invalid length %zu", len);
 				break;
 			}
 			/* TODO should verify that this is '0'. If it's not
@@ -1484,8 +1461,7 @@ static int cac_parse_CCC(sc_card_t *card, cac_private_data_t *priv, const u8 *tl
 			break;
 		case CAC_TAG_DATA_MODEL:
 			if (len != 1) {
-				sc_log(card->ctx, "TAG: Registered Data Model Number: "
-				    "Invalid length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: Registered Data Model Number: Invalid length %zu", len);
 				break;
 			}
 			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,"TAG: Registered Data Model Number (0x%02x)", *val);
@@ -1528,7 +1504,7 @@ static int cac_parse_CCC(sc_card_t *card, cac_private_data_t *priv, const u8 *tl
 static int cac_process_CCC(sc_card_t *card, cac_private_data_t *priv, int depth)
 {
 	u8 *tl = NULL, *val = NULL;
-	size_t tl_len, val_len;
+	size_t tl_len = 0, val_len = 0;
 	int r;
 
 	if (depth > CAC_MAX_CCC_DEPTH) {
@@ -1568,14 +1544,13 @@ static int cac_parse_ACA_service(sc_card_t *card, cac_private_data_t *priv,
 	for (; val < val_end; val += len) {
 		/* get the tag and the length */
 		u8 tag;
-		if (sc_simpletlv_read_tag(&val, val_end - val, &tag, &len) != SC_SUCCESS)
+		if (sc_simpletlv_read_tag(&val, val_end - val, &tag, &len, SC_SIMPLETLV_LITTLE_ENDIAN) != SC_SUCCESS)
 			break;
 
 		switch (tag) {
 		case CAC_TAG_APPLET_FAMILY:
 			if (len != 5) {
-				sc_log(card->ctx, "TAG: Applet Information: "
-				    "bad length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: Applet Information: bad length %zu", len);
 				break;
 			}
 			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
@@ -1586,8 +1561,7 @@ static int cac_parse_ACA_service(sc_card_t *card, cac_private_data_t *priv,
 			break;
 		case CAC_TAG_NUMBER_APPLETS:
 			if (len != 1) {
-				sc_log(card->ctx, "TAG: Num applets: "
-				    "bad length %"SC_FORMAT_LEN_SIZE_T"u", len);
+				sc_log(card->ctx, "TAG: Num applets: bad length %zu", len);
 				break;
 			}
 			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
@@ -1596,9 +1570,7 @@ static int cac_parse_ACA_service(sc_card_t *card, cac_private_data_t *priv,
 		case CAC_TAG_APPLET_ENTRY:
 			/* Make sure we match the outer length */
 			if (len < 3 || val[2] != len - 3) {
-				sc_log(card->ctx, "TAG: Applet Entry: "
-				    "bad length (%"SC_FORMAT_LEN_SIZE_T
-				    "u) or length of internal buffer", len);
+				sc_log(card->ctx, "TAG: Applet Entry: bad length (%zu) or length of internal buffer", len);
 				break;
 			}
 			sc_debug_hex(card->ctx, SC_LOG_DEBUG_VERBOSE,
@@ -1831,9 +1803,6 @@ static int cac_match_card(sc_card_t *card)
 {
 	int r;
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	/* Since we send an APDU, the card's logout function may be called...
-	 * however it may be in dirty memory */
-	card->ops->logout = NULL;
 
 	r = cac_find_and_initialize(card, 0);
 	return (r == SC_SUCCESS); /* never match */
@@ -1862,7 +1831,13 @@ static int cac_init(sc_card_t *card)
 	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 }
 
-static int cac_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data, int *tries_left)
+static int cac_logout(sc_card_t *card)
+{
+	int index;
+	return cac_find_first_pki_applet(card, &index);
+}
+
+static int cac_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data)
 {
 	/* CAC, like PIV needs Extra validation of (new) PIN during
 	 * a PIN change request, to ensure it's not outside the
@@ -1875,7 +1850,7 @@ static int cac_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data, int *tries
 	int rv;
 
 	if (data->cmd == SC_PIN_CMD_CHANGE) {
-		int i = 0;
+		size_t i = 0;
 		if (data->pin2.len < 6) {
 			return SC_ERROR_INVALID_PIN_LENGTH;
 		}
@@ -1898,7 +1873,7 @@ static int cac_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data, int *tries
 		}
 	}
 
-	rv = iso_drv->ops->pin_cmd(card, data, tries_left);
+	rv = iso_drv->ops->pin_cmd(card, data);
 
 	data->apdu = NULL;
 	return rv;
@@ -1933,6 +1908,7 @@ static struct sc_card_driver * sc_get_driver(void)
 	cac_ops.decipher =  cac_decipher;
 	cac_ops.card_ctl = cac_card_ctl;
 	cac_ops.pin_cmd = cac_pin_cmd;
+	cac_ops.logout = cac_logout;
 
 	return &cac_drv;
 }

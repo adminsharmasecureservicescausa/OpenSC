@@ -1,4 +1,4 @@
-/* Copyright (C) 2001, 2002  Juha Yrjölä <juha.yrjola@iki.fi> 
+/* Copyright (C) 2001, 2002  Juha Yrjölä <juha.yrjola@iki.fi>
  * All rights reserved.
  *
  * PKCS#15 PIN code test
@@ -8,7 +8,6 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <assert.h>
 
 #include "libopensc/opensc.h"
 #include "libopensc/pkcs15.h"
@@ -24,7 +23,8 @@ void sc_test_print_card(const sc_pkcs15_card_t *mycard)
 	};
 	int i, count = 0;
 
-	assert(mycard != NULL);
+	if (mycard == NULL)
+		return;
 	printf("PKCS#15 Card [%s]:\n", mycard->tokeninfo->label);
 	printf("\tVersion        : %d\n", mycard->tokeninfo->version);
 	printf("\tSerial number  : %s\n", mycard->tokeninfo->serial_number);
@@ -128,7 +128,7 @@ static void print_prkey(const struct sc_pkcs15_object *obj)
 		}
 	printf("\n");
 	if (obj->type == SC_PKCS15_TYPE_PRKEY_RSA)
-		printf("\tModLength   : %lu\n", 
+		printf("\tModLength   : %lu\n",
 			(unsigned long) prkey->modulus_length);
 	printf("\tKey ref     : %d\n", prkey->key_reference);
 	printf("\tNative      : %s\n", prkey->native ? "yes" : "no");

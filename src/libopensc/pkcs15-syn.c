@@ -16,17 +16,16 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <assert.h>
 
 #include "common/libscdl.h"
 #include "internal.h"
@@ -35,11 +34,11 @@
 #include "pkcs15-syn.h"
 #include "pkcs15-emulator-filter.h"
 
+// clang-format off
 struct sc_pkcs15_emulator_handler builtin_emulators[] = {
 	{ "openpgp",	sc_pkcs15emu_openpgp_init_ex	},
 	{ "starcert",	sc_pkcs15emu_starcert_init_ex	},
 	{ "tcos",	sc_pkcs15emu_tcos_init_ex	},
-	{ "esteid",	sc_pkcs15emu_esteid_init_ex	},
 	{ "itacns",	sc_pkcs15emu_itacns_init_ex	},
 	{ "PIV-II",     sc_pkcs15emu_piv_init_ex	},
 	{ "cac",        sc_pkcs15emu_cac_init_ex	},
@@ -51,25 +50,32 @@ struct sc_pkcs15_emulator_handler builtin_emulators[] = {
 	{ "sc-hsm",	sc_pkcs15emu_sc_hsm_init_ex	},
 	{ "dnie",       sc_pkcs15emu_dnie_init_ex	},
 	{ "gids",       sc_pkcs15emu_gids_init_ex	},
+	{ "cedulauy",	sc_pkcs15emu_cedulauy_init_ex	},
 	{ "iasecc",	sc_pkcs15emu_iasecc_init_ex	},
 	{ "jpki",	sc_pkcs15emu_jpki_init_ex	},
 	{ "coolkey",    sc_pkcs15emu_coolkey_init_ex	},
 	{ "din66291",   sc_pkcs15emu_din_66291_init_ex	},
 	{ "esteid2018", sc_pkcs15emu_esteid2018_init_ex	},
+	{ "esteid2025", sc_pkcs15emu_esteid2025_init_ex	},
+	{ "skeid",      sc_pkcs15emu_skeid_init_ex      },
 	{ "cardos",     sc_pkcs15emu_cardos_init_ex	},
 	{ "nqapplet",   sc_pkcs15emu_nqapplet_init_ex },
 	{ "esign",      sc_pkcs15emu_starcos_esign_init_ex },
+	{ "eOI",        sc_pkcs15emu_eoi_init_ex },
+	{ "chipdoc-it", sc_pkcs15emu_chipdocit_init_ex },
+	{ "dtrust",     sc_pkcs15emu_dtrust_init_ex },
+	{ "lteid",      sc_pkcs15emu_lteid_init_ex },
+	{ "srbeid",     sc_pkcs15emu_srbeid_init_ex },
 	{ NULL, NULL }
 };
 
 struct sc_pkcs15_emulator_handler old_emulators[] = {
-	{ "westcos",	sc_pkcs15emu_westcos_init_ex	},
-	{ "gemsafeGPK",	sc_pkcs15emu_gemsafeGPK_init_ex	},
 	{ "atrust-acos",sc_pkcs15emu_atrust_acos_init_ex},
 	{ "actalis",	sc_pkcs15emu_actalis_init_ex	},
 	{ "tccardos",	sc_pkcs15emu_tccardos_init_ex	},
 	{ NULL, NULL }
-};	
+};
+// clang-format on
 
 static int parse_emu_block(sc_pkcs15_card_t *, struct sc_aid *, scconf_block *);
 static sc_pkcs15_df_t * sc_pkcs15emu_get_df(sc_pkcs15_card_t *p15card,
@@ -83,7 +89,6 @@ static const char *exfunc_name  = "sc_pkcs15_init_func_ex";
 int sc_pkcs15_is_emulation_only(sc_card_t *card)
 {
 	switch (card->type) {
-		case SC_CARD_TYPE_MCRD_ESTEID_V30:
 		case SC_CARD_TYPE_GEMSAFEV1_PTEID:
 		case SC_CARD_TYPE_OPENPGP_V1:
 		case SC_CARD_TYPE_OPENPGP_V2:
@@ -103,13 +108,37 @@ int sc_pkcs15_is_emulation_only(sc_card_t *card)
 		case SC_CARD_TYPE_PIV_II_HIST:
 		case SC_CARD_TYPE_PIV_II_NEO:
 		case SC_CARD_TYPE_PIV_II_YUBIKEY4:
+		case SC_CARD_TYPE_PIV_II_SWISSBIT:
 		case SC_CARD_TYPE_ESTEID_2018:
+		case SC_CARD_TYPE_ESTEID_2018_V2_2025:
+		case SC_CARD_TYPE_LATEID_2018:
+		case SC_CARD_TYPE_LATEID_2018_V2_2025:
+		case SC_CARD_TYPE_ESTEID_2025:
+		case SC_CARD_TYPE_FINEID_2022:
+		case SC_CARD_TYPE_FINEID_2025:
 		case SC_CARD_TYPE_CARDOS_V5_0:
 		case SC_CARD_TYPE_CARDOS_V5_3:
 		case SC_CARD_TYPE_NQ_APPLET:
+		case SC_CARD_TYPE_NQ_APPLET_RFID:
 		case SC_CARD_TYPE_STARCOS_V3_4_ESIGN:
 		case SC_CARD_TYPE_STARCOS_V3_5_ESIGN:
-
+		case SC_CARD_TYPE_SKEID_V3:
+		case SC_CARD_TYPE_EOI:
+		case SC_CARD_TYPE_EOI_CONTACTLESS:
+		case SC_CARD_TYPE_CHIPDOC_IT:
+		case SC_CARD_TYPE_DTRUST_V4_1_STD:
+		case SC_CARD_TYPE_DTRUST_V4_4_STD:
+		case SC_CARD_TYPE_DTRUST_V4_1_MULTI:
+		case SC_CARD_TYPE_DTRUST_V4_1_M100:
+		case SC_CARD_TYPE_DTRUST_V4_4_MULTI:
+		case SC_CARD_TYPE_DTRUST_V5_1_STD:
+		case SC_CARD_TYPE_DTRUST_V5_4_STD:
+		case SC_CARD_TYPE_DTRUST_V5_1_MULTI:
+		case SC_CARD_TYPE_DTRUST_V5_1_M100:
+		case SC_CARD_TYPE_DTRUST_V5_4_MULTI:
+		case SC_CARD_TYPE_LTEID:
+		case SC_CARD_TYPE_CEDULAUY:
+		case SC_CARD_TYPE_CEDULAUY_CONTACTLESS:
 			return 1;
 		default:
 			return 0;
@@ -330,7 +359,8 @@ static sc_pkcs15_df_t * sc_pkcs15emu_get_df(sc_pkcs15_card_t *p15card,
 			}
 		}
 
-		assert(created == 0);
+		if (created != 0)
+			return NULL;
 
 		file = sc_file_new();
 		if (!file)
@@ -520,6 +550,26 @@ int sc_pkcs15emu_object_add(sc_pkcs15_card_t *p15card, unsigned int type,
 	obj->df = sc_pkcs15emu_get_df(p15card, df_type);
 	sc_pkcs15_add_object(p15card, obj);
 
+	/* release memory ownership of buffers that are now contained in `p15card` */
+	switch (type & SC_PKCS15_TYPE_CLASS_MASK) {
+	default:
+		/* `data`'s members copied by value, no buffer to release */
+		break;
+	case SC_PKCS15_TYPE_PRKEY:
+		((struct sc_pkcs15_prkey_info *)data)->subject.value = NULL;
+		break;
+	case SC_PKCS15_TYPE_PUBKEY:
+		((struct sc_pkcs15_pubkey_info *)data)->subject.value = NULL;
+		((struct sc_pkcs15_pubkey_info *)data)->direct.raw.value = NULL;
+		((struct sc_pkcs15_pubkey_info *)data)->direct.spki.value = NULL;
+		break;
+	case SC_PKCS15_TYPE_CERT:
+		((struct sc_pkcs15_cert_info *)data)->value.value = NULL;
+		break;
+	case SC_PKCS15_TYPE_DATA_OBJECT:
+		((struct sc_pkcs15_data_info *)data)->data.value = NULL;
+		break;
+	}
+
 	LOG_FUNC_RETURN(p15card->card->ctx, SC_SUCCESS);
 }
-

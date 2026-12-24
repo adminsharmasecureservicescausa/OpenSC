@@ -21,16 +21,18 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
+#include <assert.h>
 #include <ctype.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,15 +44,6 @@
 
 #include <sys/types.h>
 
-#ifdef ENABLE_OPENSSL
-	/* openssl only needed for card administration */
-#include <openssl/evp.h>
-#include <openssl/bio.h>
-#include <openssl/pem.h>
-#include <openssl/rand.h>
-#include <openssl/rsa.h>
-#endif /* ENABLE_OPENSSL */
-
 #include "internal.h"
 #include "asn1.h"
 #include "cardctl.h"
@@ -61,7 +54,12 @@
 #include "gp.h"
 #include "../pkcs11/pkcs11.h"
 
-
+#ifdef _MSC_VER
+#define PACKED
+#pragma pack(push,1)
+#elif defined(__GNUC__)
+#define PACKED __attribute__ ((__packed__))
+#endif
 
 #define COOLKEY_MAX_SIZE 4096		/* arbitrary, just needs to be 'large enough' */
 
@@ -190,7 +188,7 @@ typedef struct coolkey_decompressed_header {
 	u8 object_count[2];
 	u8 token_name_length;
 	u8 token_name[255];      /* arbitrary size up to token_name_length */
-} coolkey_decompressed_header_t;
+} PACKED coolkey_decompressed_header_t;
 
 /*
  * header for an object. There are 2 types of object headers, v1 and v0.
@@ -238,6 +236,13 @@ typedef struct coolkey_attribute_header {
 	/* optional attribute data, or attribute len+data, depending on the value of data_type */
 } coolkey_attribute_header_t;
 
+#ifdef _MSC_VER
+#undef PACKED
+#pragma pack(pop)
+#elif defined(__GNUC__)
+#undef PACKED
+#endif
+
 /* values for attribute_data_type */
 #define COOLKEY_ATTR_TYPE_STRING      0
 #define COOLKEY_ATTR_TYPE_INTEGER     1
@@ -249,26 +254,26 @@ typedef struct coolkey_attribute_header {
  * Definitions:
  *
 struct coolkey_fixed_attributes_values {
-	uint32_t  cka_id:4;
-	uint32_t  cka_class:3;
-	uint32_t  cka_token:1;
-	uint32_t  cka_private:1;
-	uint32_t  cka_modifiable:1;
-	uint32_t  cka_derive:1;
-	uint32_t  cka_local:1;
-	uint32_t  cka_encrypt:1;
-	uint32_t  cka_decrypt:1;
-	uint32_t  cka_wrap:1;
-	uint32_t  cka_unwrap:1;
-	uint32_t  cka_sign:1;
-	uint32_t  cka_sign_recover:1;
-	uint32_t  cka_verify:1;
-	uint32_t  cka_verify_recover:1;
-	uint32_t  cka_sensitive:1;
-	uint32_t  cka_always_sensitive:1;
-	uint32_t  cka_extractable:1;
-	uint32_t  cka_never_extractable:1;
-	uint32_t  reserved:8;
+	unsigned int  cka_id:4;
+	unsigned int  cka_class:3;
+	unsigned int  cka_token:1;
+	unsigned int  cka_private:1;
+	unsigned int  cka_modifiable:1;
+	unsigned int  cka_derive:1;
+	unsigned int  cka_local:1;
+	unsigned int  cka_encrypt:1;
+	unsigned int  cka_decrypt:1;
+	unsigned int  cka_wrap:1;
+	unsigned int  cka_unwrap:1;
+	unsigned int  cka_sign:1;
+	unsigned int  cka_sign_recover:1;
+	unsigned int  cka_verify:1;
+	unsigned int  cka_verify_recover:1;
+	unsigned int  cka_sensitive:1;
+	unsigned int  cka_always_sensitive:1;
+	unsigned int  cka_extractable:1;
+	unsigned int  cka_never_extractable:1;
+	unsigned int  reserved:8;
 };
 
  *  cka_class is used to determine which booleans are valid. Any attributes in the full attribute list
@@ -472,7 +477,8 @@ coolkey_v0_get_attribute_count(const u8 *obj, size_t buf_len)
 		 * 	If the assert is true, you can easily see that the loop
 		 * 	will eventually break with len == 0, even if attribute_data_len
 		 * 	was invalid */
-		assert(len <= buf_len);
+		if (len > buf_len)
+			return SC_ERROR_INTERNAL;
 		count++;
 		attr += len;
 		buf_len -= len;
@@ -707,7 +713,7 @@ coolkey_v1_get_object_length(u8 *obj, size_t buf_len)
 
 	len = sizeof(coolkey_combined_object_header_t);
 	if (buf_len <= len) {
-		return buf_len;
+		return (int)buf_len;
 	}
 	attribute_count = bebytes2ushort(object_head->attribute_count);
 	buf_len -= len;
@@ -719,7 +725,7 @@ coolkey_v1_get_object_length(u8 *obj, size_t buf_len)
 		current_attribute += attribute_len;
 		buf_len -= attribute_len;
 	}
-	return len;
+	return (int)len;
 }
 
 /*
@@ -741,7 +747,7 @@ typedef struct coolkey_private_data {
 	sc_cardctl_coolkey_object_t *obj;	/* pointer to the current selected object */
 	list_t objects_list;			/* list of objects on the token */
 	unsigned short key_id;			/* key id set by select */
-	int	algorithm;			/* saved from set_security_env */
+	unsigned long algorithm;			/* saved from set_security_env */
 	int operation;				/* saved from set_security_env */
 } coolkey_private_data_t;
 
@@ -869,7 +875,7 @@ coolkey_number_of_error_codes = sizeof(coolkey_error_codes)/sizeof(coolkey_error
 
 static int coolkey_check_sw(sc_card_t *card, unsigned int sw1, unsigned int sw2)
 {
-	sc_log(card->ctx, 
+	sc_log(card->ctx,
 		"sw1 = 0x%02x, sw2 = 0x%02x\n", sw1, sw2);
 
 	if (sw1 == 0x90 && sw2 == 0x00)
@@ -916,10 +922,8 @@ static int coolkey_apdu_io(sc_card_t *card, int cla, int ins, int p1, int p2,
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
-	sc_log(card->ctx, 
-		 "%02x %02x %02x %"SC_FORMAT_LEN_SIZE_T"u : %"SC_FORMAT_LEN_SIZE_T"u %"SC_FORMAT_LEN_SIZE_T"u\n",
-		 ins, p1, p2, sendbuflen, card->max_send_size,
-		 card->max_recv_size);
+	sc_log(card->ctx, "%02x %02x %02x %zu : %zu %zu",
+			ins, p1, p2, sendbuflen, card->max_send_size, card->max_recv_size);
 
 	rbuf = rbufinitbuf;
 	rbuflen = sizeof(rbufinitbuf);
@@ -981,16 +985,14 @@ static int coolkey_apdu_io(sc_card_t *card, int cla, int ins, int p1, int p2,
 		 apdu.resplen = 0;
 	}
 
-	sc_log(card->ctx, 
-		 "calling sc_transmit_apdu flags=%lx le=%"SC_FORMAT_LEN_SIZE_T"u, resplen=%"SC_FORMAT_LEN_SIZE_T"u, resp=%p",
-		 apdu.flags, apdu.le, apdu.resplen, apdu.resp);
+	sc_log(card->ctx, "calling sc_transmit_apdu flags=%lx le=%zu, resplen=%zu, resp=%p",
+			apdu.flags, apdu.le, apdu.resplen, apdu.resp);
 
 	/* with new adpu.c and chaining, this actually reads the whole object */
 	r = sc_transmit_apdu(card, &apdu);
 
-	sc_log(card->ctx, 
-		 "result r=%d apdu.resplen=%"SC_FORMAT_LEN_SIZE_T"u sw1=%02x sw2=%02x",
-		 r, apdu.resplen, apdu.sw1, apdu.sw2);
+	sc_log(card->ctx, "result r=%d apdu.resplen=%zu sw1=%02x sw2=%02x",
+			r, apdu.resplen, apdu.sw1, apdu.sw2);
 
 	if (r < 0) {
 		sc_log(card->ctx, "Transmit failed");
@@ -1012,7 +1014,7 @@ static int coolkey_apdu_io(sc_card_t *card, int cla, int ins, int p1, int p2,
 			memcpy(*recvbuf, rbuf, apdu.resplen);
 		}
 		*recvbuflen =  apdu.resplen;
-		r = *recvbuflen;
+		r = (int)*recvbuflen;
 	}
 
 err:
@@ -1124,7 +1126,7 @@ static int coolkey_read_object(sc_card_t *card, unsigned long object_id, size_t 
 		left -= len;
 	} while (left != 0);
 
-	return out_len;
+	return (int)out_len;
 
 fail:
 	LOG_FUNC_RETURN(card->ctx, r);
@@ -1141,6 +1143,9 @@ static int coolkey_write_object(sc_card_t *card, unsigned long object_id,
 	size_t left = buf_len;
 	int r;
 	size_t max_operation_len;
+
+	if (card->max_send_size < sizeof(coolkey_read_object_param_t) + nonce_size)
+		return SC_ERROR_INVALID_ARGUMENTS;
 
 	/* set limit for the card's maximum send size and short write */
 	max_operation_len = MIN(COOLKEY_MAX_CHUNK_SIZE, (card->max_send_size - sizeof(coolkey_read_object_param_t) - nonce_size));
@@ -1162,7 +1167,7 @@ static int coolkey_write_object(sc_card_t *card, unsigned long object_id,
 		left -= operation_len;
 	} while (left != 0);
 
-	return buf_len - left;
+	return (int)(buf_len - left);
 
 fail:
 	return r;
@@ -1175,10 +1180,11 @@ fail:
  * translate the objects into their PKCS #15 equivalent data structures.
  */
 static int coolkey_read_binary(sc_card_t *card, unsigned int idx,
-		u8 *buf, size_t count, unsigned long flags)
+		u8 *buf, size_t count, unsigned long *flags)
 {
 	coolkey_private_data_t * priv = COOLKEY_DATA(card);
-	int r = 0, len;
+	int r = 0;
+	size_t len;
 	u8 *data = NULL;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
@@ -1188,17 +1194,13 @@ static int coolkey_read_binary(sc_card_t *card, unsigned int idx,
 
 	/* if we've already read the data, just return it */
 	if (priv->obj->data) {
-		sc_log(card->ctx, 
-			 "returning cached value idx=%u count=%"SC_FORMAT_LEN_SIZE_T"u",
-			 idx, count);
+		sc_log(card->ctx, "returning cached value idx=%u count=%zu", idx, count);
 		len = MIN(count, priv->obj->length-idx);
 		memcpy(buf, &priv->obj->data[idx], len);
-		LOG_FUNC_RETURN(card->ctx, len);
+		LOG_FUNC_RETURN(card->ctx, (int)len);
 	}
 
-	sc_log(card->ctx, 
-		 "clearing cache idx=%u count=%"SC_FORMAT_LEN_SIZE_T"u",
-		 idx, count);
+	sc_log(card->ctx, "clearing cache idx=%u count=%zu", idx, count);
 
 	data = malloc(priv->obj->length);
 	if (data == NULL) {
@@ -1218,12 +1220,21 @@ static int coolkey_read_binary(sc_card_t *card, unsigned int idx,
 
 
 	/* OK we've read the data, now copy the required portion out to the callers buffer */
-	len = MIN(count, priv->obj->length-idx);
-	memcpy(buf, &data[idx], len);
-	r = len;
-	/* cache the data in the object */
-	priv->obj->data=data;
+	/* cache the data in the object before the bounds check, so an out of range offset
+	 * does not throw away what we just read off the card */
+	priv->obj->data = data;
 	data = NULL;
+
+	/* the offset was checked against the length the object list advertised, which the
+	 * applet is free to undercut */
+	if (idx > priv->obj->length) {
+		r = SC_ERROR_FILE_END_REACHED;
+		goto done;
+	}
+	len = MIN(count, priv->obj->length-idx);
+	if (len)
+		memcpy(buf, &priv->obj->data[idx], len);
+	r = (int)len;
 
 done:
 	if (data)
@@ -1442,7 +1453,7 @@ coolkey_find_attribute(sc_card_t *card, sc_cardctl_coolkey_attribute_t *attribut
 	}
 
 	/* should be a static assert so we catch this at compile time */
-	assert(sizeof(coolkey_object_header_t) >= sizeof(coolkey_v0_object_header_t));
+	static_assert(sizeof(coolkey_object_header_t) >= sizeof(coolkey_v0_object_header_t), "internal error");
 	/* make sure we have enough of the object to read the record_type */
 	if (buf_len <= sizeof(coolkey_v0_object_header_t)) {
 		return SC_ERROR_CORRUPTED_DATA;
@@ -1631,11 +1642,9 @@ static int coolkey_set_security_env(sc_card_t *card, const sc_security_env_t *en
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
-	sc_log(card->ctx, 
-		 "flags=%08lx op=%d alg=%d algf=%08x algr=%08x kr0=%02x, krfl=%"SC_FORMAT_LEN_SIZE_T"u\n",
-		 env->flags, env->operation, env->algorithm,
-		 env->algorithm_flags, env->algorithm_ref, env->key_ref[0],
-		 env->key_ref_len);
+	sc_log(card->ctx, "flags=%08lx op=%d alg=%lu algf=%08lx algr=%08lx kr0=%02x, krfl=%zu",
+			env->flags, env->operation, env->algorithm, env->algorithm_flags, env->algorithm_ref,
+			env->key_ref[0], env->key_ref_len);
 
 	if ((env->algorithm != SC_ALGORITHM_RSA) && (env->algorithm != SC_ALGORITHM_EC)) {
 		 r = SC_ERROR_NO_CARD_SUPPORT;
@@ -1684,11 +1693,16 @@ static int coolkey_rsa_op(sc_card_t *card, const u8 * data, size_t datalen,
 	u8 key_number;
 	size_t params_len;
 	u8 buf[MAX_COMPUTE_BUF + 2];
+	size_t buf_len;
 	u8 *buf_out;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	sc_log(card->ctx, "datalen=%"SC_FORMAT_LEN_SIZE_T"u outlen=%"SC_FORMAT_LEN_SIZE_T"u\n",
-		datalen, max_out_len);
+	sc_log(card->ctx, "datalen=%zu outlen=%zu\n", datalen, max_out_len);
+
+	if (datalen > 0xFFFF) {
+		r = SC_ERROR_INVALID_ARGUMENTS;
+		goto done;
+	}
 
 	if (priv->key_id > 0xff) {
 		r = SC_ERROR_NO_DEFAULT_KEY;
@@ -1724,8 +1738,6 @@ static int coolkey_rsa_op(sc_card_t *card, const u8 * data, size_t datalen,
 		ushort2bebytes(params.init.buf_len, 0);
 	} else {
 		/* The data fits in APDU. Copy it to the params object */
-		size_t buf_len;
-
 		params.init.location = COOLKEY_CRYPT_LOCATION_APDU;
 
 		params_len = sizeof(params.init) + datalen;
@@ -1745,6 +1757,7 @@ static int coolkey_rsa_op(sc_card_t *card, const u8 * data, size_t datalen,
 	if (r < 0) {
 		goto done;
 	}
+	buf_len = crypt_out_len_p;
 
 	if (datalen > MAX_COMPUTE_BUF) {
 		u8 len_buf[2];
@@ -1757,23 +1770,35 @@ static int coolkey_rsa_op(sc_card_t *card, const u8 * data, size_t datalen,
 		}
 
 		out_length = bebytes2ushort(len_buf);
-		out_length = MIN(out_length,max_out_len);
+		if (out_length > max_out_len) {
+			r = SC_ERROR_BUFFER_TOO_SMALL;
+			goto done;
+		}
 
 		r = coolkey_read_object(card, COOLKEY_DL_OBJECT_ID, sizeof(len_buf), out, out_length,
 					priv->nonce, sizeof(priv->nonce));
 
 	} else {
-		size_t out_length = bebytes2ushort(buf);
-		if (out_length > sizeof buf - 2) {
+		size_t out_length;
+		if (buf_len < 2) {
 			r = SC_ERROR_WRONG_LENGTH;
 			goto done;
 		}
-		out_length = MIN(out_length, max_out_len);
+		out_length = bebytes2ushort(buf);
+		if (out_length > (buf_len - 2)) {
+			r = SC_ERROR_WRONG_LENGTH;
+			goto done;
+		}
+		if (out_length > max_out_len) {
+			r = SC_ERROR_BUFFER_TOO_SMALL;
+			goto done;
+		}
 		memcpy(out, buf + 2, out_length);
-		r = out_length;
+		r = (int)out_length;
 	}
 
 done:
+	sc_mem_clear(buf, sizeof(buf));
 	return r;
 }
 
@@ -1792,9 +1817,12 @@ static int coolkey_ecc_op(sc_card_t *card,
 	u8 key_number;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	sc_log(card->ctx, 
-		 "datalen=%"SC_FORMAT_LEN_SIZE_T"u outlen=%"SC_FORMAT_LEN_SIZE_T"u\n",
-		 datalen, outlen);
+	sc_log(card->ctx, "datalen=%zu outlen=%zu\n", datalen, outlen);
+
+	if (data == NULL || out == NULL || datalen > sizeof(params.buf)) {
+		r = SC_ERROR_INVALID_ARGUMENTS;
+		goto done;
+	}
 
 	crypt_in = data;
 	crypt_in_len = datalen;
@@ -1846,6 +1874,9 @@ static int coolkey_compute_crypt(sc_card_t *card,
 	int r;
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
+	if (data == NULL || out == NULL || priv == NULL)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	switch (priv->algorithm) {
 	case SC_ALGORITHM_RSA:
 		r = coolkey_rsa_op(card, data, datalen, out, outlen);
@@ -1892,12 +1923,17 @@ static int coolkey_select_file(sc_card_t *card, const sc_path_t *in_path, sc_fil
 {
 	int r;
 	struct sc_file *file = NULL;
-	coolkey_private_data_t * priv = COOLKEY_DATA(card);
+	coolkey_private_data_t *priv;
 	unsigned long object_id;
 
-	assert(card != NULL && in_path != NULL);
+	if (card == NULL || in_path == NULL)
+		return SC_ERROR_INTERNAL;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
+
+	priv = COOLKEY_DATA(card);
+	if (priv == NULL)
+		return SC_ERROR_INTERNAL;
 
 	if (in_path->len != 4) {
 		return SC_ERROR_OBJECT_NOT_FOUND;
@@ -1939,6 +1975,7 @@ static int coolkey_finish(sc_card_t *card)
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 	if (priv) {
 		coolkey_free_private_data(priv);
+		card->drv_data = NULL;
 	}
 	return SC_SUCCESS;
 }
@@ -1991,7 +2028,7 @@ coolkey_process_combined_object(sc_card_t *card, coolkey_private_data_t *priv, u
 	unsigned short compressed_offset;
 	unsigned short compressed_length;
 	unsigned short compressed_type;
-	unsigned short object_offset;
+	size_t object_offset;
 	unsigned short object_count;
 	coolkey_decompressed_header_t *decompressed_header;
 	u8 *decompressed_object = NULL;
@@ -2031,7 +2068,8 @@ coolkey_process_combined_object(sc_card_t *card, coolkey_private_data_t *priv, u
 	decompressed_header = (coolkey_decompressed_header_t *)decompressed_object;
 
 	if (decompressed_object_len < sizeof(coolkey_decompressed_header_t)) {
-		return SC_ERROR_CORRUPTED_DATA;
+		r = SC_ERROR_CORRUPTED_DATA;
+		goto done;
 	}
 	object_offset = bebytes2ushort(decompressed_header->object_offset);
 	object_count = bebytes2ushort(decompressed_header->object_count);
@@ -2043,13 +2081,13 @@ coolkey_process_combined_object(sc_card_t *card, coolkey_private_data_t *priv, u
 	 */
 	/* make sure token_name doesn't overrun the buffer */
 	if (decompressed_header->token_name_length +
-		offsetof(coolkey_decompressed_header_t,token_name) > decompressed_object_len) {
+		offsetof(coolkey_decompressed_header_t, token_name) > decompressed_object_len) {
 		r = SC_ERROR_CORRUPTED_DATA;
 		goto done;
 	}
 	/* make sure it doesn't overlap the object space */
 	if (decompressed_header->token_name_length +
-		offsetof(coolkey_decompressed_header_t,token_name) > object_offset) {
+		offsetof(coolkey_decompressed_header_t, token_name) > object_offset) {
 		r = SC_ERROR_CORRUPTED_DATA;
 		goto done;
 	}
@@ -2066,6 +2104,10 @@ coolkey_process_combined_object(sc_card_t *card, coolkey_private_data_t *priv, u
 	priv->token_name[decompressed_header->token_name_length] = '\0';
 	priv->token_name_length = decompressed_header->token_name_length;
 
+	if (object_count > decompressed_object_len / sizeof(coolkey_combined_object_header_t)) {
+		r = SC_ERROR_CORRUPTED_DATA;
+		goto done;
+	}
 
 	for (i=0; i < object_count; i++) {
 		u8 *current_object = NULL;
@@ -2074,7 +2116,8 @@ coolkey_process_combined_object(sc_card_t *card, coolkey_private_data_t *priv, u
 		int current_object_len;
 
 		/* Can we read the object header at all? */
-		if ((object_offset + sizeof(coolkey_combined_object_header_t)) > decompressed_object_len) {
+		if (decompressed_object_len < sizeof(coolkey_combined_object_header_t) ||
+		    object_offset > decompressed_object_len - sizeof(coolkey_combined_object_header_t)) {
 			r = SC_ERROR_CORRUPTED_DATA;
 			goto done;
 		}
@@ -2090,7 +2133,7 @@ coolkey_process_combined_object(sc_card_t *card, coolkey_private_data_t *priv, u
 		if (r < 0) {
 			goto done;
 		}
-		if ((size_t)r + object_offset > decompressed_object_len) {
+		if ((size_t)r > decompressed_object_len - object_offset) {
 			r = SC_ERROR_CORRUPTED_DATA;
 			goto done;
 		}
@@ -2264,9 +2307,6 @@ static int coolkey_match_card(sc_card_t *card)
 	int r;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
-	/* Since we send an APDU, the card's logout function may be called...
-	 * however it may be in dirty memory */
-	card->ops->logout = NULL;
 
 	r = coolkey_select_applet(card);
 	if (r == SC_SUCCESS) {
@@ -2332,7 +2372,7 @@ static int coolkey_init(sc_card_t *card)
 
 
 static int
-coolkey_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data, int *tries_left)
+coolkey_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data)
 {
 	int r;
 	coolkey_private_data_t * priv = COOLKEY_DATA(card);
@@ -2354,9 +2394,6 @@ coolkey_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data, int *tries_left)
 			 * instead, coolkey slows down the login command exponentially
 			 */
 			data->pin1.tries_left = 0xf;
-		}
-		if (tries_left) {
-			*tries_left = data->pin1.tries_left;
 		}
 		r = SC_SUCCESS;
 		break;

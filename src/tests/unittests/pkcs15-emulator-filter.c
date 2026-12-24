@@ -28,17 +28,18 @@ int func(sc_pkcs15_card_t *card, struct sc_aid *aid) {
 	return SC_SUCCESS;
 }
 
+// clang-format off
 struct sc_pkcs15_emulator_handler builtin[] = {
 	{ "openpgp",	&func },
 	{ "starcert",	&func },
 	{ NULL,	NULL }
 };
 struct sc_pkcs15_emulator_handler old[] = {
-	{ "westcos",	&func },
 	{ "cardos",		&func },
 	{ "jcop",		&func },
 	{ NULL, NULL }
 };
+// clang-format on
 
 /* add_emul */
 static void torture_null_add_emul(void **state)
@@ -213,7 +214,6 @@ static void torture_one_to_full_add_emul_list(void **state)
 	assert_int_equal(rv, SC_ERROR_TOO_MANY_OBJECTS);
 	assert_ptr_equal(filtered_emulators.list_of_handlers[SC_MAX_PKCS15_EMULATORS - 1], &old[0]);
 	assert_int_equal(filtered_emulators.ccount, SC_MAX_PKCS15_EMULATORS);
-	assert_ptr_not_equal(filtered_emulators.list_of_handlers[SC_MAX_PKCS15_EMULATORS], &old[0]);
 }
 
 static void torture_overfilled_add_emul_list(void **state)
@@ -288,6 +288,7 @@ static void torture_internal_name(void **state)
 	assert_int_equal(rv, SC_SUCCESS);
 	assert_ptr_equal(&builtin[0], filtered_emulators.list_of_handlers[0]);
 	assert_null(filtered_emulators.list_of_handlers[1]);
+	free(list.data);
 }
 
 static void torture_old_name(void **state)
@@ -301,6 +302,7 @@ static void torture_old_name(void **state)
 	assert_int_equal(rv, SC_SUCCESS);
 	assert_ptr_equal(&old[0], filtered_emulators.list_of_handlers[0]);
 	assert_null(filtered_emulators.list_of_handlers[1]);
+	free(list.data);
 }
 
 static void torture_internal_and_name(void **state)
@@ -316,7 +318,7 @@ static void torture_internal_and_name(void **state)
 	for (i = 0; builtin[i].name; i++) {
 		assert_ptr_equal(&builtin[i], filtered_emulators.list_of_handlers[i]);
 	}
-	assert_ptr_equal(&old[1], filtered_emulators.list_of_handlers[i]);
+	assert_ptr_equal(&old[0], filtered_emulators.list_of_handlers[i]);
 	assert_null(filtered_emulators.list_of_handlers[i + 1]);
 }
 
@@ -338,7 +340,7 @@ static void torture_name_and_internal(void **state)
 static void torture_internal_and_nonexisting(void **state)
 {
 	struct _sc_pkcs15_emulators filtered_emulators;
-	int i, rv;;
+	int i, rv;
 	scconf_list list2 =  { NULL, "non" };
 	scconf_list list1 =  { &list2, "internal" };
 	filtered_emulators.ccount = 0;
@@ -434,6 +436,7 @@ static void torture_one_to_full2_set_emul(void **state)
 	assert_ptr_equal(filtered_emulators.list_of_handlers[SC_MAX_PKCS15_EMULATORS - 1], &old[1]);
 	assert_null(filtered_emulators.list_of_handlers[SC_MAX_PKCS15_EMULATORS]);
 	assert_int_equal(filtered_emulators.ccount, SC_MAX_PKCS15_EMULATORS);
+	free(list1.data);
 }
 
 static void torture_overfilled_set_emul(void **state)
@@ -448,6 +451,7 @@ static void torture_overfilled_set_emul(void **state)
 
 	rv = set_emulators(NULL, &filtered_emulators, &list1, builtin, old);
 	assert_int_equal(rv, SC_ERROR_INVALID_ARGUMENTS);
+	free(list1.data);
 }
 
 int main(void)

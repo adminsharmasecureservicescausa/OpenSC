@@ -1,3 +1,4 @@
+---
 name: Linux
 
 on:
@@ -5,312 +6,282 @@ on:
     paths:
       - '**.c'
       - '**.h'
+      - '**.sh'
       - .github/workflows/linux.yml
-      - .github/setup-linux.sh
-      - .github/build.sh
-      - .github/push-artifacts.sh
       - '**.am'
+      - doc/**
+      - configure.ac
   push:
+
+permissions:
+  contents: read  #  to fetch code (actions/checkout)
+
+
+env:
+  BASE_DEPS: |
+    build-essential docbook-xsl xsltproc gengetopt help2man pcscd check
+    pcsc-tools libtool make autoconf autoconf-archive automake pkg-config
+    git xxd openssl valgrind socat gawk
+    libglib2.0-dev libnss3-dev gnutls-bin libusb-dev libudev-dev flex
+    libnss3-tools
+    libpcsclite-dev libcmocka-dev libssl-dev zlib1g-dev libreadline-dev softhsm2
+  JAVA_DEPS: |
+    ant openjdk-8-jdk maven cmake
+  JCARDSIM: https://github.com/Jakuje/jcardsim.git
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: build-${{ matrix.dist }}-${{ matrix.arch }}-${{ matrix.build }}
+    strategy:
+      fail-fast: false
+      matrix:
+        dist: ['22.04', '24.04']
+        arch: [amd64, arm64]
+        build: [dist, valgrind, piv-sm] # piv-sm will also include valgrind tests
+        exclude:
+          - build: dist
+            arch: arm64
+    runs-on: ubuntu-${{ matrix.dist }}${{ matrix.arch == 'arm64' && '-arm' || '' }}
     steps:
-      - uses: actions/checkout@v2
-      - run: .github/setup-linux.sh
-      - run: .github/build.sh dist
+      - uses: actions/checkout@v7
+      - run: .github/setup-linux.sh ${{ matrix.build != 'dist' && 'debug' || '' }} # install debug with valgrind builds
+      - run: .github/build.sh ${{ matrix.build }} ${{ matrix.build == 'piv-sm' && 'valgrind' || '' }} # configure piv-sm with valgrind tests
       - name: Upload test logs
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: ubuntu-test-logs
-          path:
+          name: ubuntu-${{ matrix.dist }}-${{ matrix.arch }}-${{ matrix.build }}-test-logs
+          path: |
             tests/*.log
-      - uses: actions/cache@v2
-        id: cache-build
+            src/tests/unittests/*.log
+      - name: Pack build tree
+        if: matrix.arch == 'amd64' && (matrix.build != 'dist' || matrix.dist == '24.04') # used by later jobs
+        run: tar --exclude-vcs -cf "$RUNNER_TEMP/build-tree.tar" .
+      - name: Upload build tree
+        if: matrix.arch == 'amd64' && (matrix.build != 'dist' || matrix.dist == '24.04')
+        uses: actions/upload-artifact@v7
         with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}
+          name: build-tree-${{ matrix.dist }}-${{ matrix.arch }}-${{ matrix.build }}
+          path: ${{ runner.temp }}/build-tree.tar
+          retention-days: 1
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v2
+        if: matrix.build == 'dist'
+        uses: actions/upload-artifact@v7
         with:
-          name: opensc-build
+          name: opensc-build-${{ matrix.dist }}-${{ matrix.arch }}
           path:
             opensc*.tar.gz
 
   build-no-shared:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
+      - uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: ${{ env.BASE_DEPS }}
+          version: apt-latest-base
+          execute_install_scripts: true
       - run: .github/setup-linux.sh
-      - run: .github/build.sh no-shared
+      - run: .github/build.sh no-shared valgrind
 
-  build-ix86:
+  build-no-readers:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
+      - run: .github/setup-linux.sh
+      - run: .github/build.sh no-readers
+
+  build-no-openssl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: ${{ env.BASE_DEPS }}
+          version: apt-latest-base
+          execute_install_scripts: true
+      - run: .github/setup-linux.sh
+      - run: .github/build.sh no-openssl valgrind
+
+  build-ix86:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: ${{ env.BASE_DEPS }}
+          version: apt-24.04-amd64-base
+          execute_install_scripts: true
       - run: .github/setup-linux.sh ix86
       - run: .github/build.sh ix86
 
-  build-ubuntu-18:
-    runs-on: ubuntu-18.04
-    steps:
-      - uses: actions/checkout@v2
-      - run: .github/setup-linux.sh
-      - run: .github/build.sh
-      - name: Upload test logs
-        uses: actions/upload-artifact@v2
-        if: failure()
-        with:
-          name: ubuntu-18-test-logs
-          path:
-            tests/*.log
-      - uses: actions/cache@v2
-        id: cache-build
-        with:
-          path: ./*
-          key: ${{ runner.os }}-18-${{ github.sha }}
-
   build-mingw:
-    runs-on: ubuntu-latest
+    # pinned until #3925 (%zu under msvcrt printf with ubuntu-26.04's gcc 15) is fixed
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v2
-      - run: .github/setup-linux.sh mingw
+      - uses: actions/checkout@v7
+      - run: .github/setup-linux.sh mingw force-install
       - run: .github/build.sh mingw
       - name: Cache build artifacts
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v7
         with:
           name: opensc-build-mingw
           path:
             win32/Output/OpenSC*.exe
 
   build-mingw32:
-    runs-on: ubuntu-latest
+    # see build-mingw
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
       - run: .github/setup-linux.sh mingw32
       - run: .github/build.sh mingw32
       - name: Cache build artifacts
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v7
         with:
           name: opensc-build-mingw32
           path:
             win32/Output/OpenSC*.exe
 
-  test-piv:
-    runs-on: ubuntu-18.04
-    needs: [build-ubuntu-18]
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions/cache@v2
-        id: cache-build
-        with:
-          path: ./*
-          key: ${{ runner.os }}-18-${{ github.sha }}
-      - run: .github/setup-linux.sh piv
-      - run: .github/test-piv.sh
-
-  test-isoapplet:
-    runs-on: ubuntu-18.04
-    needs: [build-ubuntu-18]
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions/cache@v2
-        id: cache-build
-        with:
-          path: ./*
-          key: ${{ runner.os }}-18-${{ github.sha }}
-      - run: .github/setup-linux.sh isoapplet
-      - run: .github/test-isoapplet.sh
-
-  test-gidsapplet:
-    runs-on: ubuntu-18.04
-    needs: [build-ubuntu-18]
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions/cache@v2
-        id: cache-build
-        with:
-          path: ./*
-          key: ${{ runner.os }}-18-${{ github.sha }}
-      - run: .github/setup-linux.sh gidsapplet
-      - run: .github/test-gidsapplet.sh
-
-  test-openpgp:
-    runs-on: ubuntu-18.04
-    needs: [build-ubuntu-18]
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions/cache@v2
-        id: cache-build
-        with:
-          path: ./*
-          key: ${{ runner.os }}-18-${{ github.sha }}
-      - run: .github/setup-linux.sh openpgp
-      - run: .github/test-openpgp.sh
-
   build-clang-tidy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [build]
     steps:
-      - uses: actions/checkout@v2
-      - uses: actions/cache@v2
-        id: cache-build
+      - uses: awalsh128/cache-apt-pkgs-action@v1.6.3
         with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}
+          packages: ${{ env.BASE_DEPS }}
+          version: apt-24.04-amd64-base
+          execute_install_scripts: true
+      - name: Download build tree
+        uses: actions/download-artifact@v8
+        with:
+          name: build-tree-24.04-amd64-valgrind
+          path: ${{ runner.temp }}
+      - &extract_build
+        name: Extract build tree
+        run: tar -xf "$RUNNER_TEMP/build-tree.tar"
       - run: .github/setup-linux.sh clang-tidy
-      - run: .github/build.sh
+      - run: .github/build.sh clang-tidy
 
-  test-cac:
-    runs-on: ubuntu-latest
+  test-java:
+    name: test-${{ matrix.target }}${{ matrix.ver }}-${{ matrix.dist }}-${{ matrix.build }}
+    strategy:
+      fail-fast: false
+      matrix:
+        dist: ['24.04']
+        arch: [amd64]
+        build: [valgrind]
+        target: [piv, gidsapplet, openpgp]
+        ver: ['']
+        include: [
+          { dist: '22.04', arch: amd64, build: 'piv-sm', target: 'piv' },
+          { dist: '24.04', arch: amd64, build: 'piv-sm', target: 'piv' },
+          { dist: '24.04', arch: amd64, build: 'valgrind', target: 'isoapplet', ver: 'v0' },
+          { dist: '24.04', arch: amd64, build: 'valgrind', target: 'isoapplet', ver: 'v1' }
+        ]
+    runs-on: ubuntu-${{ matrix.dist }}
     needs: [build]
     steps:
-      - uses: actions/checkout@v2
-      - uses: actions/cache@v2
-        id: cache-build
+      - &download_build
+        name: Download build tree
+        uses: actions/download-artifact@v8
         with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}
-      - run: .github/setup-linux.sh cac
-      - run: .github/test-cac.sh
+          name: build-tree-${{ matrix.dist }}-${{ matrix.arch }}-${{ matrix.build }}
+          path: ${{ runner.temp }}
+      - *extract_build
+      - run: git clone $JCARDSIM
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'semeru'
+          java-version: '8'
+          cache: 'maven'
+      - run: .github/setup-linux.sh ${{ matrix.target }} debug
+      - run: .github/test-${{ matrix.target }}.sh ${{ matrix.ver }}
 
-  test-oseid:
-    runs-on: ubuntu-latest
+  test:
+    name: test-${{ matrix.target }}-${{ matrix.dist }}
+    strategy:
+      fail-fast: false
+      matrix:
+        dist: ['22.04', '24.04']
+        arch: [amd64]
+        build: [valgrind]
+        target: [cac, oseid, pico-hsm]
+    runs-on: ubuntu-${{ matrix.dist }}
     needs: [build]
     steps:
-      - uses: actions/checkout@v2
-      - uses: actions/cache@v2
-        id: cache-build
-        with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}
-      - run: .github/setup-linux.sh oseid
-      - run: .github/test-oseid.sh
-
-  ##########################
-  ## OpenSSL 3.0 pipeline ##
-  ##########################
-  build-openssl-3:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - run: .github/setup-linux.sh ossl3
-      - run: .github/build.sh dist ossl3
-      - uses: actions/upload-artifact@v3
-        if: failure()
-        with:
-          name: openssl-3-logs
-          path: |
-            tests/*.log
-            config.log
-      - uses: actions/cache@v2
-        id: cache-build
-        if: ${{ success() }}
-        with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}-ossl3
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v2
-        if: ${{ success() }}
-        with:
-          name: opensc-build
-          path:
-            opensc*.tar.gz
-
-  test-cac-openssl-3:
-    runs-on: ubuntu-latest
-    needs: [build-openssl-3]
-    steps:
-      - uses: actions/checkout@v3
-      - uses: actions/cache@v3
-        id: cache-build
-        with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}-ossl3
-      - run: .github/setup-linux.sh cac ossl3
-      - run: .github/test-cac.sh
-
-  test-oseid-openssl-3:
-    runs-on: ubuntu-latest
-    needs: [build-openssl-3]
-    steps:
-      - uses: actions/checkout@v3
-      - uses: actions/cache@v3
-        id: cache-build
-        with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}-ossl3
-      - run: .github/setup-linux.sh oseid ossl3
-      - run: .github/test-oseid.sh
+      - *download_build
+      - *extract_build
+      - run: .github/setup-linux.sh ${{ matrix.target }} debug
+      - run: .github/test-${{ matrix.target }}.sh
 
   #######################
   ## LibreSSL pipeline ##
   #######################
   build-libressl:
     runs-on: ubuntu-latest
+    env:
+      LIBRESSL_VERSION: 4.2.1
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
+      - uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: ${{ env.BASE_DEPS }}
+          version: apt-latest-base
+          execute_install_scripts: true
+      - name: Restore LibreSSL build
+        uses: actions/cache/restore@v6
+        id: libressl-cache
+        with:
+          path: |
+            libressl-${{ env.LIBRESSL_VERSION }}/
+          key: libressl-${{ env.LIBRESSL_VERSION }}
       - run: .github/setup-linux.sh libressl
-      - run: .github/build.sh dist libressl
-      - uses: actions/upload-artifact@v3
+      - run: .github/build.sh dist libressl valgrind
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: libressl-logs
           path: |
-            tests/test-suite.log
             config.log
-      - uses: actions/cache@v2
-        id: cache-build
-        if: ${{ success() }}
+            tests/*.log
+            src/tests/unittests/*.log
+      - name: Pack build tree
+        run: tar --exclude-vcs -cf "$RUNNER_TEMP/build-tree.tar" .
+      - name: Upload build tree
+        uses: actions/upload-artifact@v7
         with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}-libressl
+          name: build-tree-libressl
+          path: ${{ runner.temp }}/build-tree.tar
+          retention-days: 1
+      - if: ${{ steps.libressl-cache.outputs.cache-hit != 'true' }}
+        name: Cache LibreSSL build
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            libressl-${{ env.LIBRESSL_VERSION }}/
+          key: libressl-${{ env.LIBRESSL_VERSION }}
 
-  test-cac-libressl:
+  test-libressl:
+    name: test-${{ matrix.target }}-libressl
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [cac, oseid]
     needs: [build-libressl]
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/cache@v3
-        id: cache-build
+      - uses: awalsh128/cache-apt-pkgs-action@v1.6.3
         with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}-libressl
-      - run: .github/setup-linux.sh cac libressl
-      - run: .github/test-cac.sh
-
-  test-oseid-libressl:
-    runs-on: ubuntu-latest
-    needs: [build-libressl]
-    steps:
-      - uses: actions/checkout@v3
-      - uses: actions/cache@v3
-        id: cache-build
+          packages: ${{ env.BASE_DEPS }}
+          version: apt-latest-base
+          execute_install_scripts: true
+      - name: Download build tree
+        uses: actions/download-artifact@v8
         with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}-libressl
-      - run: .github/setup-linux.sh oseid libressl
-      - run: .github/test-oseid.sh
-
-  ####################
-  ## Push artifacts ##
-  ####################
-  push-artifacts:
-    runs-on: ubuntu-latest
-    needs: [build, build-mingw]
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions/cache@v2
-        id: cache-build
-        with:
-          path: ./*
-          key: ${{ runner.os }}-${{ github.sha }}
-      - name: Pull mingw build artifacts
-        uses: actions/download-artifact@v2
-        with:
-          name: opensc-build-mingw
-      - run: git config --global user.email "builds@github.com"
-      - run: git config --global user.name "Github Actions";
-      - run: .github/push_artifacts.sh "Github Actions ${GITHUB_REF}"
-        if: ${{ github.repository == 'OpenSC/OpenSC' }}
+          name: build-tree-libressl
+          path: ${{ runner.temp }}
+      - *extract_build
+      - run: .github/setup-linux.sh ${{ matrix.target }} libressl
+      - run: .github/test-${{ matrix.target }}.sh
+      - run: .github/test-${{ matrix.target }}.sh valgrind

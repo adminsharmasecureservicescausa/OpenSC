@@ -15,17 +15,16 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <assert.h>
 
 #ifdef ENABLE_OPENSSL
 #include <openssl/opensslv.h>
@@ -33,8 +32,6 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
-#include <openssl/bn.h>
-#include <openssl/rsa.h>
 #include <openssl/evp.h>
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 # include <openssl/core_names.h>
@@ -128,11 +125,13 @@ static const struct sc_asn1_entry c_asn1_prk_gostr3410_attr[C_ASN1_PRK_GOSTR3410
  * the size of the underlying ECC field. This value is required for determine a proper size for
  * buffer allocations. The field follows the definition for modulusLength in RSA keys
  */
-#define C_ASN1_ECCKEY_ATTR 4
+#define C_ASN1_ECCKEY_ATTR 5
 static const struct sc_asn1_entry c_asn1_ecckey_attr[C_ASN1_ECCKEY_ATTR] = {
 	{ "value",	   SC_ASN1_PATH, SC_ASN1_TAG_SEQUENCE | SC_ASN1_CONS, SC_ASN1_EMPTY_ALLOWED, NULL, NULL },
 	{ "fieldSize",	   SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, SC_ASN1_OPTIONAL, NULL, NULL },
 	{ "keyInfo",	   SC_ASN1_INTEGER, SC_ASN1_TAG_INTEGER, SC_ASN1_OPTIONAL, NULL, NULL },
+	/* Slovenian eID card also specifies ECC curve OID */
+	{ "ecDomain",      SC_ASN1_OCTET_STRING, SC_ASN1_TAG_SEQUENCE | SC_ASN1_CONS, SC_ASN1_OPTIONAL, NULL, NULL},
 	{ NULL, 0, 0, 0, NULL, NULL }
 };
 
@@ -174,6 +173,8 @@ int sc_pkcs15_decode_prkdf_entry(struct sc_pkcs15_card *p15card,
 	struct sc_asn1_pkcs15_object rsa_prkey_obj = {obj, asn1_com_key_attr, asn1_com_prkey_attr, asn1_prk_rsa_attr};
 	struct sc_asn1_pkcs15_object gostr3410_prkey_obj = {obj, asn1_com_key_attr, asn1_com_prkey_attr, asn1_prk_gostr3410_attr};
 	struct sc_asn1_pkcs15_object ecc_prkey_obj = { obj, asn1_com_key_attr, asn1_com_prkey_attr, asn1_prk_ecc_attr };
+	u8 ec_domain[32];
+	size_t ec_domain_len = sizeof(ec_domain);
 
 	sc_copy_asn1_entry(c_asn1_prkey, asn1_prkey);
 	sc_copy_asn1_entry(c_asn1_supported_algorithms, asn1_supported_algorithms);
@@ -206,6 +207,7 @@ int sc_pkcs15_decode_prkdf_entry(struct sc_pkcs15_card *p15card,
 
 	sc_format_asn1_entry(asn1_ecckey_attr + 0, &info.path, NULL, 0);
 	sc_format_asn1_entry(asn1_ecckey_attr + 1, &info.field_length, NULL, 0);
+	sc_format_asn1_entry(asn1_ecckey_attr + 3, ec_domain, &ec_domain_len, 0);
 
 	sc_format_asn1_entry(asn1_com_key_attr + 0, &info.id, NULL, 0);
 	sc_format_asn1_entry(asn1_com_key_attr + 1, &info.usage, &usage_len, 0);
@@ -234,6 +236,38 @@ int sc_pkcs15_decode_prkdf_entry(struct sc_pkcs15_card *p15card,
 	}
 	else if (asn1_prkey[1].flags & SC_ASN1_PRESENT) {
 		obj->type = SC_PKCS15_TYPE_PRKEY_EC;
+#ifdef ENABLE_OPENSSL
+		if (!(asn1_ecckey_attr[1].flags & SC_ASN1_PRESENT) && (asn1_ecckey_attr[3].flags & SC_ASN1_PRESENT)) {
+			const unsigned char *p = ec_domain;
+			ASN1_OBJECT *object = d2i_ASN1_OBJECT(NULL, &p, ec_domain_len);
+			int nid;
+			EC_GROUP *group;
+			if (!object) {
+				r = SC_ERROR_INVALID_ASN1_OBJECT;
+				goto err;
+			}
+			nid = OBJ_obj2nid(object);
+			ASN1_OBJECT_free(object);
+			if (nid == NID_undef) {
+				sc_log_openssl(ctx);
+				r = SC_ERROR_OBJECT_NOT_FOUND;
+				goto err;
+			}
+			group = EC_GROUP_new_by_curve_name(nid);
+			if (!group) {
+				sc_log_openssl(ctx);
+				r = SC_ERROR_INVALID_DATA;
+				goto err;
+			}
+			info.field_length = EC_GROUP_order_bits(group);
+			EC_GROUP_free(group);
+			if (!info.field_length) {
+				sc_log_openssl(ctx);
+				r = SC_ERROR_CORRUPTED_DATA;
+				goto err;
+			}
+		}
+#endif
 	}
 	else if (asn1_prkey[2].flags & SC_ASN1_PRESENT) {
 		/* FIXME proper handling of gost parameters without the need of
@@ -444,7 +478,7 @@ sc_pkcs15_prkey_attrs_from_cert(struct sc_pkcs15_card *p15card, struct sc_pkcs15
 	struct sc_pkcs15_prkey_info *key_info = NULL;
 	X509 *x = NULL;
 	BIO *mem = NULL;
-	unsigned char *buff = NULL, *ptr = NULL;
+	unsigned char *buff = NULL, *ptr = NULL, *subject = NULL;
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
@@ -458,36 +492,55 @@ sc_pkcs15_prkey_attrs_from_cert(struct sc_pkcs15_card *p15card, struct sc_pkcs15
 
 	key_info = (struct sc_pkcs15_prkey_info *) key_object->data;
 
-	sc_log(ctx, "CertValue(%"SC_FORMAT_LEN_SIZE_T"u) %p",
-	       cert_object->content.len, cert_object->content.value);
-	mem = BIO_new_mem_buf(cert_object->content.value, cert_object->content.len);
-	if (!mem)
+	sc_log(ctx, "CertValue(%zu) %p", cert_object->content.len, cert_object->content.value);
+	mem = BIO_new_mem_buf(cert_object->content.value, (int)cert_object->content.len);
+	if (!mem) {
+		sc_log_openssl(ctx);
 		LOG_TEST_RET(ctx, SC_ERROR_INTERNAL, "MEM buffer allocation error");
+	}
 
 	x = d2i_X509_bio(mem, NULL);
-	if (!x)
-		LOG_TEST_RET(ctx, SC_ERROR_INTERNAL, "x509 parse error");
-
+	if (!x) {
+		sc_log_openssl(ctx);
+		rv = SC_ERROR_INTERNAL;
+		goto err;
+	}
 	buff = OPENSSL_malloc(i2d_X509(x,NULL) + EVP_MAX_MD_SIZE);
-	if (!buff)
-		LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "OpenSSL allocation error");
+	if (!buff) {
+		sc_log_openssl(ctx);
+		rv = SC_ERROR_OUT_OF_MEMORY;
+		goto err;
+	}
 
 	ptr = buff;
 	rv = i2d_X509_NAME(X509_get_subject_name(x), &ptr);
-	if (rv <= 0)
-		LOG_TEST_RET(ctx, SC_ERROR_INTERNAL, "Get subject name error");
+	if (rv <= 0) {
+		sc_log_openssl(ctx);
+		rv = SC_ERROR_INTERNAL;
+		goto err;
+	}
 
-	key_info->subject.value = malloc(rv);
-	if (!key_info->subject.value)
-		LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "Subject allocation error");
+	subject = malloc(rv);
+	if (!subject) {
+		rv = SC_ERROR_OUT_OF_MEMORY;
+		goto err;
+	}
 
-	memcpy(key_info->subject.value, buff, rv);
+	memcpy(subject, buff, rv);
+	free(key_info->subject.value);
+	key_info->subject.value = subject;
 	key_info->subject.len = rv;
 
 	strlcpy(key_object->label, cert_object->label, sizeof(key_object->label));
 
 	rv = 0;
 
+	if (out_key_object)
+		*out_key_object = key_object;
+
+	sc_log(ctx, "Subject %s", sc_dump_hex(key_info->subject.value, key_info->subject.len));
+
+err:
 	if (x)
 		X509_free(x);
 	if (mem)
@@ -497,10 +550,6 @@ sc_pkcs15_prkey_attrs_from_cert(struct sc_pkcs15_card *p15card, struct sc_pkcs15
 
 	ERR_clear_error();
 
-	if (out_key_object)
-		*out_key_object = key_object;
-
-	sc_log(ctx, "Subject %s", sc_dump_hex(key_info->subject.value, key_info->subject.len));
 	LOG_FUNC_RETURN(ctx, rv);
 #else
 	LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
@@ -509,45 +558,55 @@ sc_pkcs15_prkey_attrs_from_cert(struct sc_pkcs15_card *p15card, struct sc_pkcs15
 
 
 void
-sc_pkcs15_free_prkey(struct sc_pkcs15_prkey *key)
+sc_pkcs15_erase_prkey(struct sc_pkcs15_prkey *key)
 {
 	if (!key)
 		return;
 	switch (key->algorithm) {
 	case SC_ALGORITHM_RSA:
+		sc_mem_clear(key->u.rsa.modulus.data, key->u.rsa.modulus.len);
 		free(key->u.rsa.modulus.data);
+		sc_mem_clear(key->u.rsa.exponent.data, key->u.rsa.exponent.len);
 		free(key->u.rsa.exponent.data);
+		sc_mem_clear(key->u.rsa.d.data, key->u.rsa.d.len);
 		free(key->u.rsa.d.data);
+		sc_mem_clear(key->u.rsa.p.data, key->u.rsa.p.len);
 		free(key->u.rsa.p.data);
+		sc_mem_clear(key->u.rsa.q.data, key->u.rsa.q.len);
 		free(key->u.rsa.q.data);
+		sc_mem_clear(key->u.rsa.iqmp.data, key->u.rsa.iqmp.len);
 		free(key->u.rsa.iqmp.data);
+		sc_mem_clear(key->u.rsa.dmp1.data, key->u.rsa.dmp1.len);
 		free(key->u.rsa.dmp1.data);
+		sc_mem_clear(key->u.rsa.dmq1.data, key->u.rsa.dmq1.len);
 		free(key->u.rsa.dmq1.data);
 		break;
 	case SC_ALGORITHM_GOSTR3410:
+		sc_mem_clear(key->u.gostr3410.d.data, key->u.gostr3410.d.len);
 		free(key->u.gostr3410.d.data);
 		break;
 	case SC_ALGORITHM_EC:
-		if (key->u.ec.params.der.value)
-			free(key->u.ec.params.der.value);
-		if (key->u.ec.params.named_curve)
-			free(key->u.ec.params.named_curve);
-		if (key->u.ec.privateD.data)
-			free(key->u.ec.privateD.data);
-		if (key->u.ec.ecpointQ.value)
-			free(key->u.ec.ecpointQ.value);
-		break;
 	case SC_ALGORITHM_EDDSA:
-		free(key->u.eddsa.pubkey.value);
-		key->u.eddsa.pubkey.value = NULL;
-		key->u.eddsa.pubkey.len = 0;
-		free(key->u.eddsa.value.value);
-		key->u.eddsa.value.value = NULL;
-		key->u.eddsa.value.len = 0;
+	case SC_ALGORITHM_XEDDSA:
+		/* EC, Edwards and Montgomery use common ec params */
+		sc_clear_ec_params(&key->u.ec.params);
+		sc_mem_clear(key->u.ec.privateD.data, key->u.ec.privateD.len);
+		free(key->u.ec.privateD.data);
+		sc_mem_clear(key->u.ec.ecpointQ.value, key->u.ec.ecpointQ.len);
+		free(key->u.ec.ecpointQ.value);
 		break;
 	}
+	sc_mem_clear(key, sizeof(*key));
 }
 
+void
+sc_pkcs15_free_prkey(struct sc_pkcs15_prkey *key)
+{
+	if (!key)
+		return;
+	sc_pkcs15_erase_prkey(key);
+	free(key);
+}
 
 void sc_pkcs15_free_prkey_info(sc_pkcs15_prkey_info_t *key)
 {
@@ -589,23 +648,33 @@ sc_pkcs15_convert_prkey(struct sc_pkcs15_prkey *pkcs15_key, void *evp_key)
 #ifdef ENABLE_OPENSSL
 	EVP_PKEY *pk = (EVP_PKEY *)evp_key;
 	int pk_type;
-	 pk_type = EVP_PKEY_base_id(pk);
+	int rv = SC_SUCCESS;
+
+	if (!pkcs15_key || !evp_key)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
+	memset(pkcs15_key, 0, sizeof(*pkcs15_key));
+
+	pk_type = EVP_PKEY_base_id(pk);
 
 	switch (pk_type) {
 	case EVP_PKEY_RSA: {
 		struct sc_pkcs15_prkey_rsa *dst = &pkcs15_key->u.rsa;
-		
+
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 		const BIGNUM *src_n, *src_e, *src_d, *src_p, *src_q, *src_iqmp, *src_dmp1, *src_dmq1;
 		RSA *src = NULL;
-		if (!(src = EVP_PKEY_get1_RSA(pk)))
-			return SC_ERROR_INCOMPATIBLE_KEY;
+		if (!(src = EVP_PKEY_get1_RSA(pk))) {
+			rv = SC_ERROR_INCOMPATIBLE_KEY;
+			goto err;
+		}
 
 		RSA_get0_key(src, &src_n, &src_e, &src_d);
 		RSA_get0_factors(src, &src_p, &src_q);
 		RSA_get0_crt_params(src, &src_dmp1, &src_dmq1, &src_iqmp);
 #else
-		BIGNUM *src_n = NULL, *src_e = NULL, *src_d = NULL, *src_p = NULL, *src_q= NULL, *src_iqmp = NULL, *src_dmp1 = NULL, *src_dmq1 = NULL;
+		BIGNUM *src_n = NULL, *src_e = NULL, *src_d = NULL, *src_p = NULL, *src_q = NULL;
+		BIGNUM *src_iqmp = NULL, *src_dmp1 = NULL, *src_dmq1 = NULL;
 		if (EVP_PKEY_get_bn_param(pk, OSSL_PKEY_PARAM_RSA_N, &src_n) != 1 ||
 			EVP_PKEY_get_bn_param(pk, OSSL_PKEY_PARAM_RSA_E, &src_e) != 1 ||
 			EVP_PKEY_get_bn_param(pk, OSSL_PKEY_PARAM_RSA_D, &src_d) != 1 ||
@@ -614,10 +683,14 @@ sc_pkcs15_convert_prkey(struct sc_pkcs15_prkey *pkcs15_key, void *evp_key)
 			EVP_PKEY_get_bn_param(pk, OSSL_PKEY_PARAM_RSA_EXPONENT1, &src_dmp1) != 1 ||
 			EVP_PKEY_get_bn_param(pk, OSSL_PKEY_PARAM_RSA_EXPONENT2, &src_dmq1) != 1 ||
 			EVP_PKEY_get_bn_param(pk, OSSL_PKEY_PARAM_RSA_COEFFICIENT1, &src_iqmp) != 1) {
-			BN_free(src_n); BN_free(src_e); BN_free(src_d);
-			BN_free(src_p); BN_free(src_q);
+			BN_free(src_n);
+			BN_free(src_e);
+			BN_free(src_d);
+			BN_free(src_p);
+			BN_free(src_q);
 			BN_free(src_dmp1); BN_free(src_dmq1);
-			return SC_ERROR_UNKNOWN;
+			rv = SC_ERROR_UNKNOWN;
+			goto err;
 		}
 #endif
 		pkcs15_key->algorithm = SC_ALGORITHM_RSA;
@@ -627,13 +700,19 @@ sc_pkcs15_convert_prkey(struct sc_pkcs15_prkey *pkcs15_key, void *evp_key)
 			!sc_pkcs15_convert_bignum(&dst->p, src_p) ||
 			!sc_pkcs15_convert_bignum(&dst->q, src_q)) {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-			BN_free(src_n); BN_free(src_e); BN_free(src_d);
-			BN_free(src_p); BN_free(src_q);
-			BN_free(src_iqmp); BN_free(src_dmp1); BN_free(src_dmq1);
+			BN_free(src_n);
+			BN_free(src_e);
+			BN_free(src_d);
+			BN_free(src_p);
+			BN_free(src_q);
+			BN_free(src_iqmp);
+			BN_free(src_dmp1);
+			BN_free(src_dmq1);
 #else
 			RSA_free(src);
 #endif
-			return SC_ERROR_NOT_SUPPORTED;
+			rv = SC_ERROR_NOT_SUPPORTED;
+			goto err;
 		 }
 		if (src_iqmp && src_dmp1 && src_dmq1) {
 			sc_pkcs15_convert_bignum(&dst->iqmp, src_iqmp);
@@ -643,9 +722,14 @@ sc_pkcs15_convert_prkey(struct sc_pkcs15_prkey *pkcs15_key, void *evp_key)
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 		RSA_free(src);
 #else
-		BN_free(src_n); BN_free(src_e); BN_free(src_d);
-		BN_free(src_p); BN_free(src_q);
-		BN_free(src_iqmp); BN_free(src_dmp1); BN_free(src_dmq1);
+		BN_free(src_n);
+		BN_free(src_e);
+		BN_free(src_d);
+		BN_free(src_p);
+		BN_free(src_q);
+		BN_free(src_iqmp);
+		BN_free(src_dmp1);
+		BN_free(src_dmq1);
 #endif
 		break;
 		}
@@ -658,22 +742,30 @@ sc_pkcs15_convert_prkey(struct sc_pkcs15_prkey *pkcs15_key, void *evp_key)
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 		const BIGNUM *src_priv_key = NULL;
 		EC_KEY *src = NULL;
-		if (!(src = EVP_PKEY_get0(pk)))
-			return SC_ERROR_INCOMPATIBLE_KEY;
-		if (!(src_priv_key = EC_KEY_get0_private_key(src)))
-			return SC_ERROR_INTERNAL;
+		if (!(src = EVP_PKEY_get0(pk))) {
+			rv = SC_ERROR_INCOMPATIBLE_KEY;
+			goto err;
+		}
+		if (!(src_priv_key = EC_KEY_get0_private_key(src))) {
+			rv = SC_ERROR_INTERNAL;
+			goto err;
+		}
 #else
 		BIGNUM *src_priv_key = NULL;
 		if (EVP_PKEY_get_bn_param(pk, OSSL_PKEY_PARAM_PRIV_KEY, &src_priv_key) != 1) {
-			return SC_ERROR_UNKNOWN;
+			rv = SC_ERROR_UNKNOWN;
+			goto err;
 		}
 #endif
-		sc_pkcs15_convert_bignum(&dst->d, src_priv_key);
+		if (!sc_pkcs15_convert_bignum(&dst->d, src_priv_key))
+			rv = SC_ERROR_INTERNAL;
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 		EC_KEY_free(src);
 #else
 		BN_free(src_priv_key);
 #endif
+		if (rv)
+			goto err;
 		break;
 		}
 
@@ -682,39 +774,49 @@ sc_pkcs15_convert_prkey(struct sc_pkcs15_prkey *pkcs15_key, void *evp_key)
 		unsigned char buf[255];
 		size_t buflen = 255;
 		int nid;
-		pkcs15_key->algorithm = SC_ALGORITHM_EC;
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 		const EC_KEY *src = NULL;
 		const EC_GROUP *grp = NULL;
 		const BIGNUM *src_priv_key = NULL;
 		const EC_POINT *src_pub_key = NULL;
-		if (!(src = EVP_PKEY_get0_EC_KEY(pk)))
-			return SC_ERROR_INCOMPATIBLE_KEY;
-		if (!(src_priv_key = EC_KEY_get0_private_key(src)) ||
-			!(src_pub_key = EC_KEY_get0_public_key(src)) ||
-			!(grp = EC_KEY_get0_group(src)))
-			return SC_ERROR_INCOMPATIBLE_KEY;
-		nid = EC_GROUP_get_curve_name(grp);
 #else
 		EC_GROUP *grp = NULL;
 		BIGNUM *src_priv_key = NULL;
 		char grp_name[256];
-
+#endif
+		pkcs15_key->algorithm = SC_ALGORITHM_EC;
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+		if (!(src = EVP_PKEY_get0_EC_KEY(pk))) {
+			rv = SC_ERROR_INCOMPATIBLE_KEY;
+			goto err;
+		}
+		if (!(src_priv_key = EC_KEY_get0_private_key(src)) ||
+				!(src_pub_key = EC_KEY_get0_public_key(src)) ||
+				!(grp = EC_KEY_get0_group(src))) {
+			rv = SC_ERROR_INCOMPATIBLE_KEY;
+			goto err;
+		}
+		nid = EC_GROUP_get_curve_name(grp);
+#else
 		if (EVP_PKEY_get_bn_param(pk, OSSL_PKEY_PARAM_PRIV_KEY, &src_priv_key) != 1) {
-			return SC_ERROR_UNKNOWN;
+			rv = SC_ERROR_UNKNOWN;
+			goto err;
 		}
 
 		if (EVP_PKEY_get_group_name(pk, grp_name, sizeof(grp_name), NULL) != 1) {
 			BN_free(src_priv_key);
-			return SC_ERROR_UNKNOWN;
+			rv = SC_ERROR_UNKNOWN;
+			goto err;
 		}
 		if ((nid = OBJ_sn2nid(grp_name)) == 0) {
 			BN_free(src_priv_key);
-			return SC_ERROR_UNKNOWN;
+			rv = SC_ERROR_UNKNOWN;
+			goto err;
 		}
 		if ((grp = EC_GROUP_new_by_curve_name(nid)) == NULL) {
 			BN_free(src_priv_key);
-			return SC_ERROR_UNKNOWN;
+			rv = SC_ERROR_UNKNOWN;
+			goto err;
 		}
 #endif
 
@@ -723,7 +825,8 @@ sc_pkcs15_convert_prkey(struct sc_pkcs15_prkey *pkcs15_key, void *evp_key)
 			BN_free(src_priv_key);
 			EC_GROUP_free(grp);
 #endif
-			return SC_ERROR_INCOMPATIBLE_KEY;
+			rv = SC_ERROR_INCOMPATIBLE_KEY;
+			goto err;
 		}
 
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
@@ -734,41 +837,56 @@ sc_pkcs15_convert_prkey(struct sc_pkcs15_prkey *pkcs15_key, void *evp_key)
 		}
 #else
 		dst->params.named_curve = strdup(grp_name);
+		BN_free(src_priv_key);
 #endif
 
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 		/* Decode EC_POINT from a octet string */
 		buflen = EC_POINT_point2oct(grp, src_pub_key,
 				POINT_CONVERSION_UNCOMPRESSED, buf, buflen, NULL);
-		if (!buflen)
-			return SC_ERROR_INCOMPATIBLE_KEY;
+		if (!buflen) {
+			rv = SC_ERROR_INCOMPATIBLE_KEY;
+			goto err;
+		}
 #else
 		/* Decode EC_POINT from a octet string */
 		if (EVP_PKEY_get_octet_string_param(pk, OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY, buf, buflen, &buflen) != 1) {
-			return SC_ERROR_INCOMPATIBLE_KEY;
+			EC_GROUP_free(grp);
+			rv = SC_ERROR_INCOMPATIBLE_KEY;
+			goto err;
 		}
 #endif
 		/* copy the public key */
 		dst->ecpointQ.value = malloc(buflen);
-		if (!dst->ecpointQ.value)
-			return SC_ERROR_OUT_OF_MEMORY;
+		if (!dst->ecpointQ.value) {
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+			EC_GROUP_free(grp);
+#endif
+			rv = SC_ERROR_OUT_OF_MEMORY;
+			goto err;
+		}
 		memcpy(dst->ecpointQ.value, buf, buflen);
 		dst->ecpointQ.len = buflen;
 
 		/*
 		 * In OpenSC the field_length is in bits. Not all curves are a multiple of 8.
 		 * EC_POINT_point2oct handles this and returns octstrings that can handle
-		 * these curves. Get real field_length from OpenSSL. 
+		 * these curves. Get real field_length from OpenSSL.
 		 */
 		dst->params.field_length = EC_GROUP_get_degree(grp);
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+		EC_GROUP_free(grp);
+#endif
 
 		/* Octetstring may need leading zeros if BN is to short */
-		if (dst->privateD.len < (dst->params.field_length + 7) / 8)   {
-			size_t d = (dst->params.field_length + 7) / 8 - dst->privateD.len;
-
-			dst->privateD.data = realloc(dst->privateD.data, dst->privateD.len + d);
-			if (!dst->privateD.data)
-				return SC_ERROR_OUT_OF_MEMORY;
+		if (dst->privateD.len < BYTES4BITS(dst->params.field_length)) {
+			size_t d = BYTES4BITS(dst->params.field_length) - dst->privateD.len;
+			u8 *p = realloc(dst->privateD.data, dst->privateD.len + d);
+			if (!p) {
+				rv = SC_ERROR_OUT_OF_MEMORY;
+				goto err;
+			}
+			dst->privateD.data = p;
 
 			memmove(dst->privateD.data + d, dst->privateD.data, dst->privateD.len);
 			memset(dst->privateD.data, 0, d);
@@ -787,10 +905,14 @@ sc_pkcs15_convert_prkey(struct sc_pkcs15_prkey *pkcs15_key, void *evp_key)
 #endif /* EVP_PKEY_ED25519 */
 
 	default:
-		return SC_ERROR_NOT_SUPPORTED;
+		rv = SC_ERROR_NOT_SUPPORTED;
+		goto err;
 	}
 
-	return SC_SUCCESS;
+err:
+	if (rv != SC_SUCCESS)
+		sc_pkcs15_erase_prkey(pkcs15_key);
+	return rv;
 #else
 	return SC_ERROR_NOT_IMPLEMENTED;
 #endif

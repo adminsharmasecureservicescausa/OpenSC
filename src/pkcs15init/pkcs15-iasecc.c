@@ -17,7 +17,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #ifdef HAVE_CONFIG_H
@@ -36,16 +36,6 @@
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
-
-#include <openssl/bn.h>
-#include <openssl/evp.h>
-#include <openssl/pem.h>
-#include <openssl/err.h>
-#include <openssl/rand.h>
-#include <openssl/sha.h>
-#include <openssl/rsa.h>
-#include <openssl/x509.h>
-#include <openssl/pkcs12.h>
 
 #include "../libopensc/opensc.h"
 #include "../libopensc/cardctl.h"
@@ -91,7 +81,7 @@ iasecc_pkcs15_delete_file(struct sc_pkcs15_card *p15card, struct sc_profile *pro
 
 	LOG_FUNC_CALLED(ctx);
 
-	sc_log(ctx, "iasecc_pkcs15_delete_file() id %04X\n", df->id);
+	sc_log(ctx, "id %04X\n", df->id);
 
 	card->caps |= SC_CARD_CAP_USE_FCI_AC;
 	rv = sc_pkcs15init_authenticate(profile, p15card, df, SC_AC_OP_DELETE);
@@ -166,6 +156,7 @@ iasecc_pkcs15_erase_card(struct sc_profile *profile, struct sc_pkcs15_card *p15c
 			}
 
 			sc_pkcs15_remove_object(p15card, objs[ii]);
+			sc_pkcs15_free_object(objs[ii]);
 		}
 
 		rv = sc_select_file(p15card->card, &df->path, &file);
@@ -237,7 +228,7 @@ iasecc_pkcs15_new_file(struct sc_profile *profile, struct sc_card *card,
 	sc_log(ctx, "path(type:%X;path:%s)\n", file->path.type, sc_print_path(&file->path));
 
 	file->id = (file->id & 0xFF00) | (num & 0xFF);
-	if (file->path.len == 0)   {
+	if (file->path.len < 2) {
 		file->path.type = SC_PATH_TYPE_FILE_ID;
 		file->path.len = 2;
 	}
@@ -245,9 +236,8 @@ iasecc_pkcs15_new_file(struct sc_profile *profile, struct sc_card *card,
 	file->path.value[file->path.len - 1] = file->id & 0xFF;
 	file->path.count = -1;
 
-	sc_log(ctx,
-	       "file size %"SC_FORMAT_LEN_SIZE_T"u; ef type %i/%i; id %04X\n",
-	       file->size, file->type, file->ef_structure, file->id);
+	sc_log(ctx, "file size %zu; ef type %i/%i; id %04X",
+			file->size, file->type, file->ef_structure, file->id);
 	sc_log(ctx, "path type %X; path '%s'", file->path.type, sc_print_path(&file->path));
 
 	if (out)
@@ -276,6 +266,7 @@ iasecc_pkcs15_select_key_reference(struct sc_profile *profile, struct sc_pkcs15_
 			sc_print_path(&key_info->path));
 
 	rv = sc_select_file(card, &key_info->path, &file);
+	sc_file_free(file);
 	LOG_TEST_RET(ctx, rv, "Cannot select DF to select key reference in");
 
 	/* 1 <= ObjReference <= 31 */
@@ -306,7 +297,6 @@ iasecc_pkcs15_select_key_reference(struct sc_profile *profile, struct sc_pkcs15_
 	key_info->key_reference = idx | IASECC_OBJECT_REF_LOCAL;
 	sc_log(ctx, "selected key reference %i", key_info->key_reference);
 
-	sc_file_free(file);
 	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 }
 
@@ -454,6 +444,9 @@ iasecc_sdo_allocate_prvkey(struct sc_profile *profile, struct sc_card *card,
 
 	LOG_FUNC_CALLED(ctx);
 
+	if (out)
+		*out = NULL;
+
 	sdo = calloc(1, sizeof(struct iasecc_sdo));
 	if (!sdo)
 		LOG_TEST_RET(ctx, SC_ERROR_OUT_OF_MEMORY, "Cannot allocate 'iasecc_sdo'");
@@ -470,25 +463,31 @@ iasecc_sdo_allocate_prvkey(struct sc_profile *profile, struct sc_card *card,
 		sdo->not_on_card = 1;
 
 		rv = iasecc_sdo_set_key_acls_from_profile(profile, card, "private-key", sdo);
-		LOG_TEST_RET(ctx, rv, "IasEcc: cannot set ACLs for SDO from the 'private-key'");
+		LOG_TEST_GOTO_ERR(ctx, rv, "IasEcc: cannot set ACLs for SDO from the 'private-key'");
 
 		/* FIXME: set here sdo->docp.name and sdo->docp.idata */
 
 		sdo->docp.non_repudiation.value = calloc(1, 1);
-		if (!sdo->docp.non_repudiation.value)
-			LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
+		if (!sdo->docp.non_repudiation.value)   {
+			rv = SC_ERROR_OUT_OF_MEMORY;
+			goto err;
+		}
 		sdo->docp.non_repudiation.tag = IASECC_DOCP_TAG_NON_REPUDIATION;
 		sdo->docp.non_repudiation.size = 1;
 
 		sdo->data.prv_key.compulsory.value = calloc(1, 1);
-		if (!sdo->data.prv_key.compulsory.value)
-			LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
+		if (!sdo->data.prv_key.compulsory.value)   {
+			rv = SC_ERROR_OUT_OF_MEMORY;
+			goto err;
+		}
 		sdo->data.prv_key.compulsory.tag = IASECC_SDO_PRVKEY_TAG_COMPULSORY;
 		sdo->data.prv_key.compulsory.size = 1;
 
 		sdo->docp.size.value = calloc(1, 2);
-		if (!sdo->docp.size.value)
-			LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
+		if (!sdo->docp.size.value)   {
+			rv = SC_ERROR_OUT_OF_MEMORY;
+			goto err;
+		}
 		sdo->docp.size.tag = IASECC_DOCP_TAG_SIZE;
 		sdo->docp.size.size = 2;
 		*(sdo->docp.size.value + 0) = (sz >> 8) & 0xFF;
@@ -512,16 +511,18 @@ iasecc_sdo_allocate_prvkey(struct sc_profile *profile, struct sc_card *card,
 		sc_log(ctx, "non_repudiation %i", *(sdo->docp.non_repudiation.value + 0));
 		sc_log(ctx, "compulsory 0x%X", *(sdo->data.prv_key.compulsory.value + 0));
 	}
-	else   {
-		LOG_TEST_RET(ctx, rv, "IasEcc: error while getting private key SDO data");
+	else
+		LOG_TEST_GOTO_ERR(ctx, rv, "IasEcc: error while getting private key SDO data");
+
+	if (out) {
+		*out = sdo;
+		sdo = NULL;
 	}
 
-	if (out)
-		*out = sdo;
-	else
-		free(sdo);
+err:
+	iasecc_sdo_free(card, sdo);
 
-	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
+	LOG_FUNC_RETURN(ctx, rv);
 }
 
 
@@ -549,11 +550,13 @@ iasecc_sdo_allocate_pubkey(struct sc_profile *profile, struct sc_card *card, str
 		sdo->not_on_card = 1;
 
 		rv = iasecc_sdo_set_key_acls_from_profile(profile, card, "public-key", sdo);
-		LOG_TEST_RET(ctx, rv, "iasecc_sdo_allocate_pubkey() cannot set ACLs for SDO from the 'public-key'");
+		LOG_TEST_GOTO_ERR(ctx, rv, "cannot set ACLs for SDO from the 'public-key'");
 
 		sdo->docp.size.value = calloc(1, 2);
-		if (!sdo->docp.size.value)
-			LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
+		if (!sdo->docp.size.value)   {
+			rv = SC_ERROR_OUT_OF_MEMORY;
+			goto err;
+		}
 		sdo->docp.size.size = 2;
 		sdo->docp.size.tag = IASECC_DOCP_TAG_SIZE;
 		*(sdo->docp.size.value + 0) = (sz >> 8) & 0xFF;
@@ -564,28 +567,34 @@ iasecc_sdo_allocate_pubkey(struct sc_profile *profile, struct sc_card *card, str
 		}
 		else   {
 			sdo->data.pub_key.cha.value = calloc(1, 2);
-			if (!sdo->data.pub_key.cha.value)
-				LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
+			if (!sdo->data.pub_key.cha.value)   {
+				rv = SC_ERROR_OUT_OF_MEMORY;
+				goto err;
+			}
 			sdo->data.pub_key.cha.size = 2;
 			sdo->data.pub_key.cha.tag = IASECC_SDO_PUBKEY_TAG_CHA;
 		}
 
 		sdo->data.pub_key.compulsory.value = calloc(1, 1);
-		if (!sdo->data.pub_key.compulsory.value)
-			LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
+		if (!sdo->data.pub_key.compulsory.value)   {
+			rv = SC_ERROR_OUT_OF_MEMORY;
+			goto err;
+		}
 		sdo->data.pub_key.compulsory.tag = IASECC_SDO_PUBKEY_TAG_COMPULSORY;
 		sdo->data.pub_key.compulsory.size = 1;
 	}
-	else   {
-		LOG_TEST_RET(ctx, rv, "iasecc_sdo_allocate_pubkey() error while getting public key SDO data");
+	else
+		LOG_TEST_GOTO_ERR(ctx, rv, "error while getting public key SDO data");
+
+	if (out) {
+		*out = sdo;
+		sdo = NULL;
 	}
 
-	if (out)
-		*out = sdo;
-	else
-		free(sdo);
+err:
+	iasecc_sdo_free(card, sdo);
 
-	LOG_FUNC_RETURN(ctx, SC_SUCCESS);
+	LOG_FUNC_RETURN(ctx, rv);
 }
 
 
@@ -922,10 +931,8 @@ iasecc_pkcs15_fix_private_key_attributes(struct sc_profile *profile, struct sc_p
 
 	sc_log(ctx, "SDO(class:%X,ref:%X,usage:%X)",
 			sdo_prvkey->sdo_class, sdo_prvkey->sdo_ref, sdo_prvkey->usage);
-	sc_log(ctx, "SDO ACLs(%"SC_FORMAT_LEN_SIZE_T"u):%s",
-	       sdo_prvkey->docp.acls_contact.size,
-	       sc_dump_hex(sdo_prvkey->docp.acls_contact.value,
-			   sdo_prvkey->docp.acls_contact.size));
+	sc_log(ctx, "SDO ACLs(%zu):%s", sdo_prvkey->docp.acls_contact.size,
+			sc_dump_hex(sdo_prvkey->docp.acls_contact.value, sdo_prvkey->docp.acls_contact.size));
 	sc_log(ctx, "SDO AMB:%X, SCBS:%s", sdo_prvkey->docp.amb,
 			sc_dump_hex(sdo_prvkey->docp.scbs, IASECC_MAX_SCBS));
 
@@ -1062,13 +1069,10 @@ iasecc_pkcs15_create_key(struct sc_profile *profile, struct sc_pkcs15_card *p15c
 	int	 rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "create private key(keybits:%"SC_FORMAT_LEN_SIZE_T"u,usage:%X,access:%X,ref:%X)",
-	       keybits, key_info->usage, key_info->access_flags,
-	       key_info->key_reference);
+	sc_log(ctx, "create private key(keybits:%zu,usage:%X,access:%X,ref:%X)",
+			keybits, key_info->usage, key_info->access_flags, key_info->key_reference);
 	if (keybits < 1024 || keybits > 2048 || (keybits % 256))   {
-		sc_log(ctx, "Unsupported key size %"SC_FORMAT_LEN_SIZE_T"u",
-		       keybits);
+		sc_log(ctx, "Unsupported key size %zu", keybits);
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
 
@@ -1076,29 +1080,34 @@ iasecc_pkcs15_create_key(struct sc_profile *profile, struct sc_pkcs15_card *p15c
 
 	rv = iasecc_sdo_allocate_pubkey(profile, card, (struct sc_pkcs15_pubkey_info *)key_info, &sdo_pubkey);
 	LOG_TEST_RET(ctx, rv, "IasEcc: allocate SDO public key failed");
-	sc_log(ctx, "iasecc_pkcs15_create_key() sdo_pubkey->not_on_card %i", sdo_pubkey->not_on_card);
+	sc_log(ctx, "sdo_pubkey->not_on_card %i", sdo_pubkey->not_on_card);
 
 	rv = iasecc_sdo_allocate_prvkey(profile, card, key_info, &sdo_prvkey);
-	LOG_TEST_RET(ctx, rv, "IasEcc: init SDO private key failed");
-	sc_log(ctx, "iasecc_pkcs15_create_key() sdo_prvkey->not_on_card %i", sdo_prvkey->not_on_card);
+	LOG_TEST_GOTO_ERR(ctx, rv, "IasEcc: init SDO private key failed");
+	sc_log(ctx, "sdo_prvkey->not_on_card %i", sdo_prvkey->not_on_card);
 
 	if (!sdo_prvkey->not_on_card && !sdo_pubkey->not_on_card)   {
 		sc_log(ctx, "Key ref %i already allocated", key_info->key_reference);
 	}
 	else   {
 		rv = iasecc_pkcs15_create_key_slot(profile, p15card, sdo_prvkey, sdo_pubkey, key_info);
-		LOG_TEST_RET(ctx, rv, "Cannot create key slot");
+		LOG_TEST_GOTO_ERR(ctx, rv, "Cannot create key slot");
 	}
 
 	rv = sc_pkcs15_allocate_object_content(ctx, object, (unsigned char *)sdo_prvkey, sizeof(struct iasecc_sdo));
-	LOG_TEST_RET(ctx, rv, "Failed to allocate PrvKey SDO as object content");
+	LOG_TEST_GOTO_ERR(ctx, rv, "Failed to allocate PrvKey SDO as object content");
 
 	rv = iasecc_pkcs15_fix_private_key_attributes(profile, p15card, object, (struct iasecc_sdo *)object->content.value);
-	LOG_TEST_RET(ctx, rv, "Failed to fix private key PKCS#15 attributes");
+	LOG_TEST_GOTO_ERR(ctx, rv, "Failed to fix private key PKCS#15 attributes");
 
 	key_info->path.len = 0;
 
+err:
 	iasecc_sdo_free(card, sdo_pubkey);
+	if (rv == SC_SUCCESS)
+		free(sdo_prvkey);
+	else
+		iasecc_sdo_free(card, sdo_prvkey);
 
 	LOG_FUNC_RETURN(ctx, rv);
 }
@@ -1115,7 +1124,7 @@ iasecc_pkcs15_generate_key(struct sc_profile *profile, sc_pkcs15_card_t *p15card
 	struct sc_context *ctx = card->ctx;
 	struct sc_pkcs15_prkey_info *key_info = (struct sc_pkcs15_prkey_info *) object->data;
 	size_t keybits = key_info->modulus_length;
-	struct iasecc_sdo *sdo_prvkey = NULL;
+	struct iasecc_sdo *sdo_prvkey;
 	struct iasecc_sdo *sdo_pubkey = NULL;
 	struct sc_file	*file = NULL;
 	unsigned char *tmp = NULL;
@@ -1124,10 +1133,8 @@ iasecc_pkcs15_generate_key(struct sc_profile *profile, sc_pkcs15_card_t *p15card
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "generate key(bits:%"SC_FORMAT_LEN_SIZE_T"u,path:%s,AuthID:%s\n",
-	       keybits, sc_print_path(&key_info->path),
-	       sc_pkcs15_print_id(&object->auth_id));
+	sc_log(ctx, "generate key(bits:%zu,path:%s,AuthID:%s",
+			keybits, sc_print_path(&key_info->path), sc_pkcs15_print_id(&object->auth_id));
 
 	if (!object->content.value || object->content.len != sizeof(struct iasecc_sdo))
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "Invalid PrKey SDO data");
@@ -1137,67 +1144,73 @@ iasecc_pkcs15_generate_key(struct sc_profile *profile, sc_pkcs15_card_t *p15card
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "'Magic' control failed for SDO PrvKey");
 
 	if (keybits < 1024 || keybits > 2048 || (keybits%0x100))   {
-		sc_log(ctx, "Unsupported key size %"SC_FORMAT_LEN_SIZE_T"u\n",
-		       keybits);
+		sc_log(ctx, "Unsupported key size %zu\n", keybits);
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
 
 	/* TODO: Check if native IAS middleware accepts the meaningful path value. */
 	rv = sc_profile_get_parent(profile, "private-key", &file);
-	LOG_TEST_RET(ctx, rv, "IasEcc: cannot get private key parent file");
+	LOG_TEST_GOTO_ERR(ctx, rv, "IasEcc: cannot get private key parent file");
 
 	rv = sc_select_file(card, &file->path, NULL);
-	LOG_TEST_RET(ctx, rv, "DF for private objects not defined");
+	LOG_TEST_GOTO_ERR(ctx, rv, "DF for private objects not defined");
 
 	sc_file_free(file);
+	file = NULL;
 
 	rv = iasecc_sdo_convert_to_file(card, sdo_prvkey, &file);
-	LOG_TEST_RET(ctx, rv, "Cannot convert SDO PRIVKEY to file");
+	LOG_TEST_GOTO_ERR(ctx, rv, "Cannot convert SDO PRIVKEY to file");
 
 	caps = card->caps;
 	card->caps &= ~SC_CARD_CAP_USE_FCI_AC;
 	rv = sc_pkcs15init_authenticate(profile, p15card, file, SC_AC_OP_GENERATE);
 	card->caps = caps;
-	LOG_TEST_RET(ctx, rv, "SC_AC_OP_GENERATE authentication failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "SC_AC_OP_GENERATE authentication failed");
 
 	key_info->access_flags |= SC_PKCS15_PRKEY_ACCESS_LOCAL;
 	key_info->access_flags |= SC_PKCS15_PRKEY_ACCESS_ALWAYSSENSITIVE;
 	key_info->access_flags |= SC_PKCS15_PRKEY_ACCESS_NEVEREXTRACTABLE;
 
 	rv = sc_card_ctl(card, SC_CARDCTL_IASECC_SDO_GENERATE, sdo_prvkey);
-	LOG_TEST_RET(ctx, rv, "generate key failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "generate key failed");
 
 	/* Quite dangerous -- cast of 'sc_pkcs15_prvkey_info' into 'sc_pkcs15_pubkey_info'. */
 	rv = iasecc_sdo_allocate_pubkey(profile, card, (struct sc_pkcs15_pubkey_info *)key_info, &sdo_pubkey);
-	LOG_TEST_RET(ctx, rv, "IasEcc: allocate SDO public key failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "IasEcc: allocate SDO public key failed");
 
 	pubkey->algorithm = SC_ALGORITHM_RSA;
 
 	pubkey->u.rsa.modulus.len = sdo_pubkey->data.pub_key.n.size;
 	pubkey->u.rsa.modulus.data  = (unsigned char *) malloc(pubkey->u.rsa.modulus.len);
-	if (!pubkey->u.rsa.modulus.data)
-		LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
+	if (!pubkey->u.rsa.modulus.data) {
+		rv = SC_ERROR_OUT_OF_MEMORY;
+		goto err;
+	}
 	memcpy(pubkey->u.rsa.modulus.data, sdo_pubkey->data.pub_key.n.value, pubkey->u.rsa.modulus.len);
 
 	pubkey->u.rsa.exponent.len = sdo_pubkey->data.pub_key.e.size;
 	pubkey->u.rsa.exponent.data = (unsigned char *) malloc(pubkey->u.rsa.exponent.len);
-	if (!pubkey->u.rsa.exponent.data)
-		LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
+	if (!pubkey->u.rsa.exponent.data) {
+		rv = SC_ERROR_OUT_OF_MEMORY;
+		goto err;
+	}
 	memcpy(pubkey->u.rsa.exponent.data, sdo_pubkey->data.pub_key.e.value, pubkey->u.rsa.exponent.len);
 
 	rv = sc_pkcs15_encode_pubkey(ctx, pubkey, &tmp, &tmp_len);
-	LOG_TEST_RET(ctx, rv, "encode public key failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "encode public key failed");
 
 	rv = iasecc_pkcs15_encode_supported_algos(p15card, object);
-	LOG_TEST_RET(ctx, rv, "encode private key access rules failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "encode private key access rules failed");
 
 	/* SDO PrvKey data replaced by public part of generated key */
 	rv = sc_pkcs15_allocate_object_content(ctx, object, tmp, tmp_len);
-	LOG_TEST_RET(ctx, rv, "Failed to allocate public key as object content");
+	LOG_TEST_GOTO_ERR(ctx, rv, "Failed to allocate public key as object content");
 
+err:
 	iasecc_sdo_free(card, sdo_pubkey);
-
 	free(tmp);
+	sc_file_free(file);
+
 	LOG_FUNC_RETURN(ctx, rv);
 }
 
@@ -1215,15 +1228,19 @@ iasecc_pkcs15_store_key(struct sc_profile *profile, struct sc_pkcs15_card *p15ca
 	size_t keybits = key_info->modulus_length;
 	struct iasecc_sdo *sdo_prvkey;
 	struct iasecc_sdo *sdo_pubkey = NULL;
-	struct sc_pkcs15_prkey_rsa *rsa = &prvkey->u.rsa;
+	struct sc_pkcs15_prkey_rsa *rsa;
 	struct sc_file	*file = NULL;
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx,
-	       "Store IAS/ECC key(keybits:%"SC_FORMAT_LEN_SIZE_T"u,AuthID:%s,path:%s)",
-	       keybits, sc_pkcs15_print_id(&object->auth_id),
-	       sc_print_path(&key_info->path));
+	if (!prvkey || prvkey->algorithm != SC_ALGORITHM_RSA)
+		return SC_ERROR_INVALID_ARGUMENTS;
+	rsa = &prvkey->u.rsa;
+	if (!rsa->modulus.data || !rsa->exponent.data || !rsa->p.data || !rsa->q.data)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
+	sc_log(ctx, "Store IAS/ECC key(keybits:%zu,AuthID:%s,path:%s)",
+			keybits, sc_pkcs15_print_id(&object->auth_id), sc_print_path(&key_info->path));
 
 	if (!object->content.value || object->content.len != sizeof(struct iasecc_sdo))
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "Invalid PrKey SDO data");
@@ -1234,29 +1251,29 @@ iasecc_pkcs15_store_key(struct sc_profile *profile, struct sc_pkcs15_card *p15ca
 	if (sdo_prvkey->magic != SC_CARDCTL_IASECC_SDO_MAGIC)
 		LOG_TEST_RET(ctx, SC_ERROR_INVALID_DATA, "'Magic' control failed for SDO PrvKey");
 
-	sc_log(ctx,
-	       "key compulsory attr(size:%"SC_FORMAT_LEN_SIZE_T"u,on_card:%i)",
-	       sdo_prvkey->data.prv_key.compulsory.size,
-	       sdo_prvkey->data.prv_key.compulsory.on_card);
+	sc_log(ctx, "key compulsory attr(size:%zu,on_card:%i)", sdo_prvkey->data.prv_key.compulsory.size,
+			sdo_prvkey->data.prv_key.compulsory.on_card);
 
 	rv = sc_profile_get_parent(profile, "private-key", &file);
-	LOG_TEST_RET(ctx, rv, "cannot instantiate parent DF of the private key");
+	LOG_TEST_GOTO_ERR(ctx, rv, "cannot instantiate parent DF of the private key");
 
 	rv = sc_select_file(card, &file->path, NULL);
-	LOG_TEST_RET(ctx, rv, "failed to select parent DF");
+	LOG_TEST_GOTO_ERR(ctx, rv, "failed to select parent DF");
 
-	sc_file_free(file);
 
 	key_info->access_flags &= ~SC_PKCS15_PRKEY_ACCESS_LOCAL;
 
 	rv = iasecc_sdo_allocate_pubkey(profile, card, (struct sc_pkcs15_pubkey_info *)key_info, &sdo_pubkey);
-	LOG_TEST_RET(ctx, rv, "private key store failed: cannot allocate 'SDO PUBLIC KEY'");
+	LOG_TEST_GOTO_ERR(ctx, rv, "private key store failed: cannot allocate 'SDO PUBLIC KEY'");
 
 	rv = iasecc_sdo_store_key(profile, p15card, sdo_prvkey, sdo_pubkey, rsa);
-	LOG_TEST_RET(ctx, rv, "cannot store SDO PRIVATE/PUBLIC KEYs");
+	LOG_TEST_GOTO_ERR(ctx, rv, "cannot store SDO PRIVATE/PUBLIC KEYs");
 
+err:
+	sc_file_free(file);
 	/* sdo_prvkey is freed while object is freeing */
 	iasecc_sdo_free(card, sdo_pubkey);
+	LOG_TEST_RET(ctx, rv, "cannot store SDO PRIVATE/PUBLIC KEYs");
 
 	LOG_FUNC_RETURN(ctx, rv);
 }
@@ -1275,7 +1292,7 @@ iasecc_pkcs15_delete_sdo (struct sc_profile *profile, struct sc_pkcs15_card *p15
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "iasecc_pkcs15_delete_sdo() class 0x%X; reference %i", sdo_class, ref);
+	sc_log(ctx, "class 0x%X; reference %i", sdo_class, ref);
 
 	sdo = calloc(1, sizeof(struct iasecc_sdo));
 	if (!sdo)
@@ -1290,8 +1307,7 @@ iasecc_pkcs15_delete_sdo (struct sc_profile *profile, struct sc_pkcs15_card *p15
 		if (rv == SC_ERROR_DATA_OBJECT_NOT_FOUND)
 			rv = SC_SUCCESS;
 
-		iasecc_sdo_free(card, sdo);
-		LOG_FUNC_RETURN(ctx, rv);
+		goto err;
 	}
 
 	if (sdo->sdo_class == IASECC_SDO_CLASS_RSA_PUBLIC)   {
@@ -1302,23 +1318,15 @@ iasecc_pkcs15_delete_sdo (struct sc_profile *profile, struct sc_pkcs15_card *p15
 		}
 	}
 
-	sc_log(ctx, "iasecc_pkcs15_delete_sdo() SDO class 0x%X, ref 0x%X", sdo->sdo_class, sdo->sdo_ref);
+	sc_log(ctx, "SDO class 0x%X, ref 0x%X", sdo->sdo_class, sdo->sdo_ref);
 	rv = iasecc_sdo_convert_to_file(card, sdo, &dummy_file);
-	if (rv < 0)   {
-		iasecc_sdo_free(card, sdo);
-		LOG_TEST_RET(ctx, rv, "iasecc_pkcs15_delete_sdo() Cannot convert SDO to file");
-	}
+	LOG_TEST_GOTO_ERR(ctx, rv, "Cannot convert SDO to file");
 
 	card->caps &= ~SC_CARD_CAP_USE_FCI_AC;
 	rv = sc_pkcs15init_authenticate(profile, p15card, dummy_file, SC_AC_OP_UPDATE);
 	card->caps = save_card_caps;
 
-	sc_file_free(dummy_file);
-
-	if (rv < 0)   {
-		iasecc_sdo_free(card, sdo);
-		LOG_TEST_RET(ctx, rv, "iasecc_pkcs15_delete_sdo() UPDATE authentication failed for SDO");
-	}
+	LOG_TEST_GOTO_ERR(ctx, rv, "UPDATE authentication failed for SDO");
 
 	if (card->type == SC_CARD_TYPE_IASECC_OBERTHUR)   {
 		/* Oberthur's card supports creation/deletion of the key slots ... */
@@ -1328,9 +1336,20 @@ iasecc_pkcs15_delete_sdo (struct sc_profile *profile, struct sc_pkcs15_card *p15
 		/* ... other cards not.
 		 * Set to zero the key components . */
 		unsigned char zeros[0x200];
-		int size = *(sdo->docp.size.value + 0) * 0x100 + *(sdo->docp.size.value + 1);
+		int size;
 
-		sc_log(ctx, "iasecc_pkcs15_delete_sdo() SDO size %i bytes", size);
+		if (!sdo->docp.size.value || sdo->docp.size.size < 2) {
+			rv = SC_ERROR_INVALID_DATA;
+			LOG_TEST_GOTO_ERR(ctx, rv, "Missing/invalid SDO key size");
+		}
+
+		size = *(sdo->docp.size.value + 0) * 0x100 + *(sdo->docp.size.value + 1);
+		if (size <= 0 || size > (int)sizeof(zeros)) {
+			rv = SC_ERROR_INVALID_DATA;
+			LOG_TEST_GOTO_ERR(ctx, rv, "Unsupported SDO key size");
+		}
+
+		sc_log(ctx, "SDO size %i bytes", size);
 		memset(zeros, 0xA5, sizeof(zeros));
 		memset(&rsa, 0, sizeof(rsa));
 
@@ -1345,7 +1364,10 @@ iasecc_pkcs15_delete_sdo (struct sc_profile *profile, struct sc_pkcs15_card *p15
 		rv = iasecc_sdo_store_key(profile, p15card, sdo, NULL, &rsa);
 	}
 
+err:
 	iasecc_sdo_free(card, sdo);
+	sc_file_free(dummy_file);
+
 	LOG_FUNC_RETURN(ctx, rv);
 }
 
@@ -1359,6 +1381,9 @@ iasecc_pkcs15_delete_object (struct sc_profile *profile, struct sc_pkcs15_card *
 	int rv, key_ref;
 
 	LOG_FUNC_CALLED(ctx);
+
+	if (!object || !path)
+		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
 
 	switch(object->type & SC_PKCS15_TYPE_CLASS_MASK)   {
 	case SC_PKCS15_TYPE_PUBKEY:
@@ -1397,7 +1422,12 @@ iasecc_pkcs15_delete_object (struct sc_profile *profile, struct sc_pkcs15_card *
 		LOG_FUNC_RETURN(ctx, SC_ERROR_NOT_SUPPORTED);
 	}
 
+	if (path->len < 2)
+		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
+
 	file = sc_file_new();
+	if (!file)
+		LOG_FUNC_RETURN(ctx, SC_ERROR_OUT_OF_MEMORY);
 	file->type = SC_FILE_TYPE_WORKING_EF;
 	file->ef_structure = SC_FILE_EF_TRANSPARENT;
 	file->id = path->value[path->len-2] * 0x100 + path->value[path->len-1];
@@ -1473,7 +1503,7 @@ iasecc_md_gemalto_unset_default(struct sc_pkcs15_card *p15card, struct sc_profil
 	struct sc_pkcs15_prkey_info *key_info = (struct sc_pkcs15_prkey_info *)key_obj->data;
 	unsigned char guid[40];
 	size_t guid_len;
-	int rv, ii, keys_num;
+	int rv, ii, keys_num, private_obj;
 
 	LOG_FUNC_CALLED(ctx);
 
@@ -1487,7 +1517,8 @@ iasecc_md_gemalto_unset_default(struct sc_pkcs15_card *p15card, struct sc_profil
 	if (rv == SC_ERROR_OBJECT_NOT_FOUND)
 		LOG_FUNC_RETURN(ctx, SC_SUCCESS);
 
-	rv = sc_pkcs15_read_data_object(p15card, (struct sc_pkcs15_data_info *)data_obj->data, &dod);
+	private_obj = data_obj->flags & SC_PKCS15_CO_FLAG_PRIVATE;
+	rv = sc_pkcs15_read_data_object(p15card, (struct sc_pkcs15_data_info *)data_obj->data, private_obj, &dod);
 	LOG_TEST_RET(ctx, rv, "Cannot read from 'CSP/'Default Key Container'");
 
 	if (guid_len != dod->data_len || memcmp(guid, dod->data, guid_len)) {
@@ -1689,7 +1720,7 @@ iasecc_store_cert(struct sc_pkcs15_card *p15card, struct sc_profile *profile,
 	int rv;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "iasecc_store_cert() authID '%s'", sc_pkcs15_print_id(&object->auth_id));
+	sc_log(ctx, "'%s'", sc_pkcs15_print_id(&object->auth_id));
 
 	rv = iasecc_pkcs15_new_file(profile, card, SC_PKCS15_TYPE_CERT, 0, &pfile);
 	LOG_TEST_RET(ctx, rv, "IasEcc new CERT file error");
@@ -1722,22 +1753,26 @@ iasecc_store_data_object(struct sc_pkcs15_card *p15card, struct sc_profile *prof
 	struct sc_card *card = p15card->card;
 	struct sc_pkcs15_object *p15objects[MAX_DATA_OBJS];
 	struct sc_file *cfile = NULL, *file = NULL, *parent = NULL;
-	int rv, nn_objs, indx, ii;
+	int rv, nn_objs, index, ii;
 
 	LOG_FUNC_CALLED(ctx);
-	sc_log(ctx, "iasecc_store_data_object() authID '%s'", sc_pkcs15_print_id(&object->auth_id));
+	sc_log(ctx, "authID '%s'", sc_pkcs15_print_id(&object->auth_id));
 	nn_objs = sc_pkcs15_get_objects(p15card, SC_PKCS15_TYPE_DATA_OBJECT, p15objects, MAX_DATA_OBJS);
 	LOG_TEST_RET(ctx, nn_objs, "IasEcc get pkcs15 DATA objects error");
 
-	for(indx = 1; indx < MAX_DATA_OBJS; indx++)   {
-		rv = iasecc_pkcs15_new_file(profile, card, SC_PKCS15_TYPE_DATA_OBJECT, indx, &file);
-		LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() pkcs15 new DATA file error");
+	for(index = 1; index < MAX_DATA_OBJS; index++)   {
+		rv = iasecc_pkcs15_new_file(profile, card, SC_PKCS15_TYPE_DATA_OBJECT, index, &file);
+		LOG_TEST_RET(ctx, rv, "pkcs15 new DATA file error");
 
 		for (ii=0; ii<nn_objs; ii++)   {
 			struct sc_pkcs15_data_info *info = (struct sc_pkcs15_data_info *)p15objects[ii]->data;
-			int file_id = info->path.value[info->path.len - 2] * 0x100 + info->path.value[info->path.len - 1];
+			int file_id;
 
-			sc_log(ctx, "iasecc_store_data_object() %i: file_id 0x%X, pfile->id 0x%X\n", ii, file_id, file->id);
+			if (info->path.len < 2)
+				continue;
+			file_id = info->path.value[info->path.len - 2] * 0x100 + info->path.value[info->path.len - 1];
+
+			sc_log(ctx, "%i: file_id 0x%X, pfile->id 0x%X\n", ii, file_id, file->id);
 			if (file->id == file_id)
 			   break;
 		}
@@ -1745,10 +1780,13 @@ iasecc_store_data_object(struct sc_pkcs15_card *p15card, struct sc_profile *prof
 		if (ii == nn_objs)
 			break;
 		sc_file_free(file);
+		file = NULL;
 	}
 
-	if (indx == MAX_DATA_OBJS)
-		LOG_TEST_RET(ctx, SC_ERROR_TOO_MANY_OBJECTS, "iasecc_store_data_object() too many DATA objects.");
+	if (index == MAX_DATA_OBJS) {
+		rv = SC_ERROR_TOO_MANY_OBJECTS;
+		LOG_TEST_GOTO_ERR(ctx, rv, "too many DATA objects.");
+	}
 
 	do  {
 		const struct sc_acl_entry *acl;
@@ -1757,62 +1795,62 @@ iasecc_store_data_object(struct sc_pkcs15_card *p15card, struct sc_profile *prof
 
 		object->access_rules[0].access_mode = SC_PKCS15_ACCESS_RULE_MODE_READ;
 		acl = sc_file_get_acl_entry(file, SC_AC_OP_READ);
-		sc_log(ctx, "iasecc_store_data_object() READ method %i", acl->method);
+		sc_log(ctx, "READ method %i", acl->method);
 		if (acl->method == SC_AC_IDA)
 			iasecc_reference_to_pkcs15_id (acl->key_ref, &object->access_rules[0].auth_id);
 
 		object->access_rules[1].access_mode = SC_PKCS15_ACCESS_RULE_MODE_UPDATE;
 		acl = sc_file_get_acl_entry(file, SC_AC_OP_UPDATE);
-		sc_log(ctx, "iasecc_store_data_object() UPDATE method %i", acl->method);
+		sc_log(ctx, "UPDATE method %i", acl->method);
 		if (acl->method == SC_AC_IDA)
 			iasecc_reference_to_pkcs15_id (acl->key_ref, &object->access_rules[1].auth_id);
 
 		object->access_rules[2].access_mode = SC_PKCS15_ACCESS_RULE_MODE_DELETE;
 		acl = sc_file_get_acl_entry(file, SC_AC_OP_DELETE);
-		sc_log(ctx, "iasecc_store_data_object() UPDATE method %i", acl->method);
+		sc_log(ctx, "UPDATE method %i", acl->method);
 		if (acl->method == SC_AC_IDA)
 			iasecc_reference_to_pkcs15_id (acl->key_ref, &object->access_rules[2].auth_id);
 
 	} while(0);
 
 	rv = iasecc_file_convert_acls(ctx, profile, file);
-	LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() cannot convert profile ACLs");
+	LOG_TEST_GOTO_ERR(ctx, rv, "cannot convert profile ACLs");
 
 	rv = sc_profile_get_parent(profile, "public-data", &parent);
-	LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() cannot get object parent");
-	sc_log(ctx, "iasecc_store_data_object() parent path '%s'\n", sc_print_path(&parent->path));
+	LOG_TEST_GOTO_ERR(ctx, rv, "cannot get object parent");
+	sc_log(ctx, "parent path '%s'\n", sc_print_path(&parent->path));
 
 	rv = sc_select_file(card, &parent->path, NULL);
-	LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() cannot select parent");
+	LOG_TEST_GOTO_ERR(ctx, rv, "cannot select parent");
 
 	rv = sc_select_file(card, &file->path, &cfile);
 	if (!rv)   {
 		rv = sc_pkcs15init_authenticate(profile, p15card, cfile, SC_AC_OP_DELETE);
-		LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() DELETE authentication failed");
+		LOG_TEST_GOTO_ERR(ctx, rv, "DELETE authentication failed");
 
 		rv = iasecc_pkcs15_delete_file(p15card, profile, cfile);
-		LOG_TEST_RET(ctx, rv, "s_pkcs15init_store_data_object() delete pkcs15 file error");
+		LOG_TEST_GOTO_ERR(ctx, rv, "delete pkcs15 file error");
 	}
 	else if (rv != SC_ERROR_FILE_NOT_FOUND)   {
-		LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() select file error");
+		LOG_TEST_GOTO_ERR(ctx, rv, "select file error");
 	}
 
 	rv = sc_pkcs15init_authenticate(profile, p15card, parent, SC_AC_OP_CREATE);
-	LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() parent CREATE authentication failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "parent CREATE authentication failed");
 
 	file->size = data->len;
 	rv = sc_create_file(card, file);
-	LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() cannot create DATA file");
+	LOG_TEST_GOTO_ERR(ctx, rv, "cannot create DATA file");
 
 	rv = sc_pkcs15init_authenticate(profile, p15card, file, SC_AC_OP_UPDATE);
-	LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() data file UPDATE authentication failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "data file UPDATE authentication failed");
 
 	rv = sc_update_binary(card, 0, data->value, data->len, 0);
-	LOG_TEST_RET(ctx, rv, "iasecc_store_data_object() update DATA file failed");
+	LOG_TEST_GOTO_ERR(ctx, rv, "update DATA file failed");
 
 	if (path)
 		*path = file->path;
-
+err:
 	sc_file_free(parent);
 	sc_file_free(file);
 	sc_file_free(cfile);

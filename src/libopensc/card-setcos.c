@@ -17,10 +17,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -31,36 +31,16 @@
 #include "asn1.h"
 #include "cardctl.h"
 
-#define _FINEID_BROKEN_SELECT_FLAG 1
-
 static const struct sc_atr_table setcos_atrs[] = {
-	/* some Nokia branded SC */
-	{ "3B:1F:11:00:67:80:42:46:49:53:45:10:52:66:FF:81:90:00", NULL, NULL, SC_CARD_TYPE_SETCOS_GENERIC, 0, NULL },
-	/* RSA SecurID 3100 */
-	{ "3B:9F:94:40:1E:00:67:16:43:46:49:53:45:10:52:66:FF:81:90:00", NULL, NULL, SC_CARD_TYPE_SETCOS_PKI, 0, NULL },
-
-	/* FINEID 1016 (SetCOS 4.3.1B3/PKCS#15, VRK) */
-	{ "3b:9f:94:40:1e:00:67:00:43:46:49:53:45:10:52:66:ff:81:90:00", "ff:ff:ff:ff:ff:ff:ff:00:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff", NULL, SC_CARD_TYPE_SETCOS_FINEID, SC_CARD_FLAG_RNG, NULL },
-	/* FINEID 2032 (EIDApplet/7816-15, VRK test) */
-	{ "3b:6b:00:ff:80:62:00:a2:56:46:69:6e:45:49:44", "ff:ff:00:ff:ff:ff:00:ff:ff:ff:ff:ff:ff:ff:ff", NULL, SC_CARD_TYPE_SETCOS_FINEID_V2, 0, NULL },
-	/* FINEID 2132 (EIDApplet/7816-15, 3rdparty test) */
-	{ "3b:64:00:ff:80:62:00:a2", "ff:ff:00:ff:ff:ff:00:ff", NULL, SC_CARD_TYPE_SETCOS_FINEID_V2, 0, NULL },
-	/* FINEID 2064 (EIDApplet/7816-15, VRK) */
-	{ "3b:7b:00:00:00:80:62:00:51:56:46:69:6e:45:49:44", "ff:ff:00:ff:ff:ff:ff:f0:ff:ff:ff:ff:ff:ff:ff:ff", NULL, SC_CARD_TYPE_SETCOS_FINEID_V2, 0, NULL },
-	/* FINEID 2164 (EIDApplet/7816-15, 3rdparty) */
-	{ "3b:64:00:00:80:62:00:51", "ff:ff:ff:ff:ff:ff:f0:ff", NULL, SC_CARD_TYPE_SETCOS_FINEID_V2, 0, NULL },
-	/* FINEID 2264 (EIDApplet/7816-15, OPK/EMV/AVANT) */
-	{ "3b:6e:00:00:00:62:00:00:57:41:56:41:4e:54:10:81:90:00", NULL, NULL, SC_CARD_TYPE_SETCOS_FINEID_V2, 0, NULL },
-	{ "3b:7b:94:00:00:80:62:11:51:56:46:69:6e:45:49:44", NULL, NULL, SC_CARD_TYPE_SETCOS_FINEID_V2, 0, NULL },
-	/* FINEID cards 1.3.2011 with Samsung chips (round connector) that supports 2048 bit keys. */
-	{ "3b:7b:94:00:00:80:62:12:51:56:46:69:6e:45:49:44", NULL, NULL, SC_CARD_TYPE_SETCOS_FINEID_V2_2048, 0, NULL },
-	/* FINEID card for organisations, chip unknown. */
-	{ "3b:7b:18:00:00:80:62:01:54:56:46:69:6e:45:49:44", NULL, NULL, SC_CARD_TYPE_SETCOS_FINEID_V2, _FINEID_BROKEN_SELECT_FLAG, NULL },
-	/* Swedish NIDEL card */
-	{ "3b:9f:94:80:1f:c3:00:68:10:44:05:01:46:49:53:45:31:c8:07:90:00:18", NULL, NULL, SC_CARD_TYPE_SETCOS_NIDEL, 0, NULL },
-	/* Setcos 4.4.1 */
-	{ "3b:9f:94:80:1f:c3:00:68:11:44:05:01:46:49:53:45:31:c8:00:00:00:00", "ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:00:00:00:00", NULL, SC_CARD_TYPE_SETCOS_44, 0, NULL },
-	{ NULL, NULL, NULL, 0, 0, NULL }
+		/* some Nokia branded SC */
+		{"3B:1F:11:00:67:80:42:46:49:53:45:10:52:66:FF:81:90:00",		  NULL,								NULL, SC_CARD_TYPE_SETCOS_GENERIC, 0, NULL},
+		/* RSA SecurID 3100 */
+		{"3B:9F:94:40:1E:00:67:16:43:46:49:53:45:10:52:66:FF:81:90:00",	NULL,								      NULL, SC_CARD_TYPE_SETCOS_PKI,     0, NULL},
+		/* Swedish NIDEL card */
+		{"3b:9f:94:80:1f:c3:00:68:10:44:05:01:46:49:53:45:31:c8:07:90:00:18", NULL,								    NULL, SC_CARD_TYPE_SETCOS_NIDEL,   0, NULL},
+		/* Setcos 4.4.1 */
+		{"3b:9f:94:80:1f:c3:00:68:11:44:05:01:46:49:53:45:31:c8:00:00:00:00", "ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:00:00:00:00", NULL, SC_CARD_TYPE_SETCOS_44,	 0, NULL},
+		{NULL,								NULL,								NULL, 0,			      0, NULL}
 };
 
 #define SETCOS_IS_EID_APPLET(card) ((card)->type == SC_CARD_TYPE_SETCOS_EID_V2_0 || (card)->type == SC_CARD_TYPE_SETCOS_EID_V2_1)
@@ -107,11 +87,6 @@ static int setcos_match_card(sc_card_t *card)
 
 	i = _sc_match_atr(card, setcos_atrs, &card->type);
 	if (i < 0) {
-		/* Unknown card, but has the FinEID application for sure */
-		if (match_hist_bytes(card, "FinEID", 0)) {
-			card->type = SC_CARD_TYPE_SETCOS_FINEID_V2_2048;
-			return 1;
-		}
 		if (match_hist_bytes(card, "FISE", 0)) {
 			card->type = SC_CARD_TYPE_SETCOS_GENERIC;
 			return 1;
@@ -164,8 +139,6 @@ static int setcos_init(sc_card_t *card)
 	}
 
 	switch (card->type) {
-	case SC_CARD_TYPE_SETCOS_FINEID:
-	case SC_CARD_TYPE_SETCOS_FINEID_V2_2048:
 	case SC_CARD_TYPE_SETCOS_NIDEL:
 		card->cla = 0x00;
 		select_pkcs15_app(card);
@@ -189,18 +162,15 @@ static int setcos_init(sc_card_t *card)
 	}
 
 	switch (card->type) {
-	case SC_CARD_TYPE_SETCOS_PKI:
-	case SC_CARD_TYPE_SETCOS_FINEID_V2_2048:
-		{
-			unsigned long flags;
+	case SC_CARD_TYPE_SETCOS_PKI: {
+		unsigned long flags;
 
-			flags = SC_ALGORITHM_RSA_RAW | SC_ALGORITHM_RSA_PAD_PKCS1;
-			flags |= SC_ALGORITHM_RSA_HASH_NONE | SC_ALGORITHM_RSA_HASH_SHA1;
+		flags = SC_ALGORITHM_RSA_RAW | SC_ALGORITHM_RSA_PAD_PKCS1;
+		flags |= SC_ALGORITHM_RSA_HASH_NONE | SC_ALGORITHM_RSA_HASH_SHA1;
 
-			_sc_card_add_rsa_alg(card, 1024, flags, 0);
-			_sc_card_add_rsa_alg(card, 2048, flags, 0);
-		}
-		break;
+		_sc_card_add_rsa_alg(card, 1024, flags, 0);
+		_sc_card_add_rsa_alg(card, 2048, flags, 0);
+	} break;
 	case SC_CARD_TYPE_SETCOS_44:
 	case SC_CARD_TYPE_SETCOS_NIDEL:
 	case SC_CARD_TYPE_SETCOS_EID_V2_0:
@@ -237,7 +207,7 @@ static int setcos_construct_fci_44(sc_card_t *card, const sc_file_t *file, u8 *o
 
 	/* Size (set to 0 for keys/PINs on a Java card) */
 	if (SETCOS_IS_EID_APPLET(card) &&
-	    (file->type == SC_FILE_TYPE_INTERNAL_EF || 
+	    (file->type == SC_FILE_TYPE_INTERNAL_EF ||
 	     (file->type == SC_FILE_TYPE_WORKING_EF && file->ef_structure == 0x22)))
 	     	buf[0] = buf[1] = 0x00;
 	else {
@@ -248,6 +218,8 @@ static int setcos_construct_fci_44(sc_card_t *card, const sc_file_t *file, u8 *o
 
 	/* Type */
 	if (file->type_attr_len) {
+		if (file->type_attr_len > sizeof(buf))
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
 		memcpy(buf, file->type_attr, file->type_attr_len);
 		sc_asn1_put_tag(0x82, buf, file->type_attr_len, p, *outlen - (p - out), &p);
 	} else {
@@ -256,7 +228,7 @@ static int setcos_construct_fci_44(sc_card_t *card, const sc_file_t *file, u8 *o
 		buf[0] = file->shareable ? 0x40 : 0;
 		switch (file->type) {
 		case SC_FILE_TYPE_INTERNAL_EF:				/* RSA keyfile */
-			buf[0] = 0x11;				
+			buf[0] = 0x11;
 			break;
 		case SC_FILE_TYPE_WORKING_EF:
 			if (file->ef_structure == 0x22) {		/* pin-file */
@@ -275,7 +247,7 @@ static int setcos_construct_fci_44(sc_card_t *card, const sc_file_t *file, u8 *o
 				buf[0] |= file->ef_structure & 7;	/* set file-type, only for EF, not for DF objects  */
 			}
 			break;
-		case SC_FILE_TYPE_DF:	
+		case SC_FILE_TYPE_DF:
 			buf[0] = 0x38;
 			break;
 		default:
@@ -301,11 +273,15 @@ static int setcos_construct_fci_44(sc_card_t *card, const sc_file_t *file, u8 *o
 	}
 
 	/* Security Attributes */
+	if (file->sec_attr_len > sizeof(buf))
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
 	memcpy(buf, file->sec_attr, file->sec_attr_len);
 	sc_asn1_put_tag(0x86, buf, file->sec_attr_len, p, *outlen - (p - out), &p);
 
 	/* Life cycle status */
 	if (file->prop_attr_len) {
+		if (file->prop_attr_len > sizeof(buf))
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
 		memcpy(buf, file->prop_attr, file->prop_attr_len);
 		sc_asn1_put_tag(0x8A, buf, file->prop_attr_len, p, *outlen - (p - out), &p);
 	}
@@ -340,7 +316,7 @@ static int setcos_construct_fci_44(sc_card_t *card, const sc_file_t *file, u8 *o
 
 static int setcos_construct_fci(sc_card_t *card, const sc_file_t *file, u8 *out, size_t *outlen)
 {
-	if (card->type == SC_CARD_TYPE_SETCOS_44 || 
+	if (card->type == SC_CARD_TYPE_SETCOS_44 ||
 	    card->type == SC_CARD_TYPE_SETCOS_NIDEL ||
 	    SETCOS_IS_EID_APPLET(card))
 		return setcos_construct_fci_44(card, file, out, outlen);
@@ -401,7 +377,8 @@ static int setcos_pin_index_44(int *pins, int len, int pin)
 			return i;
 		}
 	}
-	assert(i != len); /* Too much PINs, shouldn't happen */
+	if (i == len)
+		return SC_ERROR_INTERNAL;
 	return 0;
 }
 
@@ -459,6 +436,7 @@ static int setcos_create_file_44(sc_card_t *card, sc_file_t *file)
 		/* Get enabled commands + required Keys/Pins  */
 		memset(bCommands_pin, 0, sizeof(bCommands_pin));
 		for (i = 7; i >= 0; i--) {  /* for each AC Setcos operation */
+			int pin_index;
 			bCommands_always <<= 1;
 			bCommands_key <<= 1;
 
@@ -476,7 +454,11 @@ static int setcos_create_file_44(sc_card_t *card, sc_file_t *file)
 					sc_log(card->ctx,  "SetCOS 4.4 PIN refs can only be 1..7\n");
 					return SC_ERROR_INVALID_ARGUMENTS;
 				}
-				bCommands_pin[setcos_pin_index_44(pins, sizeof(pins)/sizeof(pins[0]), (int) bNumber)] |= 1 << i;
+				pin_index = setcos_pin_index_44(pins, sizeof(pins) / sizeof(pins[0]), (int)bNumber);
+				if (pin_index < 0) {
+					return SC_ERROR_INTERNAL;
+				}
+				bCommands_pin[pin_index] |= 1 << i;
 				break;
 			case SC_AC_TERM:			/* key */
 				bKeyNumber = bNumber;	/* There should be only 1 key */
@@ -569,7 +551,8 @@ static int setcos_set_security_env2(sc_card_t *card,
 	u8 *p;
 	int r, locked = 0;
 
-	assert(card != NULL && env != NULL);
+	if (card == NULL || env == NULL)
+		return SC_ERROR_INTERNAL;
 
 	if (card->type == SC_CARD_TYPE_SETCOS_44 ||
 	    card->type == SC_CARD_TYPE_SETCOS_NIDEL ||
@@ -593,11 +576,11 @@ static int setcos_set_security_env2(sc_card_t *card,
 		break;
 	case SC_SEC_OPERATION_SIGN:
 		/* Should be 0x41 */
-		apdu.p1 = ((card->type == SC_CARD_TYPE_SETCOS_FINEID_V2) ||
-		           (card->type == SC_CARD_TYPE_SETCOS_FINEID_V2_2048) ||
-		           (card->type == SC_CARD_TYPE_SETCOS_44) ||
-			   (card->type == SC_CARD_TYPE_SETCOS_NIDEL) || 
-			   SETCOS_IS_EID_APPLET(card)) ? 0x41 : 0x81;
+		apdu.p1 = ((card->type == SC_CARD_TYPE_SETCOS_44) ||
+					  (card->type == SC_CARD_TYPE_SETCOS_NIDEL) ||
+					  SETCOS_IS_EID_APPLET(card))
+					  ? 0x41
+					  : 0x81;
 		apdu.p2 = 0xB6;
 		break;
 	default:
@@ -617,8 +600,7 @@ static int setcos_set_security_env2(sc_card_t *card,
 		p += env->file_ref.len;
 	}
 	if (env->flags & SC_SEC_ENV_KEY_REF_PRESENT &&
-	    !(card->type == SC_CARD_TYPE_SETCOS_NIDEL ||
-	      card->type == SC_CARD_TYPE_SETCOS_FINEID_V2_2048)) {
+			!(card->type == SC_CARD_TYPE_SETCOS_NIDEL)) {
 		if (env->flags & SC_SEC_ENV_KEY_REF_SYMMETRIC)
 			*p++ = 0x83;
 		else
@@ -627,7 +609,7 @@ static int setcos_set_security_env2(sc_card_t *card,
 		memcpy(p, env->key_ref, env->key_ref_len);
 		p += env->key_ref_len;
 	}
-	r = p - sbuf;
+	r = (int)(p - sbuf);
 	apdu.lc = r;
 	apdu.datalen = r;
 	apdu.data = sbuf;
@@ -640,13 +622,13 @@ static int setcos_set_security_env2(sc_card_t *card,
 	if (apdu.datalen != 0) {
 		r = sc_transmit_apdu(card, &apdu);
 		if (r) {
-			sc_log(card->ctx, 
+			sc_log(card->ctx,
 				"%s: APDU transmit failed", sc_strerror(r));
 			goto err;
 		}
 		r = sc_check_sw(card, apdu.sw1, apdu.sw2);
 		if (r) {
-			sc_log(card->ctx, 
+			sc_log(card->ctx,
 				"%s: Card returned error", sc_strerror(r));
 			goto err;
 		}
@@ -679,8 +661,6 @@ static int setcos_set_security_env(sc_card_t *card,
 		}
 		switch (card->type) {
 		case SC_CARD_TYPE_SETCOS_PKI:
-		case SC_CARD_TYPE_SETCOS_FINEID:
-		case SC_CARD_TYPE_SETCOS_FINEID_V2_2048:
 		case SC_CARD_TYPE_SETCOS_NIDEL:
 		case SC_CARD_TYPE_SETCOS_44:
 		case SC_CARD_TYPE_SETCOS_EID_V2_0:
@@ -695,7 +675,8 @@ static int setcos_set_security_env(sc_card_t *card,
 		/* potential FIXME: return an error, if an unsupported
 		 * pad or hash was requested, although this shouldn't happen.
 		 */
-		if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1)
+		if ((env->operation == SC_SEC_OPERATION_SIGN && env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01) ||
+				(env->operation == SC_SEC_OPERATION_DECIPHER && env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02))
 			tmp.algorithm_ref = 0x02;
 		if (tmp.algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA1)
 			tmp.algorithm_ref |= 0x10;
@@ -808,7 +789,7 @@ static void parse_sec_attr_44(sc_file_t *file, const u8 *buf, size_t len)
 			/* Get KeyNumber if available */
 			if(iKeyLen) {
 				int iSC;
-				if (len < 1+(size_t)iACLen)
+				if (len < 1 + iACLen)
 					break;
 				iSC = buf[iOffset+iACLen];
 
@@ -868,7 +849,7 @@ static void parse_sec_attr_44(sc_file_t *file, const u8 *buf, size_t len)
 			}
 
 			/* Encryption key present ? */
-			iPinCount = iACLen > 0 ? iACLen - 1 : 0;
+			iPinCount = iACLen > 0 ? (int)iACLen - 1 : 0;
 
 			if (buf[iOffset] & 0x20) {
 				int iSC;
@@ -921,9 +902,6 @@ static int setcos_select_file(sc_card_t *card,
 	int r;
 
 	r = iso_ops->select_file(card, in_path, file);
-	/* Certain FINeID cards for organisations return 6A88 instead of 6A82 for missing files */
-	if (card->flags & _FINEID_BROKEN_SELECT_FLAG && r == SC_ERROR_DATA_OBJECT_NOT_FOUND)
-		return SC_ERROR_FILE_NOT_FOUND;
 	if (r)
 		return r;
 	if (file != NULL) {
@@ -943,7 +921,7 @@ static int setcos_list_files(sc_card_t *card, u8 * buf, size_t buflen)
 	int r;
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_2_SHORT, 0xAA, 0, 0);
-	if (card->type == SC_CARD_TYPE_SETCOS_44 || 
+	if (card->type == SC_CARD_TYPE_SETCOS_44 ||
 	    card->type == SC_CARD_TYPE_SETCOS_NIDEL ||
 	    SETCOS_IS_EID_APPLET(card))
 		apdu.cla = 0x80;
@@ -956,7 +934,7 @@ static int setcos_list_files(sc_card_t *card, u8 * buf, size_t buflen)
 		return 0; /* no files found */
 	if (apdu.resplen == 0)
 		return sc_check_sw(card, apdu.sw1, apdu.sw2);
-	return apdu.resplen;
+	return (int)apdu.resplen;
 }
 
 static int setcos_process_fci(sc_card_t *card, sc_file_t *file,
@@ -986,6 +964,9 @@ static int setcos_putdata(struct sc_card *card, struct sc_cardctl_setcos_data_ob
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
+	if (!data_obj || !data_obj->Data)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	memset(&apdu, 0, sizeof(apdu));
 	apdu.cse     = SC_APDU_CASE_3_SHORT;
 	apdu.cla     = 0x00;
@@ -1012,6 +993,9 @@ static int setcos_getdata(struct sc_card *card, struct sc_cardctl_setcos_data_ob
 	struct sc_apdu			apdu;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
+
+	if (!data_obj || !data_obj->Data)
+		return SC_ERROR_INVALID_ARGUMENTS;
 
 	memset(&apdu, 0, sizeof(apdu));
 	apdu.cse     = SC_APDU_CASE_2_SHORT;
@@ -1051,30 +1035,42 @@ static int setcos_generate_store_key(sc_card_t *card,
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
+	if (!data || !data->pubexp)
+		return SC_ERROR_INVALID_ARGUMENTS;
+	if (data->op_type == OP_TYPE_STORE && (!data->primep || !data->primeq))
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	/* Setup key-generation parameters */
 	len = 0;
 	if (data->op_type == OP_TYPE_GENERATE)
 		sbuf[len++] = 0x92;	/* algo ID: RSA CRT */
 	else
 		sbuf[len++] = 0x9A;	/* algo ID: EXTERNALLY GENERATED RSA CRT */
-	sbuf[len++] = 0x00;	
+	sbuf[len++] = 0x00;
 	sbuf[len++] = data->mod_len / 256;	/* 2 bytes for modulus bitlength */
 	sbuf[len++] = data->mod_len % 256;
 
+	if (len + 2 + BYTES4BITS(data->pubexp_len) > sizeof(sbuf))
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	sbuf[len++] = data->pubexp_len / 256;   /* 2 bytes for pubexp bitlength */
 	sbuf[len++] = data->pubexp_len % 256;
-	memcpy(sbuf + len, data->pubexp, (data->pubexp_len + 7) / 8);
-	len += (data->pubexp_len + 7) / 8;
+	memcpy(sbuf + len, data->pubexp, BYTES4BITS(data->pubexp_len));
+	len += BYTES4BITS(data->pubexp_len);
 
 	if (data->op_type == OP_TYPE_STORE) {
+		if (len + 4 + BYTES4BITS(data->primep_len) + BYTES4BITS(data->primeq_len) > sizeof(sbuf)) {
+			sc_mem_clear(sbuf, sizeof(sbuf));
+			return SC_ERROR_INVALID_ARGUMENTS;
+		}
 		sbuf[len++] = data->primep_len / 256;
 		sbuf[len++] = data->primep_len % 256;
-		memcpy(sbuf + len, data->primep, (data->primep_len + 7) / 8);
-		len += (data->primep_len + 7) / 8;
+		memcpy(sbuf + len, data->primep, BYTES4BITS(data->primep_len));
+		len += BYTES4BITS(data->primep_len);
 		sbuf[len++] = data->primeq_len / 256;
 		sbuf[len++] = data->primeq_len % 256;
-		memcpy(sbuf + len, data->primeq, (data->primeq_len + 7) / 8);
-		len += (data->primeq_len + 7) / 8;		
+		memcpy(sbuf + len, data->primeq, BYTES4BITS(data->primeq_len));
+		len += BYTES4BITS(data->primeq_len);
 	}
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x46, 0x00, 0x00);
@@ -1084,6 +1080,7 @@ static int setcos_generate_store_key(sc_card_t *card,
 	apdu.lc	= len;
 
 	r = sc_transmit_apdu(card, &apdu);
+	sc_mem_clear(sbuf, sizeof(sbuf));
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);

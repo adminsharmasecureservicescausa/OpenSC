@@ -2,7 +2,7 @@
  * piv-tool.c: Tool for accessing smart cards with libopensc
  *
  * Copyright (C) 2001  Juha Yrjölä <juha.yrjola@iki.fi>
- * Copyright (C) 2005,2010 Douglas E. Engert <deengert@gmail.com>
+ * Copyright (C) 2005,2010-2026 Douglas E. Engert <deengert@gmail.com>
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -16,7 +16,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -58,6 +58,7 @@
 #include "libopensc/cardctl.h"
 #include "libopensc/cards.h"
 #include "libopensc/asn1.h"
+#include "libopensc/log.h"
 #include "util.h"
 #include "libopensc/sc-ossl-compat.h"
 
@@ -91,25 +92,25 @@ static const struct option options[] = {
 };
 
 static const char *option_help[] = {
-	"Print the card serial number",
-	"Identify the card and print its name",
-	"Authenticate using default 3DES key",
-	"Generate key <ref>:<alg> 9A:06 on card, and output pubkey",
-	"Load an object <containerID> containerID as defined in 800-73 without leading 0x",
-	"Load a cert <ref> where <ref> is 9A,9C,9D or 9E",
-	"Load a cert that has been gzipped <ref>",
-	"Output file for cert or key",
-	"Input file for cert",
-	"Sends an APDU in format AA:BB:CC:DD:EE:FF...",
-	"Uses reader number <arg> [0]",
-	"Wait for a card to be inserted",
-	"Verbose operation, may be used several times",
+		"Print the card serial number",
+		"Identify the card and print its name",
+		"Authenticate using default 3DES key",
+		"Generate key <ref>:<alg> 9A:06 on card, and output pubkey",
+		"Load an object <containerID> containerID as defined in 800-73 without leading 0x",
+		"Load a cert <ref> where <ref> is 9A,9C,9D or 9E",
+		"Load a cert that has been gzipped <ref>",
+		"Output file for cert or key",
+		"Input file for cert",
+		"Sends an APDU in format AA:BB:CC:DD:EE:FF...",
+		"Uses reader number <arg> [0]",
+		"Wait for a card to be inserted",
+		"Verbose operation, may be used several times",
+		"",
 };
 
 static sc_context_t *ctx = NULL;
 static sc_card_t *card = NULL;
-static BIO * bp = NULL;
-static EVP_PKEY * evpkey = NULL;
+static BIO *bp = NULL;
 
 static int load_object(const char * object_id, const char * object_file)
 {
@@ -122,14 +123,14 @@ static int load_object(const char * object_id, const char * object_file)
 	int r = -1;
 	struct stat stat_buf;
 
-    if(!object_file || (fp=fopen(object_file, "rb")) == NULL){
-        printf("Cannot open object file, %s %s\n",
-			(object_file)?object_file:"", strerror(errno));
+	if (!object_file || (fp = fopen(object_file, "rb")) == NULL) {
+		printf("Cannot open object file, %s %s\n",
+				(object_file) ? object_file : "", strerror(errno));
 		goto err;
-    }
+	}
 
 	if (0 != stat(object_file, &stat_buf)) {
-		printf("unable to read file %s\n",object_file);
+		printf("unable to read file %s\n", object_file);
 		goto err;
 	}
 	derlen = stat_buf.st_size;
@@ -145,7 +146,7 @@ static int load_object(const char * object_id, const char * object_file)
 	}
 	/* check if tag and length are valid */
 	body = (u8 *)sc_asn1_find_tag(card->ctx, der, derlen, 0x53, &bodylen);
-	if (body == NULL || derlen != body  - der +  bodylen) {
+	if (body == NULL || derlen != body - der + bodylen) {
 		fprintf(stderr, "object tag or length not valid\n");
 		goto err;
 	}
@@ -184,20 +185,20 @@ static int load_cert(const char * cert_id, const char * cert_file,
 	int r = -1;
 
 	if (!cert_file) {
-        printf("Missing cert file\n");
+		printf("Missing cert file\n");
 		goto err;
 	}
 
-    if((fp=fopen(cert_file, "rb"))==NULL){
-        printf("Cannot open cert file, %s %s\n",
+	if ((fp = fopen(cert_file, "rb")) == NULL) {
+		printf("Cannot open cert file, %s %s\n",
 				cert_file, strerror(errno));
-        goto err;
-    }
+		goto err;
+	}
 	if (compress) { /* file is gzipped already */
 		struct stat stat_buf;
 
 		if (0 != stat(cert_file, &stat_buf)) {
-			printf("unable to read file %s\n",cert_file);
+			printf("unable to read file %s\n", cert_file);
 			goto err;
 		}
 		derlen = stat_buf.st_size;
@@ -208,16 +209,16 @@ static int load_cert(const char * cert_id, const char * cert_file,
 			goto err;
 		}
 		if (1 != fread(der, derlen, 1, fp)) {
-			printf("unable to read file %s\n",cert_file);
+			printf("unable to read file %s\n", cert_file);
 			goto err;
 		}
 	} else {
 		cert = PEM_read_X509(fp, &cert, NULL, NULL);
-    	if(cert == NULL){
-        	printf("file %s does not contain PEM-encoded certificate\n",
-				 cert_file);
-        	goto err;
-    	}
+		if (cert == NULL) {
+			sc_log_openssl(ctx);
+			printf("file %s does not contain PEM-encoded certificate\n", cert_file);
+			goto err;
+		}
 
 		derlen = i2d_X509(cert, NULL);
 		der = malloc(derlen);
@@ -247,7 +248,7 @@ static int load_cert(const char * cert_id, const char * cert_file,
 	}
 	/* we pass length  and  8 bits of flag to card-piv.c write_binary */
 	/* pass in its a cert and if needs compress */
-	r = sc_write_binary(card, 0, der, derlen, (derlen<<8) | (compress<<4) | 1);
+	r = sc_write_binary(card, 0, der, derlen, (derlen << 8) | (compress << 4) | 1);
 
 err:
 	free(der);
@@ -269,7 +270,6 @@ static int admin_mode(const char* admin_info)
 			(sc_hex_to_bin(admin_info+2, opts+1, &buflen) == 0) &&
 			buflen == 2) {
 		opts[0] = admin_info[0];
-
 	} else {
 		fprintf(stderr, " admin_mode params <M|A>:<keyref>:<alg>\n");
 		return -1;
@@ -277,26 +277,26 @@ static int admin_mode(const char* admin_info)
 
 	r = sc_card_ctl(card, SC_CARDCTL_PIV_AUTHENTICATE, &opts);
 	if (r)
-		fprintf(stderr, " admin_mode failed %d\n", r);
+		fprintf(stderr, " admin_mode failed %s\n", sc_strerror(r));
 	return r;
 }
 
 /* generate a new key pair, and save public key in newkey */
 static int gen_key(const char * key_info)
 {
-	int r;
+	int r = 1;
 	u8 buf[2];
 	size_t buflen = 2;
 	sc_cardctl_piv_genkey_info_t
-		keydata = {0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0};
-	unsigned long expl;
-	u8 expc[4];
+		keydata = {0, 0, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0};
+	EVP_PKEY *evpkey = NULL;
 #if !defined(OPENSSL_NO_EC)
 	int nid = -1;
 #endif
+
 	sc_hex_to_bin(key_info, buf, &buflen);
 	if (buflen != 2) {
-		fprintf(stderr, "<keyref>:<algid> invalid, example: 9A:06\n");
+		fprintf(stderr, "<keyref>:<algid> invalid. Example: 9A:07 to create 9A key with RSA 2048\n");
 		return 2;
 	}
 	switch (buf[0]) {
@@ -304,10 +304,30 @@ static int gen_key(const char * key_info)
 		case 0x9c:
 		case 0x9d:
 		case 0x9e:
+		case 0x82: /* retired keys */
+		case 0x83:
+		case 0x84:
+		case 0x85:
+		case 0x86:
+		case 0x87:
+		case 0x88:
+		case 0x89:
+		case 0x8a:
+		case 0x8b:
+		case 0x8c:
+		case 0x8d:
+		case 0x8e:
+		case 0x8f:
+		case 0x90:
+		case 0x91:
+		case 0x92:
+		case 0x93:
+		case 0x94:
+		case 0x95:
 			keydata.key_num = buf[0];
 			break;
 		default:
-			fprintf(stderr, "<keyref>:<algid> must be 9A, 9C, 9D or 9E\n");
+			fprintf(stderr, "<keyref> must be 9A, 9C, 9D, 9E or 82-95 \n");
 			return 2;
 	}
 
@@ -322,9 +342,17 @@ static int gen_key(const char * key_info)
 		case 0x14: keydata.key_bits = 0;
 			nid = NID_secp384r1;
 			break;
+		case 0xE0:
+			keydata.key_bits = 0;
+			nid = NID_ED25519;
+			break;
+		case 0xE1:
+			keydata.key_bits = 0;
+			nid = NID_X25519;
+			break;
 #endif
 		default:
-			fprintf(stderr, "<keyref>:<algid> algid=RSA - 05, 06, 07 for 3072, 1024, 2048;EC - 11, 14 for 256, 384\n");
+			fprintf(stderr, "<algid> must be: RSA - 05, 06, 07 for 3072, 1024, 2048; EC - 11, 14 for 256, 384; E0 for ED25519; or E1 X25519\n");
 			return 2;
 	}
 
@@ -333,105 +361,149 @@ static int gen_key(const char * key_info)
 
 	r = sc_card_ctl(card, SC_CARDCTL_PIV_GENERATE_KEY, &keydata);
 	if (r) {
-		fprintf(stderr, "gen_key failed %d\n", r);
-		return r;
+		fprintf(stderr, "gen_key failed %s\n", sc_strerror(r));
+		return 1;
 	}
 
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 	evpkey = EVP_PKEY_new();
+	if (!evpkey) {
+		sc_log_openssl(ctx);
+		fprintf(stderr, "allocation of key failed\n");
+		r = 1;
+		goto out;
+	}
 #endif
 
 	if (keydata.key_bits > 0) { /* RSA key */
 		BIGNUM *newkey_n, *newkey_e;
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
-		RSA * newkey = NULL;
-		newkey = RSA_new();
-		if (newkey == NULL) {
-			EVP_PKEY_free(evpkey);
-			free(keydata.pubkey);
-			fprintf(stderr, "gen_key RSA_new failed %d\n",r);
-			return -1;
-		}
+		RSA *newkey = NULL;
 #else
-		EVP_PKEY_CTX *ctx = NULL;
+		EVP_PKEY_CTX *cctx = NULL;
 		OSSL_PARAM_BLD *bld = NULL;
 		OSSL_PARAM *params = NULL;
 #endif
 
-		if (!keydata.pubkey) {
-			fprintf(stderr, "gen_key failed %d\n", r);
-			free(keydata.pubkey);
-			EVP_PKEY_free(evpkey);
-#if OPENSSL_VERSION_NUMBER < 0x30000000L
-			RSA_free(newkey);
-#endif
-			return -1;
+		if (!keydata.pubkey || !keydata.exponent) {
+			fprintf(stderr, "gen_key failed %s\n", sc_strerror(r));
+			r = 1;
+			goto out;
 		}
 
-		newkey_n = BN_bin2bn(keydata.pubkey, keydata.pubkey_len, NULL);
-		expl = keydata.exponent;
-		expc[3] = (u8) expl & 0xff;
-		expc[2] = (u8) (expl >>8) & 0xff;
-		expc[1] = (u8) (expl >>16) & 0xff;
-		expc[0] = (u8) (expl >>24) & 0xff;
-		newkey_e = BN_bin2bn(expc, 4, NULL);
-		free(keydata.pubkey);
-		keydata.pubkey_len = 0;
+		newkey_n = BN_bin2bn(keydata.pubkey, (int)keydata.pubkey_len, NULL);
+		newkey_e = BN_bin2bn(keydata.exponent, (int)keydata.exponent_len, NULL);
+		if (!newkey_n || !newkey_e) {
+			sc_log_openssl(ctx);
+			fprintf(stderr, "conversion or key params failed\n");
+			r = 1;
+			goto out;
+		}
 
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
+		newkey = RSA_new();
+		if (!newkey) {
+			sc_log_openssl(ctx);
+			fprintf(stderr, "gen_key RSA_new failed\n");
+			r = 1;
+			goto out;
+		}
+
 		if (RSA_set0_key(newkey, newkey_n, newkey_e, NULL) != 1) {
-			fprintf(stderr, "gen_key unable to set RSA values");
-			EVP_PKEY_free(evpkey);
+			sc_log_openssl(ctx);
 			RSA_free(newkey);
 			BN_free(newkey_n);
 			BN_free(newkey_e);
-			return -1;
+			fprintf(stderr, "gen_key unable to set RSA values");
+			r = 1;
+			goto out;
 		}
 
 		if (verbose)
-			RSA_print_fp(stdout, newkey,0);
+			RSA_print_fp(stdout, newkey, 0);
 
-		EVP_PKEY_assign_RSA(evpkey, newkey);
+		if (EVP_PKEY_assign_RSA(evpkey, newkey) != 1) {
+			sc_log_openssl(ctx);
+			RSA_free(newkey);
+			BN_free(newkey_n);
+			BN_free(newkey_e);
+			fprintf(stderr, "gen_key unable to set RSA values");
+			r = 1;
+			goto out;
+		}
 #else
 		if (!(bld = OSSL_PARAM_BLD_new()) ||
-			OSSL_PARAM_BLD_push_BN(bld, "n", newkey_n) != 1 ||
-			OSSL_PARAM_BLD_push_BN(bld, "e", newkey_e) != 1 ||
-			!(params = OSSL_PARAM_BLD_to_param(bld))) {
+				OSSL_PARAM_BLD_push_BN(bld, "n", newkey_n) != 1 ||
+				OSSL_PARAM_BLD_push_BN(bld, "e", newkey_e) != 1 ||
+				!(params = OSSL_PARAM_BLD_to_param(bld))) {
+			sc_log_openssl(ctx);
 			OSSL_PARAM_BLD_free(bld);
 			BN_free(newkey_n);
 			BN_free(newkey_e);
-			return -1;
+			r = 1;
+			goto out;
 		}
-		params = OSSL_PARAM_BLD_to_param(bld);
+
+		OSSL_PARAM_BLD_free(bld);
 		BN_free(newkey_n);
 		BN_free(newkey_e);
 
-		ctx = EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL);
-		if (!ctx ||
-			EVP_PKEY_fromdata_init(ctx) != 1 ||
-			EVP_PKEY_fromdata(ctx, &evpkey, EVP_PKEY_KEYPAIR, params) != 1) {
-			fprintf(stderr, "gen_key unable to gen RSA");
-			EVP_PKEY_CTX_free(ctx);
+		cctx = EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL);
+		if (!cctx ||
+				EVP_PKEY_fromdata_init(cctx) != 1 ||
+				EVP_PKEY_fromdata(cctx, &evpkey, EVP_PKEY_KEYPAIR, params) != 1) {
+			sc_log_openssl(ctx);
+			EVP_PKEY_CTX_free(cctx);
 			OSSL_PARAM_free(params);
-			return -1;
+			fprintf(stderr, "gen_key unable to gen RSA");
+			r = 1;
+			goto out;
 		}
 		if (verbose)
 			EVP_PKEY_print_public_fp(stdout, evpkey, 0, NULL);
 
-		EVP_PKEY_CTX_free(ctx);
+		EVP_PKEY_CTX_free(cctx);
 		OSSL_PARAM_free(params);
 #endif
+
+#ifdef EVP_PKEY_ED25519
+	} else if (nid == NID_ED25519 || nid == NID_X25519) {
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+		fprintf(stderr, "This build of OpenSSL does not support ED25519 or X25519 keys\n");
+		r = 1;
+		goto out;
+#else
+		if (!keydata.ecpoint) {
+			fprintf(stderr, "gen_key failed\n");
+			r = 1;
+			goto out;
+		}
+		evpkey = EVP_PKEY_new_raw_public_key(nid, NULL, keydata.ecpoint, keydata.ecpoint_len);
+		if (!evpkey) {
+			sc_log_openssl(ctx);
+			fprintf(stderr, "gen key failed ti copy 25519 pubkey\n");
+			r = 1;
+			goto out;
+		}
+
+		if (verbose)
+			EVP_PKEY_print_public_fp(stdout, evpkey, 0, NULL);
+#endif /* OPENSSL_VERSION_NUMBER < 0x30000000L */
+#else
+		fprintf(stderr, "This build of OpenSSL does not support ED25519 or X25519 keys\n");
+		return -1;
+#endif		 /* EVP_PKEY_ED25519 */
 	} else { /* EC key */
 #if !defined(OPENSSL_NO_EC)
 		int i;
-		BIGNUM *x;
-		BIGNUM *y;
+		BIGNUM *x = NULL;
+		BIGNUM *y = NULL;
 		EC_GROUP * ecgroup = NULL;
 		EC_POINT * ecpoint = NULL;
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 		EC_KEY * eckey = NULL;
 #else
-		EVP_PKEY_CTX *ctx = NULL;
+		EVP_PKEY_CTX *cctx = NULL;
 		OSSL_PARAM_BLD *bld = NULL;
 		OSSL_PARAM *params = NULL;
 		size_t len = 0;
@@ -440,9 +512,9 @@ static int gen_key(const char * key_info)
 #endif
 
 		if (!keydata.ecpoint) {
-			fprintf(stderr, "gen_key failed %d\n", r);
-			EVP_PKEY_free(evpkey);
-			return -1;
+			fprintf(stderr, "gen_key failed\n");
+			r = 1;
+			goto out;
 		}
 
 		ecgroup = EC_GROUP_new_by_curve_name(nid);
@@ -450,101 +522,147 @@ static int gen_key(const char * key_info)
 		ecpoint = EC_POINT_new(ecgroup);
 
 		/* PIV returns 04||x||y  and x and y are the same size */
-		i = (keydata.ecpoint_len - 1)/2;
+		i = (int)(keydata.ecpoint_len - 1) / 2;
 		x = BN_bin2bn(keydata.ecpoint + 1, i, NULL);
-		y = BN_bin2bn(keydata.ecpoint + 1 + i, i, NULL) ;
+		y = BN_bin2bn(keydata.ecpoint + 1 + i, i, NULL);
+		if (!x || !y) {
+			sc_log_openssl(ctx);
+			BN_free(x);
+			BN_free(y);
+			EC_GROUP_free(ecgroup);
+			EC_POINT_free(ecpoint);
+			r = 1;
+			goto out;
+		}
 		r = EC_POINT_set_affine_coordinates(ecgroup, ecpoint, x, y, NULL);
 
-		free(keydata.ecpoint);
-		keydata.ecpoint_len = 0;
 		BN_free(x);
 		BN_free(y);
 
 		if (r == 0) {
+			sc_log_openssl(ctx);
 			fprintf(stderr, "EC_POINT_set_affine_coordinates_GFp failed\n");
-			EVP_PKEY_free(evpkey);
 			EC_GROUP_free(ecgroup);
 			EC_POINT_free(ecpoint);
-			return -1;
+			r = 1;
+			goto out;
 		}
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 		eckey = EC_KEY_new();
+		if (eckey == NULL) {
+			sc_log_openssl(ctx);
+			fprintf(stderr, "EC_KEY_new failed\n");
+			EC_GROUP_free(ecgroup);
+			EC_POINT_free(ecpoint);
+			r = 1;
+			goto out;
+		}
 		r = EC_KEY_set_group(eckey, ecgroup);
 		EC_GROUP_free(ecgroup);
 		if (r == 0) {
+			sc_log_openssl(ctx);
 			fprintf(stderr, "EC_KEY_set_group failed\n");
-			EVP_PKEY_free(evpkey);
 			EC_POINT_free(ecpoint);
-			return -1;
+			EC_KEY_free(eckey);
+			r = 1;
+			goto out;
 		}
 		r = EC_KEY_set_public_key(eckey, ecpoint);
 		EC_POINT_free(ecpoint);
 		if (r == 0) {
+			sc_log_openssl(ctx);
 			fprintf(stderr, "EC_KEY_set_public_key failed\n");
-			EVP_PKEY_free(evpkey);
-			return -1;
+			EC_KEY_free(eckey);
+			r = 1;
+			goto out;
 		}
 
 		if (verbose)
 			EC_KEY_print_fp(stdout, eckey, 0);
 
-		EVP_PKEY_assign_EC_KEY(evpkey, eckey);
+		if (EVP_PKEY_assign_EC_KEY(evpkey, eckey) != 1) {
+			EC_KEY_free(eckey);
+			sc_log_openssl(ctx);
+			r = 1;
+			goto out;
+		}
 #else
 		group_name = OBJ_nid2sn(nid);
 		len = EC_POINT_point2oct(ecgroup, ecpoint, POINT_CONVERSION_COMPRESSED, NULL, 0, NULL);
 		if (!(buf = malloc(len))) {
+			sc_log_openssl(ctx);
 			fprintf(stderr, "EC_KEY_set_public_key out of memory\n");
 			EC_GROUP_free(ecgroup);
 			EC_POINT_free(ecpoint);
-			return -1;
+			r = 1;
+			goto out;
 		}
 		if (EC_POINT_point2oct(ecgroup, ecpoint, POINT_CONVERSION_COMPRESSED, buf, len, NULL) == 0) {
+			sc_log_openssl(ctx);
 			fprintf(stderr, "EC_KEY_set_public_key failed\n");
 			EC_GROUP_free(ecgroup);
 			EC_POINT_free(ecpoint);
 			free(buf);
-			return -1;
+			r = 1;
+			goto out;
 		}
 
 		EC_GROUP_free(ecgroup);
 		EC_POINT_free(ecpoint);
 
 		if (!(bld = OSSL_PARAM_BLD_new()) ||
-			OSSL_PARAM_BLD_push_utf8_string(bld, "group", group_name, sizeof(group_name)) != 1 ||
-			OSSL_PARAM_BLD_push_octet_string(bld, "pub", buf, len) != 1 ||
-			!(params = OSSL_PARAM_BLD_to_param(bld))) {
+				OSSL_PARAM_BLD_push_utf8_string(bld, "group", group_name, strlen(group_name)) != 1 ||
+				OSSL_PARAM_BLD_push_octet_string(bld, "pub", buf, len) != 1 ||
+				!(params = OSSL_PARAM_BLD_to_param(bld))) {
+			sc_log_openssl(ctx);
 			OSSL_PARAM_BLD_free(bld);
 			free(buf);
-			return -1;
+			r = 1;
+			goto out;
 		}
 		free(buf);
 		OSSL_PARAM_BLD_free(bld);
 
-		ctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
-		if (!ctx ||
-			EVP_PKEY_fromdata_init(ctx) != 1 ||
-			EVP_PKEY_fromdata(ctx, &evpkey, EVP_PKEY_KEYPAIR, params) != 1) {
+		cctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+		if (!cctx ||
+				EVP_PKEY_fromdata_init(cctx) != 1 ||
+				EVP_PKEY_fromdata(cctx, &evpkey, EVP_PKEY_KEYPAIR, params) != 1) {
+			sc_log_openssl(ctx);
 			fprintf(stderr, "gen_key unable to gen EC key");
-			EVP_PKEY_CTX_free(ctx);
+			EVP_PKEY_CTX_free(cctx);
 			OSSL_PARAM_free(params);
-			return -1;
+			r = 1;
+			goto out;
 		}
 		if (verbose)
 			EVP_PKEY_print_public_fp(stdout, evpkey, 0, NULL);
 
-		EVP_PKEY_CTX_free(ctx);
+		EVP_PKEY_CTX_free(cctx);
 		OSSL_PARAM_free(params);
 #endif
+#else  /* OPENSSL_NO_EC */
 		fprintf(stderr, "This build of OpenSSL does not support EC keys\n");
 		r = 1;
 #endif /* OPENSSL_NO_EC */
 
 	}
-	if (bp)
-		r = i2d_PUBKEY_bio(bp, evpkey);
 
-	if (evpkey)
-		EVP_PKEY_free(evpkey);
+	if (bp) {
+		r = i2d_PUBKEY_bio(bp, evpkey);
+		if (r != 1) {
+			sc_log_openssl(ctx);
+			fprintf(stderr, "Failed to encode public key");
+			r = 1;
+			goto out;
+		}
+	}
+	r = SC_SUCCESS;
+out:
+	free(keydata.pubkey);
+	free(keydata.exponent);
+	free(keydata.ecpoint);
+
+	EVP_PKEY_free(evpkey);
 
 	return r;
 }
@@ -555,7 +673,8 @@ static int send_apdu(void)
 	sc_apdu_t apdu;
 	u8 buf[SC_MAX_APDU_BUFFER_SIZE+3];
 	u8 rbuf[8192];
-	size_t len0, r;
+	size_t len0, i;
+	int r;
 	int c;
 
 	for (c = 0; c < opt_apdu_count; c++) {
@@ -572,8 +691,8 @@ static int send_apdu(void)
 		apdu.resplen = sizeof(rbuf);
 
 		printf("Sending: ");
-		for (r = 0; r < len0; r++)
-			printf("%02X ", buf[r]);
+		for (i = 0; i < len0; i++)
+			printf("%02X ", buf[i]);
 		printf("\n");
 		r = sc_transmit_apdu(card, &apdu);
 		if (r) {
@@ -595,7 +714,7 @@ static void print_serial(sc_card_t *in_card)
 
 	r = sc_card_ctl(in_card, SC_CARDCTL_GET_SERIALNR, &serial);
 	if (r < 0)
-		fprintf(stderr, "sc_card_ctl(*, SC_CARDCTL_GET_SERIALNR, *) failed %d\n", r);
+		fprintf(stderr, "sc_card_ctl(*, SC_CARDCTL_GET_SERIALNR, *) failed %s\n", sc_strerror(r));
 	else
 		util_hex_dump_asc(stdout, serial.value, serial.len, -1);
 }
@@ -702,7 +821,7 @@ int main(int argc, char *argv[])
 	if (out_file) {
 		bp = BIO_new(BIO_s_file());
 		if (!BIO_write_filename(bp, (char *)out_file))
-		    goto end;
+			goto end;
 	} else {
 		bp = BIO_new(BIO_s_file());
 		BIO_set_fp(bp,stdout,BIO_NOCLOSE);
@@ -710,6 +829,9 @@ int main(int argc, char *argv[])
 
 	memset(&ctx_param, 0, sizeof(sc_context_param_t));
 	ctx_param.app_name = app_name;
+	ctx_param.debug    = verbose;
+	if (verbose)
+		ctx_param.debug_file = stderr;
 
 	r = sc_context_create(&ctx, &ctx_param);
 	if (r != SC_SUCCESS) {
@@ -728,7 +850,7 @@ int main(int argc, char *argv[])
 		goto end;
 	}
 
-	err = util_connect_card(ctx, &card, opt_reader, opt_wait, verbose);
+	err = util_connect_card(ctx, &card, opt_reader, opt_wait);
 	if (err)
 		goto end;
 

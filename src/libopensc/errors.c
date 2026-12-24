@@ -15,10 +15,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -126,20 +126,20 @@ const char *sc_strerror(int error)
 	const unsigned int p15i_base = -SC_ERROR_PKCS15INIT;
 
 	const char *sm_errors[] = {
-		"Generic Secure Messaging error",
-		"Data enciphering error",
-		"Invalid secure messaging level",
-		"No session keys",
-		"Invalid session keys",
-		"Secure Messaging not initialized",
-		"Cannot authenticate card",
-		"Random generation error",
-		"Secure messaging keyset not found",
-		"IFD data missing",
-		"SM not applied",
-		"SM session already active",
-		"Invalid checksum"
-	};
+			"Generic Secure Messaging error",
+			"Data enciphering error",
+			"Invalid secure messaging level",
+			"No session keys",
+			"Invalid session keys",
+			"Secure Messaging not initialized",
+			"Cannot authenticate card",
+			"Random generation error",
+			"Secure messaging keyset not found",
+			"IFD data missing",
+			"SM not applied",
+			"SM session already active",
+			"Invalid checksum",
+			"Incorrect SM data objects"};
 	const unsigned int sm_base = -SC_ERROR_SM;
 
 	const char *misc_errors[] = {
@@ -154,7 +154,7 @@ const char *sc_strerror(int error)
 
 	if (!error)
 		return no_errors;
-	error_index = error < 0 ? -((long long int) error) : error;
+	error_index = error < 0 ? (unsigned)(-(long long int)error) : (unsigned)error;
 
 	if (error_index >= misc_base) {
 		errors = misc_errors;

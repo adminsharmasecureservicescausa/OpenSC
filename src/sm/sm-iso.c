@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -55,23 +55,22 @@ static const struct sc_asn1_entry c_sm_rapdu[] = {
 };
 
 static int
-add_iso_pad(const u8 *data, size_t datalen, int block_size, u8 **padded)
+add_iso_pad(const u8 *data, size_t datalen, size_t block_size, u8 **padded)
 {
 	u8 *p;
-	size_t p_len;
+	int p_len;
 
 	if (!padded)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	/* calculate length of padded message */
-	p_len = (datalen / block_size) * block_size + block_size;
+	p_len = (int)((datalen / block_size) * block_size + block_size);
 
 	p = realloc(*padded, p_len);
 	if (!p)
 		return SC_ERROR_OUT_OF_MEMORY;
 
 	if (*padded != data)
-		/* Flawfinder: ignore */
 		memcpy(p, data, datalen);
 
 	*padded = p;
@@ -102,7 +101,7 @@ add_padding(const struct iso_sm_ctx *ctx, const u8 *data, size_t datalen,
 					*padded = NULL;
 				}
 			}
-			return datalen;
+			return (int)datalen;
 		case SM_ISO_PADDING:
 			return add_iso_pad(data, datalen, ctx->block_length, padded);
 		default:
@@ -141,7 +140,7 @@ rm_padding(u8 padding_indicator, const u8 *data, size_t datalen)
 			return SC_ERROR_NOT_SUPPORTED;
 	}
 
-	return len;
+	return (int)len;
 }
 
 static int format_le(size_t le, struct sc_asn1_entry *le_entry,
@@ -191,14 +190,13 @@ static int prefix_buf(u8 prefix, u8 *buf, size_t buflen, u8 **cat)
 	if (ptr_same) {
 		memmove(p + 1, p, buflen);
 	} else {
-		/* Flawfinder: ignore */
 		memcpy(p + 1, buf, buflen);
 	}
 	p[0] = prefix;
 
 	*cat = p;
 
-	return buflen + 1;
+	return (int)buflen + 1;
 }
 
 static int format_data(sc_card_t *card, const struct iso_sm_ctx *ctx,
@@ -282,7 +280,8 @@ static int sm_encrypt(const struct iso_sm_ctx *ctx, sc_card_t *card,
 	struct sc_asn1_entry sm_capdu[5];
 	u8 *p, *le = NULL, *sm_data = NULL, *fdata = NULL, *mac_data = NULL,
 	   *asn1 = NULL, *mac = NULL, *resp_data = NULL;
-	size_t sm_data_len, fdata_len, mac_data_len, asn1_len, mac_len, le_len;
+	size_t sm_data_len, fdata_len, mac_data_len, asn1_len, mac_len, le_len,
+			cryptogram_len;
 	int r;
 	sc_apdu_t *sm_apdu = NULL;
 
@@ -440,7 +439,6 @@ static int sm_encrypt(const struct iso_sm_ctx *ctx, sc_card_t *card,
 			goto err;
 		}
 		mac_data = p;
-		/* Flawfinder: ignore */
 		memcpy(mac_data + mac_data_len, asn1, asn1_len);
 		mac_data_len += asn1_len;
 		r = add_padding(ctx, mac_data, mac_data_len, &mac_data);
@@ -469,23 +467,25 @@ static int sm_encrypt(const struct iso_sm_ctx *ctx, sc_card_t *card,
 	sm_apdu->data = sm_data;
 	sm_apdu->datalen = sm_data_len;
 	sm_apdu->lc = sm_data_len;
-	sm_apdu->le = 0;
 	/* for encrypted APDUs we usually get authenticated status bytes (4B), a
-	 * MAC (2B without data) and a cryptogram with padding indicator (2B tag
-	 * and indicator, max. 2B/3B ASN.1 length, without data). The cryptogram is
-	 * always padded to the block size. */
+	 * MAC (2B without data) and a cryptogram preceded by the padding-content
+	 * indicator (1B). The cryptogram is always padded to the block size and
+	 * the size of its tag and length is whatever ASN.1 needs to encode that
+	 * much data, independent of the APDU being short or extended. */
+	cryptogram_len = 1 + ((apdu->resplen + 1) / ctx->block_length + 1) * ctx->block_length;
+	r = sc_asn1_put_tag(SC_ASN1_TAG_CONTEXT | 0x07, NULL, cryptogram_len, NULL, 0, NULL);
+	if (r < 0)
+		goto err;
+	sm_apdu->resplen = 4 + 2 + mac_len + (size_t)r;
 	if (apdu->cse & SC_APDU_EXT) {
 		sm_apdu->cse = SC_APDU_CASE_4_EXT;
-		sm_apdu->resplen = 4 + 2 + mac_len + 2 + 3 + ((apdu->resplen+1)/ctx->block_length+1)*ctx->block_length;
-		if (sm_apdu->resplen > SC_MAX_EXT_APDU_RESP_SIZE)
-			sm_apdu->resplen = SC_MAX_EXT_APDU_RESP_SIZE;
+		sm_apdu->le = SC_MAX_EXT_APDU_RESP_SIZE;
 	} else {
 		sm_apdu->cse = SC_APDU_CASE_4_SHORT;
-		sm_apdu->resplen = 4 + 2 + mac_len + 2 + 2 + ((apdu->resplen+1)/ctx->block_length+1)*ctx->block_length;
-		if (sm_apdu->resplen > SC_MAX_APDU_RESP_SIZE)
-			sm_apdu->resplen = SC_MAX_APDU_RESP_SIZE;
+		sm_apdu->le = SC_MAX_APDU_RESP_SIZE;
 	}
-	resp_data = calloc(sm_apdu->resplen, 1);
+
+	resp_data = calloc(1, sm_apdu->resplen);
 	if (!resp_data) {
 		r = SC_ERROR_OUT_OF_MEMORY;
 		goto err;
@@ -536,7 +536,12 @@ static int sm_decrypt(const struct iso_sm_ctx *ctx, sc_card_t *card,
 		r = SC_ERROR_UNKNOWN_DATA_RECEIVED;
 		goto err;
 	}
-
+	if (sm_rapdu[0].flags & SC_ASN1_PRESENT && sm_rapdu[1].flags & SC_ASN1_PRESENT) {
+		sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
+				"Cryptogram (0x85) and padded cryptogram (0x87) are mutually exclusive");
+		r = SC_ERROR_UNKNOWN_DATA_RECEIVED;
+		goto err;
+	}
 
 	if (sm_rapdu[3].flags & SC_ASN1_PRESENT) {
 		/* copy from sm_apdu to my_sm_apdu, but leave mac at default */
@@ -550,7 +555,7 @@ static int sm_decrypt(const struct iso_sm_ctx *ctx, sc_card_t *card,
 		if (r < 0) {
 			goto err;
 		}
-		
+
 		r = ctx->verify_authentication(card, ctx, mac, mac_len,
 				mac_data, r);
 		if (r < 0)
@@ -563,7 +568,8 @@ static int sm_decrypt(const struct iso_sm_ctx *ctx, sc_card_t *card,
 
 
 	if (sm_rapdu[1].flags & SC_ASN1_PRESENT) {
-		if (ctx->padding_indicator != fdata[0]) {
+		if (fdata_len < 1 || ctx->padding_indicator != fdata[0]) {
+			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE, "Invalid padding indicator");
 			r = SC_ERROR_UNKNOWN_DATA_RECEIVED;
 			goto err;
 		}
@@ -584,14 +590,11 @@ static int sm_decrypt(const struct iso_sm_ctx *ctx, sc_card_t *card,
 		}
 
 		if (apdu->resplen < (size_t) r || (r && !apdu->resp)) {
-			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE,
-					"Response of SM APDU %"SC_FORMAT_LEN_SIZE_T"u byte%s too long",
-					r-apdu->resplen,
-					r-apdu->resplen < 2 ? "" : "s");
+			sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE, "Response of SM APDU %zu byte%s too long",
+					r - apdu->resplen, r - apdu->resplen < 2 ? "" : "s");
 			r = SC_ERROR_OUT_OF_MEMORY;
 			goto err;
 		}
-		/* Flawfinder: ignore */
 		memcpy(apdu->resp, data, r);
 		apdu->resplen = r;
 	} else {

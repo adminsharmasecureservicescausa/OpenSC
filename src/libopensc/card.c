@@ -15,14 +15,13 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
-#include <assert.h>
 #include <stdlib.h>
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
@@ -163,11 +162,10 @@ static void sc_card_free(sc_card_t *card)
 		int i;
 		for (i=0; i<card->algorithm_count; i++)   {
 			struct sc_algorithm_info *info = (card->algorithms + i);
-			if (info->algorithm == SC_ALGORITHM_EC) {
-				struct sc_ec_parameters ep = info->u._ec.params;
-
-				free(ep.named_curve);
-				free(ep.der.value);
+			if (info->algorithm == SC_ALGORITHM_EC ||
+					info->algorithm == SC_ALGORITHM_EDDSA ||
+					info->algorithm == SC_ALGORITHM_XEDDSA) {
+				sc_clear_ec_params(&info->u._ec.params);
 			}
 		}
 		free(card->algorithms);
@@ -175,9 +173,6 @@ static void sc_card_free(sc_card_t *card)
 		card->algorithms = NULL;
 		card->algorithm_count = 0;
 	}
-
-	sc_file_free(card->cache.current_ef);
-	sc_file_free(card->cache.current_df);
 
 	if (card->mutex != NULL) {
 		int r = sc_mutex_destroy(card->ctx, card->mutex);
@@ -207,7 +202,7 @@ size_t sc_get_max_recv_size(const sc_card_t *card)
 
 	/*  Override card limitations with reader limitations. */
 	if (card->reader->max_recv_size != 0
-			&& (card->reader->max_recv_size < card->max_recv_size))
+			&& (card->reader->max_recv_size < max_recv_size))
 		max_recv_size = card->reader->max_recv_size;
 
 	return max_recv_size;
@@ -235,7 +230,7 @@ size_t sc_get_max_send_size(const sc_card_t *card)
 
 	/*  Override card limitations with reader limitations. */
 	if (card->reader->max_send_size != 0
-			&& (card->reader->max_send_size < card->max_send_size))
+			&& (card->reader->max_send_size < max_send_size))
 		max_send_size = card->reader->max_send_size;
 
 	return max_send_size;
@@ -379,13 +374,11 @@ int sc_connect_card(sc_reader_t *reader, sc_card_t **card_out)
 	card->max_recv_size = sc_get_max_recv_size(card);
 	card->max_send_size = sc_get_max_send_size(card);
 
-	sc_log(ctx,
-	       "card info name:'%s', type:%i, flags:0x%lX, max_send/recv_size:%"SC_FORMAT_LEN_SIZE_T"u/%"SC_FORMAT_LEN_SIZE_T"u",
-	       card->name, card->type, card->flags, card->max_send_size,
-	       card->max_recv_size);
+	sc_log(ctx, "card info name:'%s', type:%i, flags:0x%lX, max_send/recv_size:%zu/%zu",
+			card->name, card->type, card->flags, card->max_send_size, card->max_recv_size);
 
 #ifdef ENABLE_SM
-        /* Check, if secure messaging module present. */
+	/* Check, if secure messaging module present. */
 	r = sc_card_sm_check(card);
 	if (r)   {
 		sc_log(ctx, "cannot load secure messaging module");
@@ -448,7 +441,6 @@ int sc_reset(sc_card_t *card, int do_cold_reset)
 		return r;
 
 	r = card->reader->ops->reset(card->reader, do_cold_reset);
-	sc_invalidate_cache(card);
 
 	r2 = sc_mutex_unlock(card->ctx, card->mutex);
 	if (r2 != SC_SUCCESS) {
@@ -477,7 +469,6 @@ int sc_lock(sc_card_t *card)
 		if (card->reader->ops->lock != NULL) {
 			r = card->reader->ops->lock(card->reader);
 			while (r == SC_ERROR_CARD_RESET || r == SC_ERROR_READER_REATTACHED) {
-				sc_invalidate_cache(card);
 				if (was_reset++ > 4) /* TODO retry a few times */
 					break;
 				r = card->reader->ops->lock(card->reader);
@@ -485,11 +476,15 @@ int sc_lock(sc_card_t *card)
 			if (r == 0)
 				reader_lock_obtained = 1;
 		}
-		if (r == 0)
-			card->cache.valid = 1;
 	}
 	if (r == 0)
 		card->lock_count++;
+
+	r2 = sc_mutex_unlock(card->ctx, card->mutex);
+	if (r2 != SC_SUCCESS) {
+		sc_log(card->ctx, "unable to release card->mutex lock");
+		r = r != SC_SUCCESS ? r : r2;
+	}
 
 	if (r == 0 && was_reset > 0) {
 #ifdef ENABLE_SM
@@ -498,23 +493,10 @@ int sc_lock(sc_card_t *card)
 #endif
 	}
 
-	r2 = sc_mutex_unlock(card->ctx, card->mutex);
-	if (r2 != SC_SUCCESS) {
-		sc_log(card->ctx, "unable to release card->mutex lock");
-		r = r != SC_SUCCESS ? r : r2;
-	}
-
 	/* give card driver a chance to do something when reader lock first obtained */
 	if (r == 0 && reader_lock_obtained == 1  && card->ops->card_reader_lock_obtained) {
-		r = card->ops->card_reader_lock_obtained(card, was_reset);
-		/* return value of card->reader->ops->lock is overwritten here
-		   by card->ops->card_reader_lock_obtained */
-		if (r != 0) {
-			/* unlock reader and get the card to its original state in case of failure*/
-			if (card->reader->ops->unlock != NULL)
-				r = card->reader->ops->unlock(card->reader);
-			card->lock_count--;
-		}
+		if (SC_SUCCESS != card->ops->card_reader_lock_obtained(card, was_reset))
+			sc_log(card->ctx, "card_reader_lock_obtained failed");
 	}
 
 	LOG_FUNC_RETURN(card->ctx, r);
@@ -531,18 +513,13 @@ int sc_unlock(sc_card_t *card)
 
 	r = sc_mutex_lock(card->ctx, card->mutex);
 	if (r != SC_SUCCESS)
-		return r;
+		LOG_FUNC_RETURN(card->ctx, r);
 
 	if (card->lock_count < 1) {
-		return SC_ERROR_INVALID_ARGUMENTS;
+		sc_mutex_unlock(card->ctx, card->mutex);
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 	}
 	if (--card->lock_count == 0) {
-		if (card->flags & SC_CARD_FLAG_KEEP_ALIVE) {
-			/* Multiple processes accessing the card will most likely render
-			 * the card cache useless. To not have a bad cache, we explicitly
-			 * invalidate it. */
-			sc_invalidate_cache(card);
-		}
 		/* release reader lock */
 		if (card->reader->ops->unlock != NULL)
 			r = card->reader->ops->unlock(card->reader);
@@ -587,9 +564,8 @@ int sc_create_file(sc_card_t *card, sc_file_t *file)
 	if (r != SC_SUCCESS)
 		pbuf[0] = '\0';
 
-	sc_log(card->ctx,
-	       "called; type=%d, path=%s, id=%04i, size=%"SC_FORMAT_LEN_SIZE_T"u",
-	       in_path->type, pbuf, file->id, file->size);
+	sc_log(card->ctx, "called; type=%d, path=%s, id=%04i, size=%zu",
+			in_path->type, pbuf, file->id, file->size);
 	/* ISO 7816-4: "Number of data bytes in the file, including structural information if any"
 	 * can not be bigger than two bytes */
 	if (file->size > 0xFFFF)
@@ -624,7 +600,7 @@ int sc_delete_file(sc_card_t *card, const sc_path_t *path)
 }
 
 int sc_read_binary(sc_card_t *card, unsigned int idx,
-		   unsigned char *buf, size_t count, unsigned long flags)
+		   unsigned char *buf, size_t count, unsigned long *flags)
 {
 	size_t max_le = sc_get_max_recv_size(card);
 	size_t todo = count;
@@ -633,8 +609,7 @@ int sc_read_binary(sc_card_t *card, unsigned int idx,
 	if (card == NULL || card->ops == NULL || buf == NULL) {
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
-	sc_log(card->ctx, "called; %"SC_FORMAT_LEN_SIZE_T"u bytes at index %d",
-	       count, idx);
+	sc_log(card->ctx, "called; %zu bytes at index %d", count, idx);
 	if (count == 0)
 		LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 
@@ -654,19 +629,25 @@ int sc_read_binary(sc_card_t *card, unsigned int idx,
 	LOG_TEST_RET(card->ctx, r, "sc_lock() failed");
 
 	while (todo > 0) {
-		size_t chunk = todo > max_le ? max_le : todo;
+		size_t chunk = MIN(todo, max_le);
 
 		r = card->ops->read_binary(card, idx, buf, chunk, flags);
 		if (r == 0 || r == SC_ERROR_FILE_END_REACHED)
 			break;
-		if ((idx > SIZE_MAX - (size_t) r)
-				|| (size_t) r > todo) {
-			/* `idx + r` or `todo - r` would overflow */
-			r = SC_ERROR_OFFSET_TOO_LARGE;
+		if (r < 0 && todo != count) {
+			/* the last command failed, but previous ones succeeded.
+			 * Let's just return what we've successfully read. */
+			sc_log(card->ctx, "Subsequent read failed with %d, returning what was read successfully.", r);
+			break;
 		}
 		if (r < 0) {
 			sc_unlock(card);
 			LOG_FUNC_RETURN(card->ctx, r);
+		}
+		if ((idx > SIZE_MAX - (size_t) r) || (size_t) r > todo) {
+			/* `idx + r` or `todo - r` would overflow */
+			sc_unlock(card);
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OFFSET_TOO_LARGE);
 		}
 
 		todo -= (size_t) r;
@@ -676,7 +657,7 @@ int sc_read_binary(sc_card_t *card, unsigned int idx,
 
 	sc_unlock(card);
 
-	LOG_FUNC_RETURN(card->ctx, count - todo);
+	LOG_FUNC_RETURN(card->ctx, (int)(count - todo));
 }
 
 int sc_write_binary(sc_card_t *card, unsigned int idx,
@@ -689,8 +670,7 @@ int sc_write_binary(sc_card_t *card, unsigned int idx,
 	if (card == NULL || card->ops == NULL || buf == NULL) {
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
-	sc_log(card->ctx, "called; %"SC_FORMAT_LEN_SIZE_T"u bytes at index %d",
-	       count, idx);
+	sc_log(card->ctx, "called; %zu bytes at index %d", count, idx);
 	if (count == 0)
 		LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 
@@ -702,19 +682,19 @@ int sc_write_binary(sc_card_t *card, unsigned int idx,
 	LOG_TEST_RET(card->ctx, r, "sc_lock() failed");
 
 	while (todo > 0) {
-		size_t chunk = todo > max_lc ? max_lc : todo;
+		size_t chunk = MIN(todo, max_lc);
 
 		r = card->ops->write_binary(card, idx, buf, chunk, flags);
 		if (r == 0 || r == SC_ERROR_FILE_END_REACHED)
 			break;
-		if ((idx > SIZE_MAX - (size_t) r)
-				|| (size_t) r > todo) {
-			/* `idx + r` or `todo - r` would overflow */
-			r = SC_ERROR_OFFSET_TOO_LARGE;
-		}
 		if (r < 0) {
 			sc_unlock(card);
 			LOG_FUNC_RETURN(card->ctx, r);
+		}
+		if ((idx > SIZE_MAX - (size_t) r) || (size_t) r > todo) {
+			/* `idx + r` or `todo - r` would overflow */
+			sc_unlock(card);
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OFFSET_TOO_LARGE);
 		}
 
 		todo -= (size_t) r;
@@ -724,7 +704,7 @@ int sc_write_binary(sc_card_t *card, unsigned int idx,
 
 	sc_unlock(card);
 
-	LOG_FUNC_RETURN(card->ctx, count - todo);
+	LOG_FUNC_RETURN(card->ctx, (int)(count - todo));
 }
 
 int sc_update_binary(sc_card_t *card, unsigned int idx,
@@ -737,8 +717,7 @@ int sc_update_binary(sc_card_t *card, unsigned int idx,
 	if (card == NULL || card->ops == NULL || buf == NULL) {
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
-	sc_log(card->ctx, "called; %"SC_FORMAT_LEN_SIZE_T"u bytes at index %d",
-	       count, idx);
+	sc_log(card->ctx, "called; %zu bytes at index %d", count, idx);
 	if (count == 0)
 		LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 
@@ -758,19 +737,19 @@ int sc_update_binary(sc_card_t *card, unsigned int idx,
 	LOG_TEST_RET(card->ctx, r, "sc_lock() failed");
 
 	while (todo > 0) {
-		size_t chunk = todo > max_lc ? max_lc : todo;
+		size_t chunk = MIN(todo, max_lc);
 
 		r = card->ops->update_binary(card, idx, buf, chunk, flags);
 		if (r == 0 || r == SC_ERROR_FILE_END_REACHED)
 			break;
-		if ((idx > SIZE_MAX - (size_t) r)
-				|| (size_t) r > todo) {
-			/* `idx + r` or `todo - r` would overflow */
-			r = SC_ERROR_OFFSET_TOO_LARGE;
-		}
 		if (r < 0) {
 			sc_unlock(card);
 			LOG_FUNC_RETURN(card->ctx, r);
+		}
+		if ((idx > SIZE_MAX - (size_t) r) || (size_t) r > todo) {
+			/* `idx + r` or `todo - r` would overflow */
+			sc_unlock(card);
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OFFSET_TOO_LARGE);
 		}
 
 		todo -= (size_t) r;
@@ -780,7 +759,7 @@ int sc_update_binary(sc_card_t *card, unsigned int idx,
 
 	sc_unlock(card);
 
-	LOG_FUNC_RETURN(card->ctx, count - todo);
+	LOG_FUNC_RETURN(card->ctx, (int)(count - todo));
 }
 
 
@@ -792,9 +771,7 @@ int sc_erase_binary(struct sc_card *card, unsigned int idx, size_t count,  unsig
 	if (card == NULL || card->ops == NULL) {
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
-	sc_log(card->ctx,
-	       "called; erase %"SC_FORMAT_LEN_SIZE_T"u bytes from offset %d",
-	       count, idx);
+	sc_log(card->ctx, "called; erase %zu bytes from offset %d", count, idx);
 	if (count == 0)
 		LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 
@@ -809,14 +786,14 @@ int sc_erase_binary(struct sc_card *card, unsigned int idx, size_t count,  unsig
 		r = card->ops->erase_binary(card, idx, todo, flags);
 		if (r == 0 || r == SC_ERROR_FILE_END_REACHED)
 			break;
-		if ((idx > SIZE_MAX - (size_t) r)
-				|| (size_t) r > todo) {
-			/* `idx + r` or `todo - r` would overflow */
-			r = SC_ERROR_OFFSET_TOO_LARGE;
-		}
 		if (r < 0) {
 			sc_unlock(card);
 			LOG_FUNC_RETURN(card->ctx, r);
+		}
+		if ((idx > SIZE_MAX - (size_t) r) || (size_t) r > todo) {
+			/* `idx + r` or `todo - r` would overflow */
+			sc_unlock(card);
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OFFSET_TOO_LARGE);
 		}
 
 		todo -= (size_t) r;
@@ -825,7 +802,7 @@ int sc_erase_binary(struct sc_card *card, unsigned int idx, size_t count,  unsig
 
 	sc_unlock(card);
 
-	LOG_FUNC_RETURN(card->ctx, count - todo);
+	LOG_FUNC_RETURN(card->ctx, (int)(count - todo));
 }
 
 
@@ -950,25 +927,57 @@ int sc_get_challenge(sc_card_t *card, u8 *rnd, size_t len)
 	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 }
 
-int sc_read_record(sc_card_t *card, unsigned int rec_nr, u8 *buf,
-		   size_t count, unsigned long flags)
+int sc_read_record(sc_card_t *card, unsigned int rec_nr, unsigned int idx,
+		   u8 *buf ,size_t count, unsigned long flags)
 {
+	size_t max_le = sc_get_max_recv_size(card);
+	size_t todo = count;
 	int r;
 
-	if (card == NULL) {
+	if (card == NULL || card->ops == NULL || buf == NULL) {
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
 	LOG_FUNC_CALLED(card->ctx);
+	if (count == 0)
+		LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 
 	if (card->ops->read_record == NULL)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_NOT_SUPPORTED);
 
-	r = card->ops->read_record(card, rec_nr, buf, count, flags);
-	if (r == SC_SUCCESS) {
-		r = count;
+	/* lock the card now to avoid deselection of the file */
+	r = sc_lock(card);
+	LOG_TEST_RET(card->ctx, r, "sc_lock() failed");
+
+	while (todo > 0) {
+		size_t chunk = MIN(todo, max_le);
+
+		r = card->ops->read_record(card, rec_nr, idx, buf, chunk, flags);
+		if (r == 0 || r == SC_ERROR_FILE_END_REACHED)
+			break;
+		if (r < 0 && todo != count) {
+			/* the last command failed, but previous ones succeeded.
+			 * Let's just return what we've successfully read. */
+			sc_log(card->ctx, "Subsequent read failed with %d, returning what was read successfully.", r);
+			break;
+		}
+		if (r < 0) {
+			sc_unlock(card);
+			LOG_FUNC_RETURN(card->ctx, r);
+		}
+		if ((idx > SIZE_MAX - (size_t) r) || (size_t) r > todo) {
+			/* `idx + r` or `todo - r` would overflow */
+			sc_unlock(card);
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OFFSET_TOO_LARGE);
+		}
+
+		todo -= (size_t) r;
+		buf  += (size_t) r;
+		idx  += (size_t) r;
 	}
 
-	LOG_FUNC_RETURN(card->ctx, r);
+	sc_unlock(card);
+
+	LOG_FUNC_RETURN(card->ctx, (int)(count - todo));
 }
 
 int sc_write_record(sc_card_t *card, unsigned int rec_nr, const u8 * buf,
@@ -986,7 +995,7 @@ int sc_write_record(sc_card_t *card, unsigned int rec_nr, const u8 * buf,
 
 	r = card->ops->write_record(card, rec_nr, buf, count, flags);
 	if (r == SC_SUCCESS) {
-		r = count;
+		r = (int)count;
 	}
 
 	LOG_FUNC_RETURN(card->ctx, r);
@@ -1007,31 +1016,57 @@ int sc_append_record(sc_card_t *card, const u8 * buf, size_t count,
 
 	r = card->ops->append_record(card, buf, count, flags);
 	if (r == SC_SUCCESS) {
-		r = count;
+		r = (int)count;
 	}
 
 	LOG_FUNC_RETURN(card->ctx, r);
 }
 
-int sc_update_record(sc_card_t *card, unsigned int rec_nr, const u8 * buf,
-		     size_t count, unsigned long flags)
+int sc_update_record(sc_card_t *card, unsigned int rec_nr, unsigned int idx,
+		     const u8 * buf, size_t count, unsigned long flags)
 {
+	size_t max_lc = sc_get_max_send_size(card);
+	size_t todo = count;
 	int r;
 
-	if (card == NULL) {
+	if (card == NULL || card->ops == NULL || buf == NULL) {
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
 	LOG_FUNC_CALLED(card->ctx);
+	if (count == 0)
+		LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 
 	if (card->ops->update_record == NULL)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_NOT_SUPPORTED);
 
-	r = card->ops->update_record(card, rec_nr, buf, count, flags);
-	if (r == SC_SUCCESS) {
-		r = count;
+	/* lock the card now to avoid deselection of the file */
+	r = sc_lock(card);
+	LOG_TEST_RET(card->ctx, r, "sc_lock() failed");
+
+	while (todo > 0) {
+		size_t chunk = MIN(todo, max_lc);
+
+		r = card->ops->update_record(card, rec_nr, idx, buf, chunk, flags);
+		if (r == 0 || r == SC_ERROR_FILE_END_REACHED)
+			break;
+		if (r < 0) {
+			sc_unlock(card);
+			LOG_FUNC_RETURN(card->ctx, r);
+		}
+		if ((idx > SIZE_MAX - (size_t) r) || (size_t) r > todo) {
+			/* `idx + r` or `todo - r` would overflow */
+			sc_unlock(card);
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OFFSET_TOO_LARGE);
+		}
+
+		todo -= (size_t) r;
+		buf  += (size_t) r;
+		idx  += (size_t) r;
 	}
 
-	LOG_FUNC_RETURN(card->ctx, r);
+	sc_unlock(card);
+
+	LOG_FUNC_RETURN(card->ctx, (int)(count - todo));
 }
 
 int sc_delete_record(sc_card_t *card, unsigned int rec_nr)
@@ -1059,7 +1094,7 @@ sc_card_ctl(sc_card_t *card, unsigned long cmd, void *args)
 	if (card == NULL) {
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
-	LOG_FUNC_CALLED(card->ctx);
+	sc_debug(card->ctx, SC_LOG_DEBUG_NORMAL, "called with cmd=%lu\n", cmd);
 
 	if (card->ops->card_ctl != NULL)
 		r = card->ops->card_ctl(card, cmd, args);
@@ -1104,12 +1139,13 @@ int _sc_card_add_symmetric_alg(sc_card_t *card, unsigned int algorithm,
 }
 
 static int
-_sc_card_add_ec_alg_int(sc_card_t *card, unsigned int key_length,
+_sc_card_add_ec_alg_int(sc_card_t *card, size_t key_length,
 			unsigned long flags, unsigned long ext_flags,
 			struct sc_object_id *curve_oid,
 			int algorithm)
 {
 	sc_algorithm_info_t info;
+	int r;
 
 	memset(&info, 0, sizeof(info));
 	sc_init_oid(&info.u._ec.params.id);
@@ -1119,13 +1155,22 @@ _sc_card_add_ec_alg_int(sc_card_t *card, unsigned int key_length,
 	info.flags = flags;
 
 	info.u._ec.ext_flags = ext_flags;
-	if (curve_oid)
+	if (curve_oid) {
 		info.u._ec.params.id = *curve_oid;
+		r = sc_encode_oid(card->ctx, &info.u._ec.params.id, &info.u._ec.params.der.value, &info.u._ec.params.der.len);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "sc_encode_oid failed");
+		r = sc_pkcs15_fix_ec_parameters(card->ctx, &info.u._ec.params);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "sc_pkcs15_fix_ec_parameters failed");
+	}
 
-	return _sc_card_add_algorithm(card, &info);
+	r = _sc_card_add_algorithm(card, &info);
+	return r;
+err:
+	sc_clear_ec_params(&info.u._ec.params);
+	return r;
 }
 
-int  _sc_card_add_ec_alg(sc_card_t *card, unsigned int key_length,
+int  _sc_card_add_ec_alg(sc_card_t *card, size_t key_length,
 			unsigned long flags, unsigned long ext_flags,
 			struct sc_object_id *curve_oid)
 {
@@ -1133,7 +1178,7 @@ int  _sc_card_add_ec_alg(sc_card_t *card, unsigned int key_length,
 		curve_oid, SC_ALGORITHM_EC);
 }
 
-int  _sc_card_add_eddsa_alg(sc_card_t *card, unsigned int key_length,
+int  _sc_card_add_eddsa_alg(sc_card_t *card, size_t key_length,
 			unsigned long flags, unsigned long ext_flags,
 			struct sc_object_id *curve_oid)
 {
@@ -1142,7 +1187,7 @@ int  _sc_card_add_eddsa_alg(sc_card_t *card, unsigned int key_length,
 		curve_oid, SC_ALGORITHM_EDDSA);
 }
 
-int  _sc_card_add_xeddsa_alg(sc_card_t *card, unsigned int key_length,
+int  _sc_card_add_xeddsa_alg(sc_card_t *card, size_t key_length,
 			unsigned long flags, unsigned long ext_flags,
 			struct sc_object_id *curve_oid)
 {
@@ -1151,46 +1196,46 @@ int  _sc_card_add_xeddsa_alg(sc_card_t *card, unsigned int key_length,
 		curve_oid, SC_ALGORITHM_XEDDSA);
 }
 
-sc_algorithm_info_t * sc_card_find_alg(sc_card_t *card,
-		unsigned int algorithm, unsigned int key_length, void *param)
+sc_algorithm_info_t *sc_card_find_alg(sc_card_t *card,
+		unsigned int algorithm, size_t key_length, void *param)
 {
 	int i;
 
 	for (i = 0; i < card->algorithm_count; i++) {
 		sc_algorithm_info_t *info = &card->algorithms[i];
 
-		if (info->algorithm != algorithm)
-			continue;
 		if (param && (info->algorithm == SC_ALGORITHM_EC ||
 			info->algorithm == SC_ALGORITHM_EDDSA ||
 			info->algorithm == SC_ALGORITHM_XEDDSA)) {
 			if (sc_compare_oid((struct sc_object_id *)param, &info->u._ec.params.id))
 				return info;
+		} else if (info->algorithm != algorithm) {
+			continue;
 		} else if (info->key_length == key_length)
 			return info;
 	}
 	return NULL;
 }
 
-sc_algorithm_info_t * sc_card_find_ec_alg(sc_card_t *card,
-		unsigned int key_length, struct sc_object_id *curve_name)
+sc_algorithm_info_t *sc_card_find_ec_alg(sc_card_t *card,
+		size_t key_length, struct sc_object_id *curve_name)
 {
 	return sc_card_find_alg(card, SC_ALGORITHM_EC, key_length, curve_name);
 }
 
-sc_algorithm_info_t * sc_card_find_eddsa_alg(sc_card_t *card,
-		unsigned int key_length, struct sc_object_id *curve_name)
+sc_algorithm_info_t *sc_card_find_eddsa_alg(sc_card_t *card,
+		size_t key_length, struct sc_object_id *curve_name)
 {
 	return sc_card_find_alg(card, SC_ALGORITHM_EDDSA, key_length, curve_name);
 }
 
-sc_algorithm_info_t * sc_card_find_xeddsa_alg(sc_card_t *card,
-		unsigned int key_length, struct sc_object_id *curve_name)
+sc_algorithm_info_t *sc_card_find_xeddsa_alg(sc_card_t *card,
+		size_t key_length, struct sc_object_id *curve_name)
 {
 	return sc_card_find_alg(card, SC_ALGORITHM_XEDDSA, key_length, curve_name);
 }
 
-int _sc_card_add_rsa_alg(sc_card_t *card, unsigned int key_length,
+int _sc_card_add_rsa_alg(sc_card_t *card, size_t key_length,
 			 unsigned long flags, unsigned long exponent)
 {
 	sc_algorithm_info_t info;
@@ -1199,19 +1244,24 @@ int _sc_card_add_rsa_alg(sc_card_t *card, unsigned int key_length,
 	info.algorithm = SC_ALGORITHM_RSA;
 	info.key_length = key_length;
 	info.flags = flags;
+	/* disable particular PKCS1 v1.5 padding type if also RAW is supported on card */
+	if ((info.flags & (SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_RAW)) == (SC_ALGORITHM_RSA_PAD_PKCS1 | SC_ALGORITHM_RSA_RAW)) {
+		if (card->ctx->disable_hw_pkcs1_padding & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01)
+			info.flags &= ~SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01;
+		if (card->ctx->disable_hw_pkcs1_padding & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02)
+			info.flags &= ~SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02;
+	}
 	info.u._rsa.exponent = exponent;
 
 	return _sc_card_add_algorithm(card, &info);
 }
 
-sc_algorithm_info_t * sc_card_find_rsa_alg(sc_card_t *card,
-		unsigned int key_length)
+sc_algorithm_info_t *sc_card_find_rsa_alg(sc_card_t *card, size_t key_length)
 {
 	return sc_card_find_alg(card, SC_ALGORITHM_RSA, key_length, NULL);
 }
 
-sc_algorithm_info_t * sc_card_find_gostr3410_alg(sc_card_t *card,
-		unsigned int key_length)
+sc_algorithm_info_t *sc_card_find_gostr3410_alg(sc_card_t *card, size_t key_length)
 {
 	return sc_card_find_alg(card, SC_ALGORITHM_GOSTR3410, key_length, NULL);
 }
@@ -1410,39 +1460,15 @@ scconf_block *sc_get_conf_block(sc_context_t *ctx, const char *name1, const char
 	return conf_block;
 }
 
-void sc_invalidate_cache(struct sc_card *card)
+void
+sc_clear_ec_params(struct sc_ec_parameters *ecp)
 {
-	if (card) {
-		sc_file_free(card->cache.current_ef);
-		sc_file_free(card->cache.current_df);
-		memset(&card->cache, 0, sizeof(card->cache));
-		card->cache.valid = 0;
+	if (ecp) {
+		free(ecp->named_curve);
+		free(ecp->der.value);
+		memset(ecp, 0, sizeof(struct sc_ec_parameters));
 	}
-}
-
-void sc_print_cache(struct sc_card *card)
-{
-	struct sc_context *ctx = NULL;
-
-	if (card == NULL)
-		return;
-	ctx = card->ctx;
-
-	if (!card->cache.valid || (!card->cache.current_ef && !card->cache.current_df))   {
-		sc_log(ctx, "card cache invalid");
-		return;
-	}
-
-	if (card->cache.current_ef)
-		sc_log(ctx, "current_ef(type=%i) %s", card->cache.current_ef->path.type,
-				sc_print_path(&card->cache.current_ef->path));
-
-	if (card->cache.current_df)
-		sc_log(ctx,
-		       "current_df(type=%i, aid_len=%"SC_FORMAT_LEN_SIZE_T"u) %s",
-		       card->cache.current_df->path.type,
-		       card->cache.current_df->path.aid.len,
-		       sc_print_path(&card->cache.current_df->path));
+	return;
 }
 
 int sc_copy_ec_params(struct sc_ec_parameters *dst, struct sc_ec_parameters *src)
@@ -1466,8 +1492,9 @@ int sc_copy_ec_params(struct sc_ec_parameters *dst, struct sc_ec_parameters *src
 		memcpy(dst->der.value, src->der.value, src->der.len);
 		dst->der.len = src->der.len;
 	}
-	src->type = dst->type;
-	src->field_length = dst->field_length;
+	dst->type = src->type;
+	dst->field_length = src->field_length;
+	dst->key_type = src->key_type;
 
 	return SC_SUCCESS;
 }
@@ -1499,11 +1526,7 @@ sc_card_sm_load(struct sc_card *card, const char *module_path, const char *in_mo
 	int rv = SC_ERROR_INTERNAL;
 	char *module = NULL;
 #ifdef _WIN32
-	char temp_path[PATH_MAX];
-	size_t temp_len;
 	const char path_delim = '\\';
-	char expanded_val[PATH_MAX];
-	DWORD expanded_len;
 #else
 	const char path_delim = '/';
 #endif
@@ -1516,24 +1539,9 @@ sc_card_sm_load(struct sc_card *card, const char *module_path, const char *in_mo
 	if (!in_module)
 		return sc_card_sm_unload(card);
 
-#ifdef _WIN32
-	if (!module_path || strlen(module_path) == 0)   {
-		temp_len = PATH_MAX-1;
-		rv = sc_ctx_win32_get_config_value(NULL, "SmDir", "Software\\OpenSC Project\\OpenSC",
-				temp_path, &temp_len);
-		if (rv == SC_SUCCESS) {
-			temp_path[temp_len] = '\0';
-			module_path = temp_path;
-		}
-	}
-	expanded_len = PATH_MAX;
-	expanded_len = ExpandEnvironmentStringsA(module_path, expanded_val, expanded_len);
-	if (0 < expanded_len && expanded_len < sizeof expanded_val)
-		module_path = expanded_val;
-#endif
 	sc_log(ctx, "SM module '%s' located in '%s'", in_module, module_path);
 	if (module_path && strlen(module_path) > 0)   {
-		int sz = strlen(in_module) + strlen(module_path) + 3;
+		size_t sz = strlen(in_module) + strlen(module_path) + 3;
 		module = malloc(sz);
 		if (module)
 			snprintf(module, sz, "%s%c%s", module_path, path_delim, in_module);
@@ -1608,6 +1616,12 @@ sc_card_sm_check(struct sc_card *card)
 	struct sc_context *ctx = card->ctx;
 	scconf_block *atrblock = NULL, *sm_conf_block = NULL;
 	int rv, ii;
+#ifdef _WIN32
+	char temp_path[PATH_MAX];
+	size_t temp_len = PATH_MAX - 1;
+	char expanded_val[PATH_MAX];
+	DWORD expanded_len = PATH_MAX;
+#endif
 
 	LOG_FUNC_CALLED(ctx);
 
@@ -1637,7 +1651,19 @@ sc_card_sm_check(struct sc_card *card)
 		LOG_TEST_RET(ctx, SC_ERROR_INCONSISTENT_CONFIGURATION, "SM configuration block not preset");
 
 	/* check if an external SM module has to be used */
+#ifdef _WIN32
+	rv = sc_ctx_win32_get_config_value(NULL, "SmDir", "Software\\" OPENSC_VS_FF_COMPANY_NAME "\\OpenSC" OPENSC_ARCH_SUFFIX,
+			temp_path, &temp_len);
+	if (rv == SC_SUCCESS) {
+		temp_path[temp_len] = '\0';
+		module_path = temp_path;
+	}
+	expanded_len = ExpandEnvironmentStringsA(module_path, expanded_val, expanded_len);
+	if (0 < expanded_len && expanded_len < sizeof expanded_val)
+		module_path = expanded_val;
+#else
 	module_path = scconf_get_str(sm_conf_block, "module_path", DEFAULT_SM_MODULE_PATH);
+#endif
 	module_name = scconf_get_str(sm_conf_block, "module_name", DEFAULT_SM_MODULE);
 	sc_log(ctx, "SM module '%s' in  '%s'", module_name, module_path);
 	if (!module_name)

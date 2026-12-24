@@ -17,7 +17,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #ifndef _AUX_DATA_H
@@ -32,8 +32,9 @@ extern "C" {
 #include "asn1.h"
 #include "types.h"
 
-#define SC_AUX_DATA_TYPE_NO_DATA	0x00
-#define SC_AUX_DATA_TYPE_MD_CMAP_RECORD	0x01
+#define SC_AUX_DATA_TYPE_NO_DATA	    0x00
+#define SC_AUX_DATA_TYPE_MD_CMAP_RECORD	    0x01
+#define SC_AUX_DATA_TYPE_PROP_KEY_GEN_PARAM 0x02
 
 /* From Windows Smart Card Minidriver Specification
  * Version 7.06
@@ -66,6 +67,7 @@ struct sc_auxiliary_data {
 	unsigned type;
 	union {
 		struct sc_md_cmap_record cmap_record;
+		void *proprietary_key_gen_params;
 	} data;
 };
 

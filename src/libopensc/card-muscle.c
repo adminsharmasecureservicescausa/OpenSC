@@ -15,10 +15,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -67,8 +67,11 @@ typedef struct muscle_private {
 static int muscle_finish(sc_card_t *card)
 {
 	muscle_private_t *priv = MUSCLE_DATA(card);
-	mscfs_free(priv->fs);
-	free(priv);
+	if (priv) {
+		mscfs_free(priv->fs);
+		free(priv);
+		card->drv_data = NULL;
+	}
 	return 0;
 }
 
@@ -80,10 +83,6 @@ static int muscle_match_card(sc_card_t *card)
 	sc_apdu_t apdu;
 	u8 response[64];
 	int r;
-
-	/* Since we send an APDU, the card's logout function may be called...
-	 * however it's not always properly nulled out... */
-	card->ops->logout = NULL;
 
 	if (msc_select_applet(card, muscleAppletId, sizeof muscleAppletId) == 1) {
 		/* Muscle applet is present, check the protocol version to be sure */
@@ -140,7 +139,8 @@ static unsigned short muscle_parse_singleAcl(const sc_acl_entry_t* acl)
 
 static void muscle_parse_acls(const sc_file_t* file, unsigned short* read_perm, unsigned short* write_perm, unsigned short* delete_perm)
 {
-	assert(read_perm && write_perm && delete_perm);
+	if (read_perm == NULL || write_perm == NULL || delete_perm == NULL)
+		return;
 	*read_perm =  muscle_parse_singleAcl(sc_file_get_acl_entry(file, SC_AC_OP_READ));
 	*write_perm =  muscle_parse_singleAcl(sc_file_get_acl_entry(file, SC_AC_OP_UPDATE));
 	*delete_perm =  muscle_parse_singleAcl(sc_file_get_acl_entry(file, SC_AC_OP_DELETE));
@@ -153,7 +153,7 @@ static int muscle_create_directory(sc_card_t *card, sc_file_t *file)
 	u8* oid = objectId.id;
 	unsigned id = file->id;
 	unsigned short read_perm = 0, write_perm = 0, delete_perm = 0;
-	int objectSize;
+	size_t objectSize;
 	int r;
 	if(id == 0) /* No null name files */
 		return SC_ERROR_INVALID_ARGUMENTS;
@@ -178,7 +178,7 @@ static int muscle_create_directory(sc_card_t *card, sc_file_t *file)
 static int muscle_create_file(sc_card_t *card, sc_file_t *file)
 {
 	mscfs_t *fs = MUSCLE_FS(card);
-	int objectSize = file->size;
+	size_t objectSize = file->size;
 	unsigned short read_perm = 0, write_perm = 0, delete_perm = 0;
 	msc_id objectId;
 	int r;
@@ -198,7 +198,7 @@ static int muscle_create_file(sc_card_t *card, sc_file_t *file)
 	return r;
 }
 
-static int muscle_read_binary(sc_card_t *card, unsigned int idx, u8* buf, size_t count, unsigned long flags)
+static int muscle_read_binary(sc_card_t *card, unsigned int idx, u8* buf, size_t count, unsigned long *flags)
 {
 	mscfs_t *fs = MUSCLE_FS(card);
 	int r;
@@ -208,6 +208,14 @@ static int muscle_read_binary(sc_card_t *card, unsigned int idx, u8* buf, size_t
 
 	r = mscfs_check_selection(fs, -1);
 	if(r < 0) LOG_FUNC_RETURN(card->ctx, r);
+	r = mscfs_check_cache(fs);
+	if(r < 0) LOG_FUNC_RETURN(card->ctx, r);
+	if (!fs->cache.array
+			|| fs->currentFileIndex < 0
+			|| fs->currentFileIndex >= fs->cache.size) {
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_FILE_NOT_FOUND);
+	}
+
 	file = &fs->cache.array[fs->currentFileIndex];
 	objectId = file->objectId;
 	/* memcpy(objectId.id, file->objectId.id, 4); */
@@ -230,6 +238,14 @@ static int muscle_update_binary(sc_card_t *card, unsigned int idx, const u8* buf
 
 	r = mscfs_check_selection(fs, -1);
 	if(r < 0) LOG_FUNC_RETURN(card->ctx, r);
+	r = mscfs_check_cache(fs);
+	if(r < 0) LOG_FUNC_RETURN(card->ctx, r);
+	if (!fs->cache.array
+			|| fs->currentFileIndex < 0
+			|| fs->currentFileIndex >= fs->cache.size) {
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_FILE_NOT_FOUND);
+	}
+
 	file = &fs->cache.array[fs->currentFileIndex];
 
 	objectId = file->objectId;
@@ -240,7 +256,7 @@ static int muscle_update_binary(sc_card_t *card, unsigned int idx, const u8* buf
 		oid[2] = oid[3] = 0;
 	}
 	if(file->size < idx + count) {
-		int newFileSize = idx + count;
+		size_t newFileSize = idx + count;
 		u8* buffer = malloc(newFileSize);
 		if(buffer == NULL) LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
 
@@ -278,9 +294,10 @@ static int muscle_delete_mscfs_file(sc_card_t *card, mscfs_file_t *file_data)
 		int x;
 		mscfs_file_t *childFile;
 		/* Delete children */
-		mscfs_check_cache(fs);
+		r = mscfs_check_cache(fs);
+		if(r < 0) SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, r);
 
-		sc_log(card->ctx, 
+		sc_log(card->ctx,
 			"DELETING Children of: %02X%02X%02X%02X\n",
 			oid[0],oid[1],oid[2],oid[3]);
 		for(x = 0; x < fs->cache.size; x++) {
@@ -289,7 +306,7 @@ static int muscle_delete_mscfs_file(sc_card_t *card, mscfs_file_t *file_data)
 			objectId = childFile->objectId;
 
 			if(0 == memcmp(oid + 2, objectId.id, 2) && !childFile->deleteFile) {
-				sc_log(card->ctx, 
+				sc_log(card->ctx,
 					"DELETING: %02X%02X%02X%02X\n",
 					objectId.id[0],objectId.id[1],
 					objectId.id[2],objectId.id[3]);
@@ -323,10 +340,14 @@ static int muscle_delete_file(sc_card_t *card, const sc_path_t *path_in)
 	mscfs_t *fs = MUSCLE_FS(card);
 	mscfs_file_t *file_data = NULL;
 	int r = 0;
+	int x;
+
+	if (!path_in)
+		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_INVALID_ARGUMENTS);
 
 	r = mscfs_loadFileInfo(fs, path_in->value, path_in->len, &file_data, NULL);
 	if(r < 0) SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE,r);
-	for(int x = 0; x < fs->cache.size; x++) {
+	for (x = 0; x < fs->cache.size; x++) {
 		mscfs_file_t *file = &fs->cache.array[x];
 		file->deleteFile = 0;
 	}
@@ -372,12 +393,13 @@ static int select_item(sc_card_t *card, const sc_path_t *path_in, sc_file_t ** f
 {
 	mscfs_t *fs = MUSCLE_FS(card);
 	mscfs_file_t *file_data = NULL;
-	int pathlen = path_in->len;
+	size_t pathlen = path_in->len;
 	int r = 0;
 	int objectIndex;
 	u8* oid;
 
-	mscfs_check_cache(fs);
+	r = mscfs_check_cache(fs);
+	if(r < 0) SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, r);
 	r = mscfs_loadFileInfo(fs, path_in->value, path_in->len, &file_data, &objectIndex);
 	if(r < 0) SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE,r);
 
@@ -406,6 +428,8 @@ static int select_item(sc_card_t *card, const sc_path_t *path_in, sc_file_t ** f
 	if(file_out) {
 		sc_file_t *file;
 		file = sc_file_new();
+		if (!file)
+			SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_OUT_OF_MEMORY);
 		file->path = *path_in;
 		file->size = file_data->size;
 		file->id = (oid[2] << 8) | oid[3];
@@ -435,7 +459,8 @@ static int muscle_select_file(sc_card_t *card, const sc_path_t *path_in,
 {
 	int r;
 
-	assert(card != NULL && path_in != NULL);
+	if (card == NULL || path_in == NULL)
+		return SC_ERROR_INTERNAL;
 
 	switch (path_in->type) {
 	case SC_PATH_TYPE_FILE_ID:
@@ -524,16 +549,17 @@ static int muscle_list_files(sc_card_t *card, u8 *buf, size_t bufLen)
 {
 	muscle_private_t* priv = MUSCLE_DATA(card);
 	mscfs_t *fs = priv->fs;
-	int x;
+	int x, r;
 	int count = 0;
 
-	mscfs_check_cache(priv->fs);
+	r = mscfs_check_cache(priv->fs);
+	if(r < 0) SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, r);
 
 	for(x = 0; x < fs->cache.size; x++) {
 		u8* oid = fs->cache.array[x].objectId.id;
 		if (bufLen < 2)
 			break;
-		sc_log(card->ctx, 
+		sc_log(card->ctx,
 			"FILE: %02X%02X%02X%02X\n",
 			oid[0],oid[1],oid[2],oid[3]);
 		if(0 == memcmp(fs->currentPath, oid, 2)) {
@@ -548,12 +574,15 @@ static int muscle_list_files(sc_card_t *card, u8 *buf, size_t bufLen)
 	return count;
 }
 
-static int muscle_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *cmd,
-				int *tries_left)
+static int muscle_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *cmd)
 {
 	muscle_private_t* priv = MUSCLE_DATA(card);
 	const int bufferLength = MSC_MAX_PIN_COMMAND_LENGTH;
 	u8 buffer[MSC_MAX_PIN_COMMAND_LENGTH];
+
+	if (!priv || !cmd)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	switch(cmd->cmd) {
 	case SC_PIN_CMD_VERIFY:
 		switch(cmd->pin_type) {
@@ -565,8 +594,8 @@ static int muscle_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *cmd,
 				return r;
 			cmd->apdu = &apdu;
 			cmd->pin1.offset = 5;
-			r = iso_ops->pin_cmd(card, cmd, tries_left);
-			if(r >= 0)
+			r = iso_ops->pin_cmd(card, cmd);
+			if (r >= 0 && cmd->pin_reference < 16)
 				priv->verifiedPins |= (1 << cmd->pin_reference);
 			return r;
 		}
@@ -587,7 +616,7 @@ static int muscle_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *cmd,
 			if (r < 0)
 				return r;
 			cmd->apdu = &apdu;
-			return iso_ops->pin_cmd(card, cmd, tries_left);
+			return iso_ops->pin_cmd(card, cmd);
 		}
 		case SC_AC_TERM:
 		case SC_AC_PRO:
@@ -606,7 +635,7 @@ static int muscle_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *cmd,
 			if (r < 0)
 				return r;
 			cmd->apdu = &apdu;
-			return iso_ops->pin_cmd(card, cmd, tries_left);
+			return iso_ops->pin_cmd(card, cmd);
 		}
 		case SC_AC_TERM:
 		case SC_AC_PRO:
@@ -692,6 +721,9 @@ static int muscle_set_security_env(sc_card_t *card,
 {
 	muscle_private_t* priv = MUSCLE_DATA(card);
 
+	if (!priv || !env)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	if (env->operation != SC_SEC_OPERATION_SIGN &&
 	    env->operation != SC_SEC_OPERATION_DECIPHER) {
 		sc_log(card->ctx,  "Invalid crypto operation supplied.\n");
@@ -745,6 +777,9 @@ static int muscle_decipher(sc_card_t * card,
 	u8 key_id;
 	int r;
 
+	if (!priv || !crgram || !out)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	/* sanity check */
 	if (priv->env.operation != SC_SEC_OPERATION_DECIPHER)
 		return SC_ERROR_INVALID_ARGUMENTS;
@@ -774,6 +809,9 @@ static int muscle_compute_signature(sc_card_t *card, const u8 *data,
 	muscle_private_t* priv = MUSCLE_DATA(card);
 	u8 key_id;
 	int r;
+
+	if (!priv || !data || !out)
+		return SC_ERROR_INVALID_ARGUMENTS;
 
 	key_id = priv->rsa_key_ref * 2; /* Private key */
 
@@ -853,6 +891,19 @@ static int muscle_card_reader_lock_obtained(sc_card_t *card, int was_reset)
 	LOG_FUNC_RETURN(card->ctx, r);
 }
 
+static int muscle_logout(sc_card_t *card)
+{
+	int r = SC_ERROR_NOT_SUPPORTED;
+
+	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
+
+	if (msc_select_applet(card, muscleAppletId, sizeof muscleAppletId) == 1) {
+		r = SC_SUCCESS;
+	}
+
+	LOG_FUNC_RETURN(card->ctx, r);
+}
+
 
 static struct sc_card_driver * sc_get_driver(void)
 {
@@ -881,6 +932,7 @@ static struct sc_card_driver * sc_get_driver(void)
 	muscle_ops.delete_file = muscle_delete_file;
 	muscle_ops.list_files = muscle_list_files;
 	muscle_ops.card_reader_lock_obtained = muscle_card_reader_lock_obtained;
+	muscle_ops.logout = muscle_logout;
 
 	return &muscle_drv;
 }

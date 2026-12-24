@@ -11,13 +11,13 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 */
 
 /* Initially written by David Mattes (david.mattes@boeing.com) */
 /* Portuguese eID card support by Joao Poupino (joao.poupino@ist.utl.pt) */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -120,32 +120,6 @@ static int get_conf_aid(sc_card_t *card, u8 *aid, size_t *len)
 	return sc_hex_to_bin(str_aid, aid, len);
 }
 
-static int gp_select_applet(sc_card_t *card, const u8 *aid, size_t aid_len)
-{
-	int	r;
-	u8	buf[MAX_RESP_BUFFER_SIZE];
-	struct sc_context *ctx = card->ctx;
-	struct sc_apdu    apdu;
-
-	SC_FUNC_CALLED(ctx, SC_LOG_DEBUG_VERBOSE);
-
-	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0xa4, 0x04, 0x00);
-	apdu.lc      = aid_len;
-	apdu.data    = aid;
-	apdu.datalen = aid_len;
-	apdu.resp    = buf;
-	apdu.le      = 256;
-	apdu.resplen = sizeof(buf);
-
-	r = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(ctx, r, "APDU transmit failed");
-	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	if (r)
-		SC_FUNC_RETURN(ctx, SC_LOG_DEBUG_VERBOSE, r);
-
-	return SC_SUCCESS;
-}
-
 static int gemsafe_match_card(sc_card_t *card)
 {
 	int i;
@@ -191,7 +165,7 @@ static int gemsafe_init(struct sc_card *card)
 	 * applet twice in gp_select_applet */
 	card->lock_count++;
 	/* SELECT applet */
-	r = gp_select_applet(card, exdata->aid, exdata->aid_len);
+	r = iso7816_select_aid(card, exdata->aid, exdata->aid_len, NULL, NULL);
 	if (r < 0) {
 		free(exdata);
 		sc_log(card->ctx,  "applet selection failed\n");
@@ -294,7 +268,7 @@ static int gemsafe_setacl(sc_card_t *card, sc_file_t *file, const u8 *data,
 			cond = *p++;
 		else
 			cond = 0xff;
-		sc_log(ctx, 
+		sc_log(ctx,
 			"DF security byte CREATE DF: %02x\n", cond);
 		r = gemsafe_sc2acl(file, SC_AC_OP_CREATE, cond);
 		if (r < 0)
@@ -303,7 +277,7 @@ static int gemsafe_setacl(sc_card_t *card, sc_file_t *file, const u8 *data,
 			cond = *p;
 		else
 			cond = 0xff;
-		sc_log(ctx, 
+		sc_log(ctx,
 			"DF security byte CREATE EF: %02x\n", cond);
 		/* XXX: opensc doesn't currently separate access conditions for
 		 * CREATE EF and CREATE DF, this should be changed */
@@ -317,7 +291,7 @@ static int gemsafe_setacl(sc_card_t *card, sc_file_t *file, const u8 *data,
 			cond = *p++;
 		else
 			cond = 0xff;
-		sc_log(ctx, 
+		sc_log(ctx,
 			"EF security byte UPDATE/ERASE BINARY: %02x\n", cond);
 		r = gemsafe_sc2acl(file, SC_AC_OP_UPDATE, cond);
 		if (r < 0)
@@ -332,7 +306,7 @@ static int gemsafe_setacl(sc_card_t *card, sc_file_t *file, const u8 *data,
 			cond = *p;
 		else
 			cond = 0xff;
-		sc_log(ctx, 
+		sc_log(ctx,
 			"EF security byte READ BINARY: %02x\n", cond);
 		r = gemsafe_sc2acl(file, SC_AC_OP_READ, cond);
 		if (r < 0)
@@ -356,7 +330,7 @@ static int gemsafe_process_fci(struct sc_card *card, struct sc_file *file,
 	r = iso_ops->process_fci(card, file, buf, len);
 	if (r < 0)
 		return r;
-	sc_log(ctx, 
+	sc_log(ctx,
 		"processing GemSAFE V1 specific FCI information\n");
 
 
@@ -373,7 +347,7 @@ static int gemsafe_process_fci(struct sc_card *card, struct sc_file *file,
 	sc_log(ctx,  "file type: %s\n", type);
 
 	tag = sc_asn1_find_tag(ctx, p, len, 0x8C, &tlen);
-	if (tag) {
+	if (tag && tlen > 1) {
 		r = gemsafe_setacl(card, file, tag, strcmp(type, "DF") ? 0 : 1);
 		if (r < 0) {
 			sc_log(ctx,  "unable to set ACL\n");
@@ -392,7 +366,7 @@ static u8 gemsafe_flags2algref(struct sc_card *card, const struct sc_security_en
 	if (env->operation == SC_SEC_OPERATION_SIGN) {
 		if (env->algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA256)
 			ret = GEMSAFEV3_ALG_REF_SHA256;
-		else if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1)
+		else if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01)
 			ret = (card->type == SC_CARD_TYPE_GEMSAFEV1_PTEID ||
 			       card->type == SC_CARD_TYPE_GEMSAFEV1_SEEID) ?
 			      GEMSAFEV3_ALG_REF_FREEFORM :
@@ -400,7 +374,7 @@ static u8 gemsafe_flags2algref(struct sc_card *card, const struct sc_security_en
 		else if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_ISO9796)
 			ret = 0x11;
 	} else if (env->operation == SC_SEC_OPERATION_DECIPHER) {
-		if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1)
+		if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02)
 			ret = (card->type == SC_CARD_TYPE_GEMSAFEV1_PTEID ||
 			       card->type == SC_CARD_TYPE_GEMSAFEV1_SEEID) ?
 			      GEMSAFEV3_ALG_REF_FREEFORM :
@@ -445,7 +419,7 @@ static int gemsafe_set_security_env(struct sc_card *card,
 		}
 	}
 	if (!(se_env.flags & SC_SEC_ENV_ALG_REF_PRESENT))
-		sc_log(ctx,  "unknown algorithm flags '%x'\n", se_env.algorithm_flags);
+		sc_log(ctx, "unknown algorithm flags '%lx'\n", se_env.algorithm_flags);
 
 	se_env.flags &= ~SC_SEC_ENV_FILE_REF_PRESENT;
 	return iso_ops->set_security_env(card, &se_env, se_num);
@@ -454,7 +428,7 @@ static int gemsafe_set_security_env(struct sc_card *card,
 static int gemsafe_compute_signature(struct sc_card *card, const u8 * data,
 	size_t data_len, u8 * out, size_t outlen)
 {
-	int r, len;
+	int r;
 	struct sc_apdu apdu;
 	u8 rbuf[MAX_RESP_BUFFER_SIZE];
 	u8 sbuf[MAX_RESP_BUFFER_SIZE];
@@ -462,11 +436,8 @@ static int gemsafe_compute_signature(struct sc_card *card, const u8 * data,
 
 	SC_FUNC_CALLED(ctx, SC_LOG_DEBUG_VERBOSE);
 
-	/* the card can sign 36 bytes of free form data */
-	if (data_len > 36) {
-		sc_log(ctx, 
-			 "error: input data too long: %"SC_FORMAT_LEN_SIZE_T"u bytes\n",
-			 data_len);
+	if (data == NULL || out == NULL || data_len == 0 || data_len > 36) {
+		sc_log(ctx, "error: invalid data arguments: %zu bytes", data_len);
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
 
@@ -509,10 +480,11 @@ static int gemsafe_compute_signature(struct sc_card *card, const u8 * data,
 			if(apdu.sw1 != 0x90 || apdu.sw2 != 0x00)
 				SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
 		}
-		len = apdu.resplen > outlen ? outlen : apdu.resplen;
+		if (outlen < apdu.resplen)
+			return SC_ERROR_BUFFER_TOO_SMALL;
 
-		memcpy(out, apdu.resp, len);
-		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, len);
+		memcpy(out, apdu.resp, apdu.resplen);
+		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, (int)apdu.resplen);
 	}
 	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
@@ -526,7 +498,7 @@ static int gemsafe_decipher(struct sc_card *card, const u8 * crgram,
 	sc_context_t *ctx = card->ctx;
 
 	SC_FUNC_CALLED(ctx, SC_LOG_DEBUG_VERBOSE);
-	if (crgram_len > 255)
+	if (crgram == NULL || out == NULL || crgram_len == 0 || crgram_len > 255)
 		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, SC_ERROR_INVALID_ARGUMENTS);
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0x2A, 0x80, 0x84);
@@ -541,11 +513,16 @@ static int gemsafe_decipher(struct sc_card *card, const u8 * crgram,
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
-		int len = apdu.resplen > outlen ? outlen : apdu.resplen;
+		if (outlen < apdu.resplen) {
+			sc_mem_clear(rbuf, sizeof(rbuf));
+			return SC_ERROR_BUFFER_TOO_SMALL;
+		}
 
-		memcpy(out, apdu.resp, len);
-		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, len);
+		memcpy(out, apdu.resp, apdu.resplen);
+		sc_mem_clear(rbuf, sizeof(rbuf));
+		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, (int)apdu.resplen);
 	}
+	sc_mem_clear(rbuf, sizeof(rbuf));
 	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
 
@@ -576,10 +553,17 @@ static int gemsafe_card_reader_lock_obtained(sc_card_t *card, int was_reset)
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
 	if (was_reset > 0 && exdata) {
-		r = gp_select_applet(card, exdata->aid, exdata->aid_len);
+		r = iso7816_select_aid(card, exdata->aid, exdata->aid_len, NULL, NULL);
 	}
 
 	LOG_FUNC_RETURN(card->ctx, r);
+}
+
+static int gemsafe_logout(sc_card_t *card)
+{
+	gemsafe_exdata *exdata = (gemsafe_exdata *)card->drv_data;
+
+	return iso7816_select_aid(card, exdata->aid, exdata->aid_len, NULL, NULL);
 }
 
 static struct sc_card_driver *sc_get_driver(void)
@@ -602,6 +586,7 @@ static struct sc_card_driver *sc_get_driver(void)
 	gemsafe_ops.process_fci	= gemsafe_process_fci;
 	gemsafe_ops.pin_cmd		 = iso_ops->pin_cmd;
 	gemsafe_ops.card_reader_lock_obtained = gemsafe_card_reader_lock_obtained;
+	gemsafe_ops.logout = gemsafe_logout;
 
 	return &gemsafe_drv;
 }

@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307	 USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #ifndef _OPENSC_ERRORS_H
@@ -125,6 +125,7 @@ extern "C" {
 #define SC_ERROR_SM_NOT_APPLIED			-1610
 #define SC_ERROR_SM_SESSION_ALREADY_ACTIVE	-1611
 #define SC_ERROR_SM_INVALID_CHECKSUM		-1612
+#define SC_ERROR_INCORRECT_SM_OBJECTS		-1613
 
 /* Errors that do not fit the categories above */
 #define SC_ERROR_UNKNOWN			-1900

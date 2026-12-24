@@ -15,14 +15,13 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #ifndef _READER_TR03119_H
 #define _READER_TR03119_H
 
 #include "libopensc/opensc.h"
-#include "libopensc/pace.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,17 +84,17 @@ int get_pace_capabilities(u8 *bitmap);
 void sc_detect_escape_cmds(sc_reader_t *reader);
 
 int escape_pace_input_to_buf(sc_context_t *ctx,
-		const struct establish_pace_channel_input *input,
+		const struct sc_establish_pace_channel_input *input,
 		unsigned char **asn1, size_t *asn1_len);
 int escape_buf_to_pace_input(sc_context_t *ctx,
 		const unsigned char *asn1, size_t asn1_len,
-		struct establish_pace_channel_input *input);
+		struct sc_establish_pace_channel_input *input);
 int escape_pace_output_to_buf(sc_context_t *ctx,
-		const struct establish_pace_channel_output *output,
+		const struct sc_establish_pace_channel_output *output,
 		unsigned char **asn1, size_t *asn1_len);
 int escape_buf_to_pace_output(sc_context_t *ctx,
 		const unsigned char *asn1, size_t asn1_len,
-		struct establish_pace_channel_output *output);
+		struct sc_establish_pace_channel_output *output);
 int escape_pace_capabilities_to_buf(sc_context_t *ctx,
 		const unsigned long sc_reader_t_capabilities,
 		unsigned char **asn1, size_t *asn1_len);

@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 /* This example shows how to use the library functions perform_pace to
@@ -26,7 +26,6 @@
 #include "config.h"
 #endif
 
-#ifdef ENABLE_OPENPACE
 #include "libopensc/sm.h"
 #include "sm/sm-iso.h"
 #include "sm/sm-eac.h"
@@ -50,10 +49,10 @@ main (int argc, char **argv)
 	sc_reader_t *reader = NULL;
 
 	sc_apdu_t apdu;
-	u8 buf[0xffff];
+	u8 *buf = NULL;
 
-	struct establish_pace_channel_input pace_input;
-	struct establish_pace_channel_output pace_output;
+	struct sc_establish_pace_channel_input pace_input;
+	struct sc_establish_pace_channel_output pace_output;
 
 	memset(&pace_input, 0, sizeof pace_input);
 	memset(&pace_output, 0, sizeof pace_output);
@@ -109,9 +108,15 @@ main (int argc, char **argv)
 	if (r < 0)
 		goto err;
 
+	buf = malloc(0xffff);
+	if (!buf) {
+		r = SC_ERROR_OUT_OF_MEMORY;
+		goto err;
+	}
+
 	/* write the response data to buf */
 	apdu.resp = buf;
-	apdu.resplen = sizeof buf;
+	apdu.resplen = 0xffff;
 
 	/* Transmit the APDU with SM */
 	r = sc_transmit_apdu(card, &apdu);
@@ -121,23 +126,18 @@ err:
 	fprintf(r < 0 ? stderr : stdout, "%s\n", sc_strerror(r));
 
 	/* Free up memory and wipe it if necessary (e.g. for keys stored in sm_ctx) */
-	free(pace_output.ef_cardaccess);
-	free(pace_output.recent_car);
-	free(pace_output.previous_car);
-	free(pace_output.id_icc);
-	free(pace_output.id_pcd);
+	sc_pace_output_clear(&pace_output);
+
+	if (buf) {
+		sc_mem_clear(buf, 0xffff);
+		free(buf);
+	}
 
 	sc_sm_stop(card);
 	sc_reset(card, 1);
 	sc_disconnect_card(card);
 	sc_release_context(ctx);
 
-	return -r;
+	return r < 0 ? 1 : 0;
 }
-#else
-int
-main (int argc, char **argv)
-{
-	return 1;
-}
-#endif
+

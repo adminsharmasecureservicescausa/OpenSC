@@ -15,10 +15,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -68,7 +68,6 @@ void sc_notify_close(void)
 
 #include "common/compat_strlcpy.h"
 #include "invisible_window.h"
-#include "wchar_from_char_str.h"
 #include <shellapi.h>
 #include <shlwapi.h>
 
@@ -85,7 +84,27 @@ void ShowContextMenu(HWND hwnd, POINT pt);
 // we need commctrl v6 for LoadIconMetric()
 #include <commctrl.h>
 
-LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+static int GetMonitorScalingRatio(void)
+{
+	POINT pt = { 0, 0 };
+	HMONITOR monitor;
+	MONITORINFOEX info = { .cbSize = sizeof(MONITORINFOEX) };
+	DEVMODE devmode = { .dmSize = sizeof(DEVMODE) };
+	monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+	if (!monitor)
+		goto err;
+	if (!GetMonitorInfo(monitor, (LPMONITORINFO)&info))
+		goto err;
+	if (!EnumDisplaySettings(info.szDevice, ENUM_CURRENT_SETTINGS, &devmode))
+		goto err;
+	if (info.rcMonitor.left == info.rcMonitor.right)
+		goto err;
+	return 100*devmode.dmPelsWidth/(info.rcMonitor.right - info.rcMonitor.left);
+err:
+	return 100;
+}
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	switch (message) {
 		case WM_COMMAND:
@@ -112,7 +131,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 
 				case WM_CONTEXTMENU:
 					{
-						POINT const pt = { LOWORD(wParam), HIWORD(wParam) };
+						int scaling = GetMonitorScalingRatio();
+						POINT const pt = { 100*LOWORD(wParam)/scaling, 100*HIWORD(wParam)/scaling };
 						ShowContextMenu(hwnd, pt);
 					}
 					break;
@@ -133,6 +153,8 @@ static BOOL AddNotificationIcon(void)
 	NOTIFYICONDATA nid = {0};
 	TCHAR path[MAX_PATH]={0};
 	BOOL r;
+	HMODULE hComctl = NULL;
+	HRESULT(WINAPI * pfnLoadIconMetric)(HINSTANCE, PCWSTR, int, HICON *) = NULL;
 
 	sc_notify_hwnd = create_invisible_window(lpszClassName, WndProc,
 			sc_notify_instance);
@@ -140,14 +162,20 @@ static BOOL AddNotificationIcon(void)
 		return FALSE;
 	}
 
+	if (NULL == (hComctl = LoadLibraryA("comctl32.dll")) || NULL == (pfnLoadIconMetric = (HRESULT(WINAPI *)(HINSTANCE, PCWSTR, int, HICON *))(void (*)(void))GetProcAddress(hComctl, "LoadIconMetric")) || S_OK != pfnLoadIconMetric(sc_notify_instance, MAKEINTRESOURCEW(IDI_SMARTCARD), LIM_SMALL, &nid.hIcon)) {
+		nid.hIcon = (HICON)LoadImage(sc_notify_instance, MAKEINTRESOURCE(IDI_SMARTCARD), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+	}
+	if (hComctl) {
+		FreeLibrary(hComctl);
+	}
+
 	nid.cbSize = sizeof(NOTIFYICONDATA);
 	nid.hWnd = sc_notify_hwnd;
 	// add the icon, setting the icon, tooltip, and callback message.
 	// the icon will be identified with the GUID
 	nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP | NIF_GUID;
-	nid.guidItem = myGUID; 
+	nid.guidItem = myGUID;
 	nid.uCallbackMessage = WMAPP_NOTIFYCALLBACK;
-	LoadIconMetric(sc_notify_instance, MAKEINTRESOURCEW(IDI_SMARTCARD), LIM_SMALL, &nid.hIcon);
 	if (GetModuleFileName(NULL, path, ARRAYSIZE(path))) {
 		const char *basename = strrchr(path, '\\');
 		if (basename) {
@@ -290,8 +318,15 @@ void sc_notify_id(struct sc_context *ctx, struct sc_atr *atr,
 	const char *title, *text;
 	LPCTSTR icon_path = NULL;
 	int icon_index = 0;
+
+	if (ctx && (ctx->flags & SC_CTX_FLAG_DISABLE_POPUPS))
+		return;
+
 	title = ui_get_str(ctx, atr, p15card, id);
 	text = ui_get_str(ctx, atr, p15card, id+1);
+
+	if ((!title || !*title) && (!text || !*text))
+		return;
 
 	switch (id) {
 		case NOTIFY_CARD_INSERTED:
@@ -404,8 +439,15 @@ void sc_notify_id(struct sc_context *ctx, struct sc_atr *atr,
 		struct sc_pkcs15_card *p15card, enum ui_str id)
 {
 	const char *title, *text, *icon, *group;
+
+	if (ctx && (ctx->flags & SC_CTX_FLAG_DISABLE_POPUPS))
+		return;
+
 	title = ui_get_str(ctx, atr, p15card, id);
 	text = ui_get_str(ctx, atr, p15card, id+1);
+
+	if ((!title || !*title) && (!text || !*text))
+		return;
 
 	if (p15card && p15card->card && p15card->card->reader) {
 		group = p15card->card->reader->name;
@@ -519,8 +561,15 @@ void sc_notify_id(struct sc_context *ctx, struct sc_atr *atr,
 		struct sc_pkcs15_card *p15card, enum ui_str id)
 {
 	const char *title, *text, *icon, *group;
+
+	if (ctx && (ctx->flags & SC_CTX_FLAG_DISABLE_POPUPS))
+		return;
+
 	title = ui_get_str(ctx, atr, p15card, id);
 	text = ui_get_str(ctx, atr, p15card, id+1);
+
+	if ((!title || !*title) && (!text || !*text))
+		return;
 
 	if (p15card && p15card->card && p15card->card->reader) {
 		group = p15card->card->reader->name;

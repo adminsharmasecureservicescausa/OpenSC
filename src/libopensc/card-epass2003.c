@@ -16,10 +16,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 #ifdef ENABLE_SM		/* empty file without SM enabled */
@@ -39,9 +39,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <openssl/evp.h>
-#include <openssl/sha.h>
 #include <openssl/cmac.h>
+#include <openssl/rand.h>
+#include <openssl/sha.h>
 
 #include "internal.h"
 #include "asn1.h"
@@ -101,9 +101,7 @@ static unsigned char g_init_key_mac[16] = {
 	0x0D, 0x0E, 0x0F, 0x10
 };
 
-static unsigned char g_random[8] = {
-	0xBF, 0xC3, 0x29, 0x11, 0xC7, 0x18, 0xC3, 0x40
-};
+static unsigned char g_random[8];
 
 typedef struct epass2003_exdata_st {
 	unsigned char sm;		/* SM_PLAIN or SM_SCP01 */
@@ -114,6 +112,13 @@ typedef struct epass2003_exdata_st {
 	unsigned char bFipsCertification;	/* fips mode Alg */
 	unsigned char currAlg;		/* current Alg */
 	unsigned int  ecAlgFlags; 	/* Ec Alg mechanism type*/
+	/* Absolute path (starting with 3F00) of the DF that was selected last,
+	 * or cur_df_len == 0 if it is not known. Try to avoid selecting the same
+	 * DF twice to preserve the security status which would otherwise be
+	 * reset. */
+	u8 cur_df[SC_MAX_PATH_SIZE];
+	size_t cur_df_len;
+	sc_file_t *cur_df_file; /* FCI of that DF */
 } epass2003_exdata;
 
 #define REVERSE_ORDER4(x)	(			  \
@@ -122,7 +127,7 @@ typedef struct epass2003_exdata_st {
 		((unsigned long)x & 0x0000FF00)<<  8	| \
 		((unsigned long)x & 0x000000FF)<< 24)
 
-
+// clang-format off
 static const struct sc_card_error epass2003_errors[] = {
 	{ 0x6200, SC_ERROR_CARD_CMD_FAILED,	"Warning: no information given, non-volatile memory is unchanged" },
 	{ 0x6281, SC_ERROR_CORRUPTED_DATA,	"Part of returned data may be corrupted" },
@@ -130,17 +135,17 @@ static const struct sc_card_error epass2003_errors[] = {
 	{ 0x6283, SC_ERROR_CARD_CMD_FAILED,	"Selected file invalidated" },
 	{ 0x6284, SC_ERROR_CARD_CMD_FAILED,	"FCI not formatted according to ISO 7816-4" },
 
-	{ 0x6300, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C1, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed. One tries left"}, 
-	{ 0x63C2, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed. Two tries left"}, 
-	{ 0x63C3, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C4, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C5, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C6, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C7, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C8, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63C9, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
-	{ 0x63CA, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"}, 
+	{ 0x6300, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C1, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed. One tries left"},
+	{ 0x63C2, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed. Two tries left"},
+	{ 0x63C3, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C4, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C5, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C6, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C7, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C8, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63C9, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
+	{ 0x63CA, SC_ERROR_PIN_CODE_INCORRECT,  "Authentication failed"},
 
 	{ 0x6381, SC_ERROR_CARD_CMD_FAILED,	"Warning: file filled up by last write" },
 
@@ -160,7 +165,7 @@ static const struct sc_card_error epass2003_errors[] = {
 	{ 0x6985, SC_ERROR_NOT_ALLOWED,		"Conditions of use not satisfied" },
 	{ 0x6986, SC_ERROR_NOT_ALLOWED,		"Command not allowed (no current EF)" },
 	{ 0x6987, SC_ERROR_INCORRECT_PARAMETERS,"Expected SM data objects missing" },
-	{ 0x6988, SC_ERROR_INCORRECT_PARAMETERS,"SM data objects incorrect" },
+	{ 0x6988, SC_ERROR_INCORRECT_SM_OBJECTS,"SM data objects incorrect" },
 
 	{ 0x6A00, SC_ERROR_INCORRECT_PARAMETERS,"Wrong parameter(s) P1-P2" },
 	{ 0x6A80, SC_ERROR_INCORRECT_PARAMETERS,"Incorrect parameters in the data field" },
@@ -182,15 +187,17 @@ static const struct sc_card_error epass2003_errors[] = {
 
 	{ 0x9000,SC_SUCCESS,                       NULL }
 };
+// clang-format on
 
 typedef struct sec_attr_to_acl_entries {
 	unsigned int file_type;		/* file->type */
 	unsigned int file_ef_structure;	/* file->ef_structure */
-	int indx;			/* index in  epass2003 iversion of sec_attr */
+	int index;			/* index in  epass2003 iversion of sec_attr */
 	/* use the follow for sc_file_add_entry */
 	int op;				/* SC_AC_OP_* */
 } sec_attr_to_acl_entries_t;
 
+// clang-format off
 /* Known combinations of file type and methods. More can be added as needed */
 static const sec_attr_to_acl_entries_t sec_attr_to_acl_entry[] = {
 	{SC_FILE_TYPE_DF, 0, 0,				SC_AC_OP_LIST_FILES},
@@ -234,11 +241,12 @@ static const sec_attr_to_acl_entries_t sec_attr_to_acl_entry[] = {
 	{SC_FILE_TYPE_INTERNAL_EF, SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC, 3, SC_AC_OP_DELETE},
 	{SC_FILE_TYPE_INTERNAL_EF, SC_CARDCTL_OBERTHUR_KEY_EC_PUBLIC,  3, SC_AC_OP_DELETE},
 };
+// clang-format on
 
 static int epass2003_transmit_apdu(struct sc_card *card, struct sc_apdu *apdu);
 static int epass2003_select_file(struct sc_card *card, const sc_path_t * in_path, sc_file_t ** file_out);
 int epass2003_refresh(struct sc_card *card);
-static int hash_data(const unsigned char *data, size_t datalen, unsigned char *hash, unsigned int mechanismType);
+static int hash_data(struct sc_card *card, const unsigned char *data, size_t datalen, unsigned char *hash, unsigned int mechanismType);
 
 static int
 epass2003_check_sw(struct sc_card *card, unsigned int sw1, unsigned int sw2)
@@ -252,8 +260,7 @@ epass2003_check_sw(struct sc_card *card, unsigned int sw1, unsigned int sw2)
 		return SC_ERROR_WRONG_LENGTH;
 	}
 
-
-	for (i = 0; i < err_count; i++)   {
+	for (i = 0; i < err_count; i++) {
 		if (epass2003_errors[i].SWs == ((sw1 << 8) | sw2)) {
 			sc_log(card->ctx, "%s", epass2003_errors[i].errorstr);
 			return epass2003_errors[i].errorno;
@@ -267,10 +274,12 @@ epass2003_check_sw(struct sc_card *card, unsigned int sw1, unsigned int sw2)
 static int
 sc_transmit_apdu_t(sc_card_t *card, sc_apdu_t *apdu)
 {
+	size_t resplen = apdu->resplen;
 	int r = sc_transmit_apdu(card, apdu);
-	if ( ((0x69 == apdu->sw1) && (0x85 == apdu->sw2)) || ((0x69 == apdu->sw1) && (0x88 == apdu->sw2)))
-	{
+	if ((0x69 == apdu->sw1 && 0x85 == apdu->sw2) || (0x69 == apdu->sw1 && 0x88 == apdu->sw2)) {
 		epass2003_refresh(card);
+		/* renew old resplen */
+		apdu->resplen = resplen;
 		r = sc_transmit_apdu(card, apdu);
 	}
 	return r;
@@ -284,16 +293,17 @@ openssl_enc(const EVP_CIPHER * cipher, const unsigned char *key, const unsigned 
 	EVP_CIPHER_CTX * ctx = NULL;
 	int outl = 0;
 	int outl_tmp = 0;
-	unsigned char iv_tmp[EVP_MAX_IV_LENGTH] = { 0 };
+	unsigned char iv_tmp[EVP_MAX_IV_LENGTH] = {0};
 
 	memcpy(iv_tmp, iv, EVP_MAX_IV_LENGTH);
 	ctx = EVP_CIPHER_CTX_new();
 	if (ctx == NULL)
 		goto out;
-	EVP_EncryptInit_ex(ctx, cipher, NULL, key, iv_tmp);
-	EVP_CIPHER_CTX_set_padding(ctx, 0);
 
-	if (!EVP_EncryptUpdate(ctx, output, &outl, input, length))
+	if (!EVP_EncryptInit_ex(ctx, cipher, NULL, key, iv_tmp) || !EVP_CIPHER_CTX_set_padding(ctx, 0))
+		goto out;
+
+	if (!EVP_EncryptUpdate(ctx, output, &outl, input, (int)length))
 		goto out;
 
 	if (!EVP_EncryptFinal_ex(ctx, output + outl, &outl_tmp))
@@ -301,8 +311,7 @@ openssl_enc(const EVP_CIPHER * cipher, const unsigned char *key, const unsigned 
 
 	r = SC_SUCCESS;
 out:
-	if (ctx)
-		EVP_CIPHER_CTX_free(ctx);
+	EVP_CIPHER_CTX_free(ctx);
 	return r;
 }
 
@@ -314,16 +323,18 @@ openssl_dec(const EVP_CIPHER * cipher, const unsigned char *key, const unsigned 
 	EVP_CIPHER_CTX * ctx = NULL;
 	int outl = 0;
 	int outl_tmp = 0;
-	unsigned char iv_tmp[EVP_MAX_IV_LENGTH] = { 0 };
+	unsigned char iv_tmp[EVP_MAX_IV_LENGTH] = {0};
 
 	memcpy(iv_tmp, iv, EVP_MAX_IV_LENGTH);
 	ctx = EVP_CIPHER_CTX_new();
 	if (ctx == NULL)
 		goto out;
-	EVP_DecryptInit_ex(ctx, cipher, NULL, key, iv_tmp);
-	EVP_CIPHER_CTX_set_padding(ctx, 0);
 
-	if (!EVP_DecryptUpdate(ctx, output, &outl, input, length))
+	if (!EVP_DecryptInit_ex(ctx, cipher, NULL, key, iv_tmp) ||
+			!EVP_CIPHER_CTX_set_padding(ctx, 0))
+		goto out;
+
+	if (!EVP_DecryptUpdate(ctx, output, &outl, input, (int)length))
 		goto out;
 
 	if (!EVP_DecryptFinal_ex(ctx, output + outl, &outl_tmp))
@@ -331,47 +342,50 @@ openssl_dec(const EVP_CIPHER * cipher, const unsigned char *key, const unsigned 
 
 	r = SC_SUCCESS;
 out:
-	if (ctx)
-		EVP_CIPHER_CTX_free(ctx);
+	EVP_CIPHER_CTX_free(ctx);
 	return r;
 }
 
 static int
-aes128_encrypt_cmac_ft(const unsigned char *key, int keysize,
-        const unsigned char *input, size_t length, unsigned char *output,unsigned char *iv) 
+aes128_encrypt_cmac_ft(struct sc_card *card, const unsigned char *key, int keysize,
+	const unsigned char *input, size_t length, unsigned char *output,unsigned char *iv)
 {
-	unsigned char data1[32] = {0}; 
-	unsigned char data2[32] = {0}; 
-	unsigned char k1Bin[32] = {0}; 
-	unsigned char k2Bin[32] = {0}; 
+	unsigned char data1[32] = {0};
+	unsigned char data2[32] = {0};
+	unsigned char k1Bin[32] = {0};
+	unsigned char k2Bin[32] = {0};
 
-	unsigned char check = 0; 
-	BIGNUM *enc1,*lenc1; 
-	BIGNUM *enc2,*lenc2; 
+	unsigned char check = 0;
+	BIGNUM *enc1,*lenc1;
+	BIGNUM *enc2,*lenc2;
 
-    // k1
-	int offset = 0; 
+	// k1
+	int offset = 0;
 	int r = SC_ERROR_INTERNAL;
-	unsigned char out[32] = {0}; 
-	unsigned char iv0[EVP_MAX_IV_LENGTH] = {0}; 
-	r = openssl_enc(EVP_aes_128_ecb(), key, iv0, data1, 16, out);
-	if( r != SC_SUCCESS)
+	unsigned char out[32] = {0};
+	unsigned char iv0[EVP_MAX_IV_LENGTH] = {0};
+	EVP_CIPHER *alg = sc_evp_cipher(card->ctx, "AES-128-ECB");
+	r = openssl_enc(alg, key, iv0, data1, 16, out);
+	if (r != SC_SUCCESS) {
+		sc_log_openssl(card->ctx);
+		sc_evp_cipher_free(alg);
 		return r;
-	
+	}
+
 	check = out[0];
 	enc1 = BN_new();
 	lenc1 = BN_new();
 	BN_bin2bn(out,16,enc1);
 	BN_lshift1(lenc1,enc1);
 	BN_bn2bin(lenc1,k1Bin);
-	if(check > 0x80){
-		offset = 1; 
-		k1Bin[15+offset] ^= 0x87; 
+	if (check & 0x80) {
+		offset = 1;
+		k1Bin[15+offset] ^= 0x87;
 	}
 	BN_free(enc1);
 	BN_free(lenc1);
 
-    // k2
+	// k2
 	enc2 = BN_new();
 	lenc2 = BN_new();
 	check = k1Bin[offset];
@@ -380,73 +394,81 @@ aes128_encrypt_cmac_ft(const unsigned char *key, int keysize,
 	offset = 0;
 	BN_lshift1(lenc2,enc2);
 	BN_bn2bin(lenc2,k2Bin);
-	if(check > 0x80){
+	if (check & 0x80) {
 		offset = 1;
 		k2Bin[15+offset] ^= 0x87;
 	}
 	BN_free(enc2);
 	BN_free(lenc2);
-    //padding 
-	if(length < 16){
+	// padding
+	if (length < 16) {
 		memcpy(&data2[0],input,length);
 		data2[length] = 0x80;
 	}
 
-    //k2 xor padded data
-	for (int i=0;i<16;i++){
-		data2[i]=data2[i]^k2Bin[offset + i];
+	// k2 xor padded data
+	for (int i = 0; i < 16; i++) {
+		data2[i] = data2[i] ^ k2Bin[offset + i];
 	}
-	return openssl_enc(EVP_aes_128_cbc(), key, iv, data2, 16, output);
+	r = openssl_enc(alg, key, iv, data2, 16, output);
+	sc_evp_cipher_free(alg);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 static int
-aes128_encrypt_cmac(const unsigned char *key, int keysize,
-        const unsigned char *input, size_t length, unsigned char *output)
+aes128_encrypt_cmac(struct sc_card *card, const unsigned char *key, int keysize,
+	const unsigned char *input, size_t length, unsigned char *output)
 {
 	size_t mactlen = 0;
 	int r = SC_ERROR_INTERNAL;
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
 	CMAC_CTX *ctx = CMAC_CTX_new();
-	if(ctx == NULL) {
+	if (ctx == NULL) {
 		return SC_ERROR_INTERNAL;
 	}
-	
-	if(!CMAC_Init(ctx, key,keysize/8, EVP_aes_128_cbc(), NULL)) {
+
+	if (!CMAC_Init(ctx, key, keysize / 8, EVP_aes_128_cbc(), NULL)) {
 		goto err;
 	}
-	if(!CMAC_Update(ctx, input, length)) {
+	if (!CMAC_Update(ctx, input, length)) {
 		goto err;
 	}
-	if(!CMAC_Final(ctx, output, &mactlen)) {
+	if (!CMAC_Final(ctx, output, &mactlen)) {
 		goto err;
 	}
 	r = SC_SUCCESS;
 err:
 	CMAC_CTX_free(ctx);
 #else
-	EVP_MAC *mac = EVP_MAC_fetch(NULL, "cmac", NULL);
-	if(mac == NULL){    
+	EVP_MAC *mac = EVP_MAC_fetch(card->ctx->ossl3ctx->libctx, "cmac", NULL);
+	if (mac == NULL) {
 		return r;
 	}
 
-	OSSL_PARAM params[2] = {0}; 
+	OSSL_PARAM params[2] = {0};
 	params[0] = OSSL_PARAM_construct_utf8_string("cipher","aes-128-cbc", 0);
 	params[1] = OSSL_PARAM_construct_end();
 
 	EVP_MAC_CTX *ctx = EVP_MAC_CTX_new(mac);
-	if(ctx == NULL){
+	if (ctx == NULL) {
 		EVP_MAC_CTX_free(ctx);
+		sc_log_openssl(card->ctx);
 		return r;
-	}    
-	if(!EVP_MAC_init(ctx, (const unsigned char *)key, keysize/8,params)){
+	}
+	if (!EVP_MAC_init(ctx, (const unsigned char *)key, keysize / 8, params)) {
+		sc_log_openssl(card->ctx);
 		goto err;
 	}
-	if(!EVP_MAC_update(ctx, input,length)){
-		goto err; 
+	if (!EVP_MAC_update(ctx, input, length)) {
+		sc_log_openssl(card->ctx);
+		goto err;
 	}
-	if(!EVP_MAC_final(ctx, output, &mactlen, 16)) {    
-		goto err; 
-	}    
+	if (!EVP_MAC_final(ctx, output, &mactlen, 16)) {
+		sc_log_openssl(card->ctx);
+		goto err;
+	}
 	r = SC_SUCCESS;
 err:
 	EVP_MAC_CTX_free(ctx);
@@ -456,97 +478,145 @@ err:
 }
 
 static int
-aes128_encrypt_ecb(const unsigned char *key, int keysize,
+aes128_encrypt_ecb(struct sc_card *card, const unsigned char *key, int keysize,
 		const unsigned char *input, size_t length, unsigned char *output)
 {
-	unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
-	return openssl_enc(EVP_aes_128_ecb(), key, iv, input, length, output);
+	unsigned char iv[EVP_MAX_IV_LENGTH] = {0};
+	EVP_CIPHER *alg = sc_evp_cipher(card->ctx, "AES-128-ECB");
+	int r;
+	r = openssl_enc(alg, key, iv, input, length, output);
+	sc_evp_cipher_free(alg);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 
 static int
-aes128_encrypt_cbc(const unsigned char *key, int keysize, unsigned char iv[16],
+aes128_encrypt_cbc(struct sc_card *card, const unsigned char *key, int keysize, unsigned char iv[16],
 		const unsigned char *input, size_t length, unsigned char *output)
 {
-	return openssl_enc(EVP_aes_128_cbc(), key, iv, input, length, output);
+	EVP_CIPHER *alg = sc_evp_cipher(card->ctx, "AES-128-CBC");
+	int r;
+	r = openssl_enc(alg, key, iv, input, length, output);
+	sc_evp_cipher_free(alg);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 
 static int
-aes128_decrypt_cbc(const unsigned char *key, int keysize, unsigned char iv[16],
+aes128_decrypt_cbc(struct sc_card *card, const unsigned char *key, int keysize, unsigned char iv[16],
 		const unsigned char *input, size_t length, unsigned char *output)
 {
-	return openssl_dec(EVP_aes_128_cbc(), key, iv, input, length, output);
+	EVP_CIPHER *alg = sc_evp_cipher(card->ctx, "AES-128-CBC");
+	int r;
+	r = openssl_dec(alg, key, iv, input, length, output);
+	sc_evp_cipher_free(alg);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 
 static int
-des3_encrypt_ecb(const unsigned char *key, int keysize,
+des3_encrypt_ecb(struct sc_card *card, const unsigned char *key, int keysize,
 		const unsigned char *input, int length, unsigned char *output)
 {
-	unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
-	unsigned char bKey[24] = { 0 };
+	unsigned char iv[EVP_MAX_IV_LENGTH] = {0};
+	unsigned char bKey[24] = {0};
+	EVP_CIPHER *alg = sc_evp_cipher(card->ctx, "DES-EDE3");
+	int r;
 
 	if (keysize == 16) {
 		memcpy(&bKey[0], key, 16);
 		memcpy(&bKey[16], key, 8);
-	}
-	else {
+	} else {
 		memcpy(&bKey[0], key, 24);
 	}
 
-	return openssl_enc(EVP_des_ede3(), bKey, iv, input, length, output);
+	r = openssl_enc(alg, bKey, iv, input, length, output);
+	sc_evp_cipher_free(alg);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 
 static int
-des3_encrypt_cbc(const unsigned char *key, int keysize, unsigned char iv[EVP_MAX_IV_LENGTH],
+des3_encrypt_cbc(struct sc_card *card, const unsigned char *key, int keysize, unsigned char iv[EVP_MAX_IV_LENGTH],
 		const unsigned char *input, size_t length, unsigned char *output)
 {
-	unsigned char bKey[24] = { 0 };
+	unsigned char bKey[24] = {0};
+	EVP_CIPHER *alg = sc_evp_cipher(card->ctx, "DES-EDE3-CBC");
+	int r;
 
 	if (keysize == 16) {
 		memcpy(&bKey[0], key, 16);
 		memcpy(&bKey[16], key, 8);
-	}
-	else {
+	} else {
 		memcpy(&bKey[0], key, 24);
 	}
 
-	return openssl_enc(EVP_des_ede3_cbc(), bKey, iv, input, length, output);
+	r = openssl_enc(EVP_des_ede3_cbc(), bKey, iv, input, length, output);
+	sc_evp_cipher_free(alg);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 
 static int
-des3_decrypt_cbc(const unsigned char *key, int keysize, unsigned char iv[EVP_MAX_IV_LENGTH],
+des3_decrypt_cbc(struct sc_card *card, const unsigned char *key, int keysize, unsigned char iv[EVP_MAX_IV_LENGTH],
 		const unsigned char *input, size_t length, unsigned char *output)
 {
-	unsigned char bKey[24] = { 0 };
+	unsigned char bKey[24] = {0};
+	EVP_CIPHER *alg = sc_evp_cipher(card->ctx, "DES-EDE3-CBC");
+	int r;
+
 	if (keysize == 16) {
 		memcpy(&bKey[0], key, 16);
 		memcpy(&bKey[16], key, 8);
-	}
-	else {
+	} else {
 		memcpy(&bKey[0], key, 24);
 	}
 
-	return openssl_dec(EVP_des_ede3_cbc(), bKey, iv, input, length, output);
+	r = openssl_dec(alg, bKey, iv, input, length, output);
+	sc_evp_cipher_free(alg);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 
 static int
-des_encrypt_cbc(const unsigned char *key, int keysize, unsigned char iv[EVP_MAX_IV_LENGTH],
+des_encrypt_cbc(struct sc_card *card, const unsigned char *key, int keysize, unsigned char iv[EVP_MAX_IV_LENGTH],
 		const unsigned char *input, size_t length, unsigned char *output)
 {
-	return openssl_enc(EVP_des_cbc(), key, iv, input, length, output);
+	EVP_CIPHER *alg = sc_evp_cipher(card->ctx, "DES-CBC");
+	int r;
+
+	r = openssl_enc(alg, key, iv, input, length, output);
+	sc_evp_cipher_free(alg);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 
 static int
-des_decrypt_cbc(const unsigned char *key, int keysize, unsigned char iv[EVP_MAX_IV_LENGTH],
+des_decrypt_cbc(struct sc_card *card, const unsigned char *key, int keysize, unsigned char iv[EVP_MAX_IV_LENGTH],
 		const unsigned char *input, size_t length, unsigned char *output)
 {
-	return openssl_dec(EVP_des_cbc(), key, iv, input, length, output);
+	EVP_CIPHER *alg = sc_evp_cipher(card->ctx, "DES-CBC");
+	int r;
+
+	r = openssl_dec(alg, key, iv, input, length, output);
+	sc_evp_cipher_free(alg);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 
@@ -563,10 +633,10 @@ openssl_dig(const EVP_MD * digest, const unsigned char *input, size_t length,
 		r = SC_ERROR_OUT_OF_MEMORY;
 		goto err;
 	}
-		
+
 	EVP_MD_CTX_init(ctx);
-	if (!EVP_DigestInit_ex(ctx, digest, NULL)
-			|| !EVP_DigestUpdate(ctx, input, length)) {
+	if (!EVP_DigestInit_ex(ctx, digest, NULL) ||
+			!EVP_DigestUpdate(ctx, input, length)) {
 		r = SC_ERROR_INTERNAL;
 		goto err;
 	}
@@ -585,15 +655,29 @@ err:
 
 
 static int
-sha1_digest(const unsigned char *input, size_t length, unsigned char *output)
+sha1_digest(struct sc_card *card, const unsigned char *input, size_t length, unsigned char *output)
 {
-	return openssl_dig(EVP_sha1(), input, length, output);
+	EVP_MD *md = sc_evp_md(card->ctx, "SHA1");
+	int r;
+
+	r = openssl_dig(md, input, length, output);
+	sc_evp_md_free(md);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 static int
-sha256_digest(const unsigned char *input, size_t length, unsigned char *output)
+sha256_digest(struct sc_card *card, const unsigned char *input, size_t length, unsigned char *output)
 {
-	return openssl_dig(EVP_sha256(), input, length, output);
+	EVP_MD *md = sc_evp_md(card->ctx, "SHA256");
+	int r;
+
+	r = openssl_dig(md, input, length, output);
+	sc_evp_md_free(md);
+	if (r != SC_SUCCESS)
+		sc_log_openssl(card->ctx);
+	return r;
 }
 
 
@@ -603,27 +687,30 @@ gen_init_key(struct sc_card *card, unsigned char *key_enc, unsigned char *key_ma
 {
 	int r;
 	struct sc_apdu apdu;
-	unsigned char data[256] = { 0 };
+	unsigned char data[256] = {0};
 	unsigned char tmp_sm;
 	unsigned char isFips;
 	unsigned long blocksize = 0;
-	unsigned char cryptogram[256] = { 0 };	/* host cryptogram */
-	unsigned char iv[16] = { 0 };
+	unsigned char cryptogram[256] = {0}; /* host cryptogram */
+	unsigned char iv[16] = {0};
 	epass2003_exdata *exdata = NULL;
-	
-	if (!card->drv_data) 
+
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
-	
+
 	exdata = (epass2003_exdata *)card->drv_data;
 	isFips = exdata->bFipsCertification;
 
 	LOG_FUNC_CALLED(card->ctx);
 
+	if (1 != RAND_bytes(g_random, sizeof(g_random)))
+		return SC_ERROR_INTERNAL;
+
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0x50, 0x00, 0x00);
 	apdu.cla = 0x80;
 	apdu.lc = apdu.datalen = sizeof(g_random);
 	apdu.data = g_random;	/* host random */
-	if(isFips)
+	if (isFips)
 		apdu.le = apdu.resplen = 29;
 	else
 		apdu.le = apdu.resplen = 28;
@@ -640,15 +727,14 @@ gen_init_key(struct sc_card *card, unsigned char *key_enc, unsigned char *key_ma
 	LOG_TEST_RET(card->ctx, r, "gen_init_key failed");
 
 	/* Step 1 - Generate Derivation data */
-	if(isFips){
-		memset(data,0x00,15);
+	if (isFips) {
+		memset(data, 0x00, 15);
 		data[11] = 0x04;
 		data[14] = 0x80;
 		data[15] = 0x01;
 		memcpy(&data[16], g_random, 8);
-		memcpy(&data[24], &result[12+1], 8);
-	}
-	else{
+		memcpy(&data[24], &result[12 + 1], 8);
+	} else {
 		memcpy(data, &result[16], 4);
 		memcpy(&data[4], g_random, 4);
 		memcpy(&data[8], &result[12], 4);
@@ -657,31 +743,29 @@ gen_init_key(struct sc_card *card, unsigned char *key_enc, unsigned char *key_ma
 
 	/* Step 2,3 - Create S-ENC/S-MAC Session Key */
 	if (KEY_TYPE_AES == key_type) {
-		if(isFips){
-        	    	r = aes128_encrypt_cmac(key_enc, 128, data, 32, exdata->sk_enc);
-            		LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cmac enc failed");
-            		memset(&data[11], 0x06, 1);
-            		r = aes128_encrypt_cmac(key_mac, 128, data, 32, exdata->sk_mac);
-            		LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cmac mac  failed");
-        	}else{
-			r = aes128_encrypt_ecb(key_enc, 16, data, 16, exdata->sk_enc);
+		if (isFips) {
+			r = aes128_encrypt_cmac(card, key_enc, 128, data, 32, exdata->sk_enc);
+			LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cmac enc failed");
+			memset(&data[11], 0x06, 1);
+			r = aes128_encrypt_cmac(card, key_mac, 128, data, 32, exdata->sk_mac);
+			LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cmac mac  failed");
+		} else {
+			r = aes128_encrypt_ecb(card, key_enc, 16, data, 16, exdata->sk_enc);
 			LOG_TEST_RET(card->ctx, r, "aes128_encrypt_ecb enc  failed");
-			r = aes128_encrypt_ecb(key_mac, 16, data, 16, exdata->sk_mac);
+			r = aes128_encrypt_ecb(card, key_mac, 16, data, 16, exdata->sk_mac);
 			LOG_TEST_RET(card->ctx, r, "aes128_encrypt_ecb mac  failed");
 		}
-	}
-	else {
-		r = des3_encrypt_ecb(key_enc, 16, data, 16, exdata->sk_enc);
+	} else {
+		r = des3_encrypt_ecb(card, key_enc, 16, data, 16, exdata->sk_enc);
 		LOG_TEST_RET(card->ctx, r, "des3_encrypt_ecb failed");
-		r = des3_encrypt_ecb(key_mac, 16, data, 16, exdata->sk_mac);
+		r = des3_encrypt_ecb(card, key_mac, 16, data, 16, exdata->sk_mac);
 		LOG_TEST_RET(card->ctx, r, "des3_encrypt_ecb failed");
 	}
 
-	if(isFips){
+	if (isFips) {
 		data[11] = 0x00;
 		data[14] = 0x40;
-	}
-	else{
+	} else {
 		memcpy(data, g_random, 8);
 		memcpy(&data[8], &result[12], 8);
 		data[16] = 0x80;
@@ -690,25 +774,23 @@ gen_init_key(struct sc_card *card, unsigned char *key_enc, unsigned char *key_ma
 	}
 
 	/* calculate host cryptogram */
-	if (KEY_TYPE_AES == key_type)
-	{
-		if(isFips){
-			r = aes128_encrypt_cmac(exdata->sk_enc, 128, data, 32, cryptogram);
+	if (KEY_TYPE_AES == key_type) {
+		if (isFips) {
+			r = aes128_encrypt_cmac(card, exdata->sk_enc, 128, data, 32, cryptogram);
+		} else {
+			r = aes128_encrypt_cbc(card, exdata->sk_enc, 16, iv, data, 16 + blocksize, cryptogram);
 		}
-		else{
-			r = aes128_encrypt_cbc(exdata->sk_enc, 16, iv, data, 16 + blocksize, cryptogram);
-		}
+	} else {
+		r = des3_encrypt_cbc(card, exdata->sk_enc, 16, iv, data, 16 + blocksize, cryptogram);
 	}
-	else
-		r = des3_encrypt_cbc(exdata->sk_enc, 16, iv, data, 16 + blocksize, cryptogram);
 
 	LOG_TEST_RET(card->ctx, r, "calculate host cryptogram failed");
 
 	/* verify card cryptogram */
-	if(isFips){
+	if (isFips) {
 		if (0 != memcmp(&cryptogram[0], &result[20+1], 8))
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_CARD_CMD_FAILED);
-	}else{
+	} else {
 		if (0 != memcmp(&cryptogram[16], &result[20], 8))
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_CARD_CMD_FAILED);
 	}
@@ -722,32 +804,30 @@ verify_init_key(struct sc_card *card, unsigned char *ran_key, unsigned char key_
 	int r;
 	struct sc_apdu apdu;
 	unsigned long blocksize = (key_type == KEY_TYPE_AES ? 16 : 8);
-	unsigned char data[256] = { 0 };
-	unsigned char cryptogram[256] = { 0 };	/* host cryptogram */
-	unsigned char iv[16] = { 0 };
-	unsigned char mac[256] = { 0 };
+	unsigned char data[256] = {0};
+	unsigned char cryptogram[256] = {0}; /* host cryptogram */
+	unsigned char iv[16] = {0};
+	unsigned char mac[256] = {0};
 	unsigned long i;
 	unsigned char tmp_sm;
 	unsigned char isFips;
 	epass2003_exdata *exdata = NULL;
 
-	if (!card->drv_data) 
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 	exdata = (epass2003_exdata *)card->drv_data;
 	isFips = exdata->bFipsCertification;
 
 	LOG_FUNC_CALLED(card->ctx);
-	
-	if(isFips)
-	{
+
+	if (isFips) {
 		memset(data,0x00,15);
 		data[11] = 0x01;
 		data[14] = 0x40;
 		data[15] = 0x01;
 		memcpy(&data[16], g_random, 8);
 		memcpy(&data[24], ran_key, 8);
-	}
-	else{
+	} else {
 		memcpy(data, ran_key, 8);
 		memcpy(&data[8], g_random, 8);
 		data[16] = 0x80;
@@ -757,24 +837,22 @@ verify_init_key(struct sc_card *card, unsigned char *ran_key, unsigned char key_
 
 	/* calculate host cryptogram */
 	if (KEY_TYPE_AES == key_type) {
-		if(isFips){
-			r = aes128_encrypt_cmac(exdata->sk_enc, 128, data, 32, cryptogram);
-		}
-		else{
-			r = aes128_encrypt_cbc(exdata->sk_enc, 16, iv, data, 16 + blocksize,cryptogram);
+		if (isFips) {
+			r = aes128_encrypt_cmac(card, exdata->sk_enc, 128, data, 32, cryptogram);
+		} else {
+			r = aes128_encrypt_cbc(card, exdata->sk_enc, 16, iv, data, 16 + blocksize,cryptogram);
 		}
 	} else {
-		r = des3_encrypt_cbc(exdata->sk_enc, 16, iv, data, 16 + blocksize,cryptogram);
+		r = des3_encrypt_cbc(card, exdata->sk_enc, 16, iv, data, 16 + blocksize,cryptogram);
 	}
 
 	LOG_TEST_RET(card->ctx, r, "calculate host cryptogram  failed");
 
 	memset(data, 0, sizeof(data));
 	memcpy(data, "\x84\x82\x03\x00\x10", 5);
-	if(isFips){
-        	memcpy(&data[5], &cryptogram[0], 8);
-	}
-	else{
+	if (isFips) {
+		memcpy(&data[5], &cryptogram[0], 8);
+	} else {
 		memcpy(&data[5], &cryptogram[16], 8);
 		memcpy(&data[13], "\x80\x00\x00", 3);
 	}
@@ -782,15 +860,14 @@ verify_init_key(struct sc_card *card, unsigned char *ran_key, unsigned char key_
 	/* calculate mac icv */
 	memset(iv, 0x00, 16);
 	if (KEY_TYPE_AES == key_type) {
-		if(isFips){
-			r = aes128_encrypt_cmac(exdata->sk_mac, 128, data, 13, mac);
-		}
-		else{
-			r = aes128_encrypt_cbc(exdata->sk_mac, 16, iv, data, 16, mac);
+		if (isFips) {
+			r = aes128_encrypt_cmac(card, exdata->sk_mac, 128, data, 13, mac);
+		} else {
+			r = aes128_encrypt_cbc(card, exdata->sk_mac, 16, iv, data, 16, mac);
 		}
 		i = 0;
 	} else {
-		r = des3_encrypt_cbc(exdata->sk_mac, 16, iv, data, 16, mac);
+		r = des3_encrypt_cbc(card, exdata->sk_mac, 16, iv, data, 16, mac);
 		i = 8;
 	}
 
@@ -800,10 +877,9 @@ verify_init_key(struct sc_card *card, unsigned char *ran_key, unsigned char key_
 	memcpy(exdata->icv_mac, &mac[i], 8);
 
 	/* verify host cryptogram */
-	if(isFips){
+	if (isFips) {
 		memcpy(data, &cryptogram[0], 8);
-	}
-	else{
+	} else {
 		memcpy(data, &cryptogram[16], 8);
 	}
 	memcpy(&data[8], &mac[i], 8);
@@ -815,11 +891,9 @@ verify_init_key(struct sc_card *card, unsigned char *ran_key, unsigned char key_
 	exdata->sm = SM_PLAIN;
 	r = epass2003_transmit_apdu(card, &apdu);
 	exdata->sm = tmp_sm;
-	LOG_TEST_RET(card->ctx, r,
-		    "APDU verify_init_key failed");
+	LOG_TEST_RET(card->ctx, r, "APDU verify_init_key failed");
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(card->ctx, r,
-		    "verify_init_key failed");
+	LOG_TEST_RET(card->ctx, r, "verify_init_key failed");
 	return r;
 }
 
@@ -830,11 +904,11 @@ mutual_auth(struct sc_card *card, unsigned char *key_enc,
 {
 	struct sc_context *ctx = card->ctx;
 	int r;
-	unsigned char result[256] = { 0 };
-	unsigned char ran_key[8] = { 0 };
+	unsigned char result[256] = {0};
+	unsigned char ran_key[8] = {0};
 	epass2003_exdata *exdata = NULL;
 
-	if (!card->drv_data) 
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 	exdata = (epass2003_exdata *)card->drv_data;
 
@@ -842,10 +916,9 @@ mutual_auth(struct sc_card *card, unsigned char *key_enc,
 
 	r = gen_init_key(card, key_enc, key_mac, result, exdata->smtype);
 	LOG_TEST_RET(ctx, r, "gen_init_key failed");
-	if(exdata->bFipsCertification){
+	if (exdata->bFipsCertification) {
 		memcpy(ran_key, &result[12+1], 8);
-	}
-	else{
+	} else {
 		memcpy(ran_key, &result[12], 8);
 	}
 
@@ -862,21 +935,38 @@ epass2003_refresh(struct sc_card *card)
 	int r = SC_SUCCESS;
 	epass2003_exdata *exdata = NULL;
 
-	if (!card->drv_data) 
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	exdata = (epass2003_exdata *)card->drv_data;
 
 	if (exdata->sm) {
+		/* Hold the reader lock so that no other process can establish its own session in the
+		 * middle of the handshake. */
 		card->sm_ctx.sm_mode = 0;
-		r = mutual_auth(card, g_init_key_enc, g_init_key_mac);
-		card->sm_ctx.sm_mode = SM_MODE_TRANSMIT;
+		r = sc_lock(card);
+		if (r == SC_SUCCESS) {
+			r = mutual_auth(card, g_init_key_enc, g_init_key_mac);
+			sc_unlock(card);
+		}
 		LOG_TEST_RET(card->ctx, r, "mutual_auth failed");
+		card->sm_ctx.sm_mode = SM_MODE_TRANSMIT;
 	}
 
 	return r;
 }
 
+/* SM was stopped (e.g. after an SM error): re-establish it instead of sending
+ * the next command in plain */
+static int
+epass2003_sm_restart(struct sc_card *card)
+{
+	epass2003_exdata *exdata = (epass2003_exdata *)card->drv_data;
+
+	if (exdata && exdata->sm && card->sm_ctx.sm_mode == SM_MODE_NONE)
+		return epass2003_refresh(card);
+	return SC_SUCCESS;
+}
 
 /* Data(TLV)=0x87|L|0x01+Cipher */
 static int
@@ -884,17 +974,22 @@ construct_data_tlv(struct sc_card *card, struct sc_apdu *apdu, unsigned char *ap
 		unsigned char *data_tlv, size_t * data_tlv_len, const unsigned char key_type)
 {
 	size_t block_size = (KEY_TYPE_AES == key_type ? 16 : 8);
-	unsigned char pad[4096] = { 0 };
+	unsigned char pad[4096] = {0};
 	size_t pad_len;
 	size_t tlv_more;	/* increased tlv length */
-	unsigned char iv[16] = { 0 };
+	unsigned char iv[16] = {0};
 	epass2003_exdata *exdata = NULL;
 	int r = 0;
 
-	if (!card->drv_data) 
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	exdata = (epass2003_exdata *)card->drv_data;
+
+	/* we encrypt the pad buffer and then write it to the apdu_buf at offset block_size + tlv_more */
+	if (apdu->lc >= sizeof(pad) - block_size - 5)
+		LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_DATA,
+				"ePass2003 secure messaging APDU data too large");
 
 	/* padding */
 	apdu_buf[block_size] = 0x87;
@@ -913,8 +1008,7 @@ construct_data_tlv(struct sc_card *card, struct sc_apdu *apdu, unsigned char *ap
 		apdu_buf[block_size + 3] = (unsigned char)((pad_len + 1) % 0x100);
 		apdu_buf[block_size + 4] = 0x01;
 		tlv_more = 5;
-	}
-	else {
+	} else {
 		apdu_buf[block_size + 1] = (unsigned char)pad_len + 1;
 		apdu_buf[block_size + 2] = 0x01;
 		tlv_more = 3;
@@ -923,10 +1017,10 @@ construct_data_tlv(struct sc_card *card, struct sc_apdu *apdu, unsigned char *ap
 
 	/* encrypt Data */
 	if (KEY_TYPE_AES == key_type) {
-		r = aes128_encrypt_cbc(exdata->sk_enc, 16, iv, pad, pad_len, apdu_buf + block_size + tlv_more);
+		r = aes128_encrypt_cbc(card, exdata->sk_enc, 16, iv, pad, pad_len, apdu_buf + block_size + tlv_more);
 		LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cbc failed");
 	} else {
-		r = des3_encrypt_cbc(exdata->sk_enc, 16, iv, pad, pad_len, apdu_buf + block_size + tlv_more);
+		r = des3_encrypt_cbc(card, exdata->sk_enc, 16, iv, pad, pad_len, apdu_buf + block_size + tlv_more);
 		LOG_TEST_RET(card->ctx, r, "des3_encrypt_cbc failed");
 	}
 
@@ -951,8 +1045,7 @@ construct_le_tlv(struct sc_apdu *apdu, unsigned char *apdu_buf, size_t data_tlv_
 		*(apdu_buf + block_size + data_tlv_len + 3) = (unsigned char)(apdu->le % 0x100);
 		memcpy(le_tlv, apdu_buf + block_size + data_tlv_len, 4);
 		*le_tlv_len = 4;
-	}
-	else {
+	} else {
 		*(apdu_buf + block_size + data_tlv_len + 1) = 1;
 		*(apdu_buf + block_size + data_tlv_len + 2) = (unsigned char)apdu->le;
 		memcpy(le_tlv, apdu_buf + block_size + data_tlv_len, 3);
@@ -968,31 +1061,33 @@ construct_mac_tlv(struct sc_card *card, unsigned char *apdu_buf, size_t data_tlv
 		unsigned char *mac_tlv, size_t * mac_tlv_len, const unsigned char key_type)
 {
 	size_t block_size = (KEY_TYPE_AES == key_type ? 16 : 8);
-	unsigned char mac[4096] = { 0 };
+	unsigned char mac[4096] = {0};
 	size_t mac_len;
-	unsigned char icv[16] = { 0 };
+	unsigned char icv[16] = {0};
 	int r ;
 	int i = (KEY_TYPE_AES == key_type ? 15 : 7);
 	epass2003_exdata *exdata = NULL;
 
-	if (!card->drv_data) 
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	exdata = (epass2003_exdata *)card->drv_data;
 
+	if (data_tlv_len + le_tlv_len + block_size + 1 > sizeof(mac)) {
+		return SC_ERROR_BUFFER_TOO_SMALL;
+	}
+
 	if (0 == data_tlv_len && 0 == le_tlv_len) {
 		mac_len = block_size;
-	}
-	else {
+	} else {
 		/* padding */
 		*(apdu_buf + block_size + data_tlv_len + le_tlv_len) = 0x80;
-		if ((data_tlv_len + le_tlv_len + 1) % block_size)
+		if ((data_tlv_len + le_tlv_len + 1) % block_size) {
 			mac_len = (((data_tlv_len + le_tlv_len + 1) / block_size) +
 					1) * block_size + block_size;
-
-		else
+		} else {
 			mac_len = data_tlv_len + le_tlv_len + 1 + block_size;
-
+		}
 		memset((apdu_buf + block_size + data_tlv_len + le_tlv_len + 1),
 		       0, (mac_len - (data_tlv_len + le_tlv_len + 1)));
 	}
@@ -1001,8 +1096,7 @@ construct_mac_tlv(struct sc_card *card, unsigned char *apdu_buf, size_t data_tlv
 	for (; i >= 0; i--) {
 		if (exdata->icv_mac[i] == 0xff) {
 			exdata->icv_mac[i] = 0;
-		}
-		else {
+		} else {
 			exdata->icv_mac[i]++;
 			break;
 		}
@@ -1012,35 +1106,30 @@ construct_mac_tlv(struct sc_card *card, unsigned char *apdu_buf, size_t data_tlv
 	memset(icv, 0, sizeof(icv));
 	memcpy(icv, exdata->icv_mac, 16);
 	if (KEY_TYPE_AES == key_type) {
-		if(exdata->bFipsCertification)
-        	{
-            		for (int i=0;i<16;i++)
-            		{
-                		apdu_buf[i]=apdu_buf[i]^icv[i];
-            		}
-            		r = aes128_encrypt_cmac(exdata->sk_mac, 128, apdu_buf, data_tlv_len+le_tlv_len+block_size, mac);
-            		LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cmac failed");
-            		memcpy(mac_tlv+2, &mac[0/*ulmacLen-16*/], 8);
-            		for (int j=0;j<4;j++)
-            		{
-                		apdu_buf[j]=apdu_buf[j]^icv[j];
-            		}
-        	}
-		else{
-			r = aes128_encrypt_cbc(exdata->sk_mac, 16, icv, apdu_buf, mac_len, mac);
+		if (exdata->bFipsCertification) {
+			for (int i = 0; i < 16; i++) {
+				apdu_buf[i] = apdu_buf[i] ^ icv[i];
+			}
+			r = aes128_encrypt_cmac(card, exdata->sk_mac, 128, apdu_buf, data_tlv_len + le_tlv_len + block_size, mac);
+			LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cmac failed");
+			memcpy(mac_tlv + 2, &mac[0 /*ulmacLen-16*/], 8);
+			for (int j = 0; j < 4; j++) {
+				apdu_buf[j] = apdu_buf[j] ^ icv[j];
+			}
+		} else {
+			r = aes128_encrypt_cbc(card, exdata->sk_mac, 16, icv, apdu_buf, mac_len, mac);
 			LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cbc failed");
 			memcpy(mac_tlv + 2, &mac[mac_len - 16], 8);
 		}
-	}
-	else {
-		unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
-		unsigned char tmp[8] = { 0 };
-		r = des_encrypt_cbc(exdata->sk_mac, 8, icv, apdu_buf, mac_len, mac);
+	} else {
+		unsigned char iv[EVP_MAX_IV_LENGTH] = {0};
+		unsigned char tmp[8] = {0};
+		r = des_encrypt_cbc(card, exdata->sk_mac, 8, icv, apdu_buf, mac_len, mac);
 		LOG_TEST_RET(card->ctx, r, "des_encrypt_cbc 1 failed");
-		r = des_decrypt_cbc(&exdata->sk_mac[8], 8, iv, &mac[mac_len - 8], 8, tmp);
+		r = des_decrypt_cbc(card, &exdata->sk_mac[8], 8, iv, &mac[mac_len - 8], 8, tmp);
 		LOG_TEST_RET(card->ctx, r, "des_decrypt_cbc failed");
 		memset(iv, 0x00, sizeof iv);
-		r = des_encrypt_cbc(exdata->sk_mac, 8, iv, tmp, 8, mac_tlv + 2);
+		r = des_encrypt_cbc(card, exdata->sk_mac, 8, iv, tmp, 8, mac_tlv + 2);
 		LOG_TEST_RET(card->ctx, r, "des_encrypt_cbc 2 failed");
 	}
 
@@ -1051,81 +1140,78 @@ construct_mac_tlv(struct sc_card *card, unsigned char *apdu_buf, size_t data_tlv
 /* MAC(TLV case 1) */
 static int
 construct_mac_tlv_case1(struct sc_card *card, unsigned char *apdu_buf, size_t data_tlv_len, size_t le_tlv_len,
-        unsigned char *mac_tlv, size_t * mac_tlv_len, const unsigned char key_type)
+	unsigned char *mac_tlv, size_t * mac_tlv_len, const unsigned char key_type)
 {
-    int r;
-    size_t block_size = 4;
-    unsigned char mac[4096] = { 0 };
-    size_t mac_len;
-    int i = (KEY_TYPE_AES == key_type ? 15 : 7);
-    unsigned char icv[16] = { 0 };
+	int r;
+	size_t block_size = 4;
+	unsigned char mac[4096] = {0};
+	size_t mac_len;
+	int i = (KEY_TYPE_AES == key_type ? 15 : 7);
+	unsigned char icv[16] = {0};
 
-    epass2003_exdata *exdata = NULL;
+	epass2003_exdata *exdata = NULL;
 
-    if (!card->drv_data)
-        return SC_ERROR_INVALID_ARGUMENTS;
+	if (!card->drv_data)
+		return SC_ERROR_INVALID_ARGUMENTS;
 
-    exdata = (epass2003_exdata *)card->drv_data;
+	exdata = (epass2003_exdata *)card->drv_data;
 
-    if (0 == data_tlv_len && 0 == le_tlv_len) {
-        mac_len = block_size;
-    }
-    else {
-        /* padding */
-        *(apdu_buf + block_size + data_tlv_len + le_tlv_len) = 0x80;
-        if ((data_tlv_len + le_tlv_len + 1) % block_size)
-        {
-            mac_len = (((data_tlv_len + le_tlv_len + 1) / block_size) +1) * block_size + block_size;
-        }
-        else
-        {
-            mac_len = data_tlv_len + le_tlv_len + 1 + block_size;
-        }
+	if (data_tlv_len + le_tlv_len + block_size + 1 > sizeof(mac)) {
+		return SC_ERROR_BUFFER_TOO_SMALL;
+	}
 
-    }
+	if (0 == data_tlv_len && 0 == le_tlv_len) {
+		mac_len = block_size;
+	} else {
+		/* padding */
+		*(apdu_buf + block_size + data_tlv_len + le_tlv_len) = 0x80;
+		if ((data_tlv_len + le_tlv_len + 1) % block_size) {
+			mac_len = (((data_tlv_len + le_tlv_len + 1) / block_size) + 1) * block_size + block_size;
+		} else {
+			mac_len = data_tlv_len + le_tlv_len + 1 + block_size;
+		}
+	}
 	/* increase icv */
-    for (; i >= 0; i--) {
-        if (exdata->icv_mac[i] == 0xff) {
-            exdata->icv_mac[i] = 0;
-        }
-        else {
-            exdata->icv_mac[i]++;
-            break;
-        }
-    }
+	for (; i >= 0; i--) {
+		if (exdata->icv_mac[i] == 0xff) {
+			exdata->icv_mac[i] = 0;
+		} else {
+			exdata->icv_mac[i]++;
+			break;
+		}
+	}
 
-    /* calculate MAC */
+	/* calculate MAC */
 	memset(icv, 0, sizeof(icv));
-    memcpy(icv, exdata->icv_mac, 16);
-    if (KEY_TYPE_AES == key_type) {
-        if(exdata->bFipsCertification)
-        {
-            r = aes128_encrypt_cmac_ft(exdata->sk_mac, 128, apdu_buf,data_tlv_len+le_tlv_len+block_size, mac, &icv[0]);
-            LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cmac_ft failed");
-            memcpy(mac_tlv+2, &mac[0/*ulmacLen-16*/], 8);
-        }
-        else
-        {
-            r = aes128_encrypt_cbc(exdata->sk_mac, 16, icv, apdu_buf, mac_len, mac);
-            LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cbc failed");
-            memcpy(mac_tlv + 2, &mac[mac_len - 16], 8);
-        }
-    }
-    else
-    {
-        unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
-        unsigned char tmp[8] = { 0 };
-        r = des_encrypt_cbc(exdata->sk_mac, 8, icv, apdu_buf, mac_len, mac);
-        LOG_TEST_RET(card->ctx, r, "des_encrypt_cbc  failed");
-        r = des_decrypt_cbc(&exdata->sk_mac[8], 8, iv, &mac[mac_len - 8], 8, tmp);
-        LOG_TEST_RET(card->ctx, r, "des_decrypt_cbc failed");
-        memset(iv, 0x00, sizeof iv);
-        r = des_encrypt_cbc(exdata->sk_mac, 8, iv, tmp, 8, mac_tlv + 2);
-        LOG_TEST_RET(card->ctx, r, "des_encrypt_cbc failed");
-    }
+	memcpy(icv, exdata->icv_mac, 16);
+	if (KEY_TYPE_AES == key_type) {
+		if (exdata->bFipsCertification) {
+			r = aes128_encrypt_cmac_ft(card, exdata->sk_mac, 128, apdu_buf, data_tlv_len + le_tlv_len + block_size, mac, &icv[0]);
+			LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cmac_ft failed");
+			memcpy(mac_tlv + 2, &mac[0 /*ulmacLen-16*/], 8);
+		} else {
+			if (mac_len < 16)
+				LOG_TEST_RET(card->ctx, SC_ERROR_INTERNAL, "incorrect mac length");
+			r = aes128_encrypt_cbc(card, exdata->sk_mac, 16, icv, apdu_buf, mac_len, mac);
+			LOG_TEST_RET(card->ctx, r, "aes128_encrypt_cbc failed");
+			memcpy(mac_tlv + 2, &mac[mac_len - 16], 8);
+		}
+	} else {
+		unsigned char iv[EVP_MAX_IV_LENGTH] = {0};
+		unsigned char tmp[8] = {0};
+		if (mac_len < 8)
+			LOG_TEST_RET(card->ctx, SC_ERROR_INTERNAL, "incorrect mac length");
+		r = des_encrypt_cbc(card, exdata->sk_mac, 8, icv, apdu_buf, mac_len, mac);
+		LOG_TEST_RET(card->ctx, r, "des_encrypt_cbc  failed");
+		r = des_decrypt_cbc(card, &exdata->sk_mac[8], 8, iv, &mac[mac_len - 8], 8, tmp);
+		LOG_TEST_RET(card->ctx, r, "des_decrypt_cbc failed");
+		memset(iv, 0x00, sizeof iv);
+		r = des_encrypt_cbc(card, exdata->sk_mac, 8, iv, tmp, 8, mac_tlv + 2);
+		LOG_TEST_RET(card->ctx, r, "des_encrypt_cbc failed");
+	}
 
-    *mac_tlv_len = 2 + 8;
-    return 0;
+	*mac_tlv_len = 2 + 8;
+	return 0;
 }
 
 /* According to GlobalPlatform Card Specification's SCP01
@@ -1140,20 +1226,21 @@ encode_apdu(struct sc_card *card, struct sc_apdu *plain, struct sc_apdu *sm,
 		unsigned char *apdu_buf, size_t * apdu_buf_len)
 {
 	size_t block_size = 0;
-	unsigned char dataTLV[4096] = { 0 };
+	unsigned char dataTLV[4096] = {0};
 	size_t data_tlv_len = 0;
-	unsigned char le_tlv[256] = { 0 };
+	unsigned char le_tlv[256] = {0};
 	size_t le_tlv_len = 0;
 	size_t mac_tlv_len = 10;
 	size_t tmp_lc = 0;
 	size_t tmp_le = 0;
-	unsigned char mac_tlv[256] = { 0 };
+	size_t expected_total_len;
+	unsigned char mac_tlv[256] = {0};
 	epass2003_exdata *exdata = NULL;
 
 	mac_tlv[0] = 0x8E;
 	mac_tlv[1] = 8;
 	/* size_t plain_le = 0; */
-	if (!card->drv_data) 
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 	exdata = (epass2003_exdata*)card->drv_data;
 	block_size = (KEY_TYPE_DES == exdata->smtype ? 16 : 8);
@@ -1165,10 +1252,9 @@ encode_apdu(struct sc_card *card, struct sc_apdu *plain, struct sc_apdu *sm,
 	apdu_buf[3] = (unsigned char)plain->p2;
 	/* plain_le = plain->le; */
 	/* padding */
-	if(exdata->bFipsCertification && plain->lc == 0 && apdu_buf[1] == 0x82 && apdu_buf[2] == 0x01){
+	if (exdata->bFipsCertification && plain->lc == 0 && apdu_buf[1] == 0x82 && apdu_buf[2] == 0x01) {
 		apdu_buf[4] = 0x00;
-	}
-	else{
+	} else {
 		apdu_buf[4] = 0x80;
 	}
 	memset(&apdu_buf[5], 0x00, block_size - 5);
@@ -1182,12 +1268,11 @@ encode_apdu(struct sc_card *card, struct sc_apdu *plain, struct sc_apdu *sm,
 		if (0 != construct_le_tlv(plain, apdu_buf, data_tlv_len, le_tlv,
 				     &le_tlv_len, exdata->smtype))
 			return -1;
-	
-	if(exdata->bFipsCertification && plain->lc == 0 && apdu_buf[1] == 0x82 && apdu_buf[2] == 0x01){
-		if(0 != construct_mac_tlv_case1(card, apdu_buf, data_tlv_len, le_tlv_len, mac_tlv, &mac_tlv_len, exdata->smtype))
+
+	if (exdata->bFipsCertification && plain->lc == 0 && apdu_buf[1] == 0x82 && apdu_buf[2] == 0x01) {
+		if (0 != construct_mac_tlv_case1(card, apdu_buf, data_tlv_len, le_tlv_len, mac_tlv, &mac_tlv_len, exdata->smtype))
 			return -1;
-	}
-	else{
+	} else {
 		if (0 != construct_mac_tlv(card, apdu_buf, data_tlv_len, le_tlv_len, mac_tlv, &mac_tlv_len, exdata->smtype))
 			return -1;
 	}
@@ -1200,10 +1285,16 @@ encode_apdu(struct sc_card *card, struct sc_apdu *plain, struct sc_apdu *sm,
 		apdu_buf[5] = (unsigned char)(((sm->lc) / 0x100) % 0x100);
 		apdu_buf[6] = (unsigned char)((sm->lc) % 0x100);
 		tmp_lc = 3;
-	}
-	else {
+	} else {
 		apdu_buf[4] = (unsigned char)sm->lc;
 		tmp_lc = 1;
+	}
+
+	/* 2 is for Le extension in the worst case */
+	expected_total_len = 4 + tmp_lc + data_tlv_len + le_tlv_len + mac_tlv_len + 2;
+
+	if (expected_total_len > *apdu_buf_len) {
+	    return SC_ERROR_BUFFER_TOO_SMALL;
 	}
 
 	memcpy(apdu_buf + 4 + tmp_lc, dataTLV, data_tlv_len);
@@ -1217,8 +1308,7 @@ encode_apdu(struct sc_card *card, struct sc_apdu *plain, struct sc_apdu *sm,
 		*(apdu_buf + 4 + tmp_lc + sm->lc) = (unsigned char)(plain->le / 0x100);
 		*(apdu_buf + 4 + tmp_lc + sm->lc + 1) = (unsigned char)(plain->le % 0x100);
 		tmp_le = 2;
-	}
-	else if (3 == le_tlv_len) {
+	} else if (3 == le_tlv_len) {
 		*(apdu_buf + 4 + tmp_lc + sm->lc) = (unsigned char)plain->le;
 		tmp_le = 1;
 	}
@@ -1232,13 +1322,13 @@ encode_apdu(struct sc_card *card, struct sc_apdu *plain, struct sc_apdu *sm,
 static int
 epass2003_sm_wrap_apdu(struct sc_card *card, struct sc_apdu *plain, struct sc_apdu *sm)
 {
-	unsigned char buf[4096] = { 0 };	/* APDU buffer */
+	unsigned char buf[4096] = {0}; /* APDU buffer */
 	size_t buf_len = sizeof(buf);
 	epass2003_exdata *exdata = NULL;
-	
-	if (!card->drv_data) 
+
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
-	
+
 	exdata = (epass2003_exdata *)card->drv_data;
 
 	LOG_FUNC_CALLED(card->ctx);
@@ -1276,6 +1366,157 @@ epass2003_sm_wrap_apdu(struct sc_card *card, struct sc_apdu *plain, struct sc_ap
 	return SC_SUCCESS;
 }
 
+static int
+epass2003_sm_read_tag(struct sc_card *card, const u8 **buf, size_t buflen,
+		unsigned int *cla_out, unsigned int *tag_out, size_t *taglen)
+{
+	const u8 *p;
+
+	if (!buf || !*buf)
+		return sc_asn1_read_tag(buf, buflen, cla_out, tag_out, taglen);
+
+	p = *buf;
+	if (buflen >= 3 && p[0] == 0x87 && (p[1] & 0x80) && p[2] == 0x01 && p[1] != 0x82) {
+		/*
+		 * Workaround for EPASS2003 firmware bug:
+		 * Instead of (correct) TLV 87 81 81 [01 .. ..], incorrect TLV 87 81 [01 .. ..]
+		 * is returned (0x81 is encoded as a short-form length).
+		 */
+		size_t len = p[1];
+		if (buflen - 2 < len) {
+			*buf = NULL;
+			return SC_ERROR_ASN1_END_OF_CONTENTS;
+		}
+		sc_log(card->ctx, "Workaround for wrong BER-TLV in SM response");
+		*cla_out = (p[0] & SC_ASN1_TAG_CLASS) | (p[0] & SC_ASN1_TAG_CONSTRUCTED);
+		*tag_out = p[0] & SC_ASN1_TAG_PRIMITIVE;
+		*taglen = len;
+		*buf = p + 2;
+		return SC_SUCCESS;
+	}
+
+	return sc_asn1_read_tag(buf, buflen, cla_out, tag_out, taglen);
+}
+
+
+static int
+epass2003_check_response_mac_and_sw(struct sc_card *card, struct sc_apdu *sm)
+{
+	unsigned char iv[16];
+	unsigned char *data = NULL, *mac = NULL;
+	size_t blocksize, mac_len;
+	int ret = -1;
+	unsigned int cla = 0, tag = 0;
+	size_t taglen = 0;
+	const u8 *p = sm->resp;
+	const u8 *tag_start;
+	const u8 *mac_val;
+	size_t left = sm->resplen;
+	epass2003_exdata *exdata;
+	unsigned char *in = sm->resp;
+	size_t inlen = sm->resplen;
+
+	/* card/ctx/drv_data is already checked by caller */
+	exdata = (epass2003_exdata *)card->drv_data;
+
+	/* The SM must contain at least TLV encoded SW and MAC fields. */
+	if (inlen < 14)
+		return ret;
+
+	/* Optional DO 0x87 */
+	tag_start = p;
+	if (SC_SUCCESS != epass2003_sm_read_tag(card, &p, left, &cla, &tag, &taglen) || p == NULL)
+		return ret;
+	left -= (p - tag_start);
+	if (taglen > left)
+		return ret;
+
+	if ((cla | tag) == 0x87) {
+		p += taglen;
+		left -= taglen;
+
+		/* Read next tag (must be DO 0x99) */
+		tag_start = p;
+		if (SC_SUCCESS != epass2003_sm_read_tag(card, &p, left, &cla, &tag, &taglen) || p == NULL)
+			return ret;
+		left -= (p - tag_start);
+		if (taglen > left)
+			return ret;
+	}
+
+	/* compare BER-TLV encoded SW (TAG 0x99) and raw SW */
+	if ((cla | tag) != 0x99 || taglen != 2)
+		return ret;
+	if (sm->sw1 != p[0] || sm->sw2 != p[1])
+		return ret;
+
+	p += taglen;
+	left -= taglen;
+
+	/* no documentation/real hardware to test, the response is accepted without MAC check */
+	if (exdata->bFipsCertification) {
+		sc_log(card->ctx, "Warning, MAC is not checked");
+		return 0;
+	}
+
+	/* Next tag must be DO 0x8E */
+	tag_start = p;
+	if (SC_SUCCESS != epass2003_sm_read_tag(card, &p, left, &cla, &tag, &taglen) || p == NULL)
+		return ret;
+	left -= (p - tag_start);
+	if (taglen > left)
+		return ret;
+
+	if ((cla | tag) != 0x8e || taglen != 8)
+		return ret;
+	mac_val = p;
+
+	if (KEY_TYPE_AES == exdata->smtype)
+		blocksize = 16;
+	else
+		blocksize = 8;
+
+	mac_len = tag_start - in;
+	if (NULL == (data = calloc(1, mac_len + blocksize)))
+		goto end;
+	if (NULL == (mac = malloc(mac_len + blocksize)))
+		goto end;
+
+	/* copy response to buffer and append padding */
+	memcpy(data, in, mac_len);
+	data[mac_len++] = 0x80;
+
+	if (mac_len % blocksize)
+		mac_len += (blocksize - (mac_len % blocksize));
+
+	/* calculate MAC */
+	memcpy(iv, exdata->icv_mac, blocksize);
+
+	if (KEY_TYPE_AES == exdata->smtype) {
+		if (aes128_encrypt_cbc(card, exdata->sk_mac, 16, iv, data, mac_len, mac))
+			goto end;
+	} else {
+		uint8_t tmp[8];
+		uint8_t iv0[EVP_MAX_IV_LENGTH];
+		if (des_encrypt_cbc(card, exdata->sk_mac, 8, iv, data, mac_len, mac))
+			goto end;
+		memset(iv0, 0, EVP_MAX_IV_LENGTH);
+		if (des_decrypt_cbc(card, &exdata->sk_mac[8], 8, iv0, &mac[mac_len - 8], 8, tmp))
+			goto end;
+		memset(iv0, 0, EVP_MAX_IV_LENGTH);
+		if (des_encrypt_cbc(card, exdata->sk_mac, 8, iv0, tmp, 8, &mac[mac_len - 8]))
+			goto end;
+	}
+	/* compare MAC */
+	if (!memcmp(mac_val, mac + mac_len - blocksize, 8))
+		ret = 0;
+end:
+	if (data)
+		free(data);
+	if (mac)
+		free(mac);
+	return ret;
+}
 
 /* According to GlobalPlatform Card Specification's SCP01
  * decrypt APDU response from
@@ -1291,47 +1532,36 @@ epass2003_sm_wrap_apdu(struct sc_card *card, struct sc_apdu *plain, struct sc_ap
 static int
 decrypt_response(struct sc_card *card, unsigned char *in, size_t inlen, unsigned char *out, size_t * out_len)
 {
+	unsigned int cla = 0, tag = 0;
+	const unsigned char *p = in;
 	size_t cipher_len;
-	size_t i;
-	unsigned char iv[16] = { 0 };
-	unsigned char plaintext[4096] = { 0 };
+	unsigned char iv[16] = {0};
+	unsigned char plaintext[4096] = {0};
 	epass2003_exdata *exdata = NULL;
 
-	if (!card->drv_data) 
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	exdata = (epass2003_exdata *)card->drv_data;
 
-	/* no cipher */
-	if (in[0] == 0x99)
+	if (SC_SUCCESS != epass2003_sm_read_tag(card, &p, inlen, &cla, &tag, &cipher_len) || p == NULL) {
+		return -1;
+	}
+	if ((cla | tag) == 0x99)
 		return 0;
-
-	/* parse cipher length */
-	if (0x01 == in[2] && 0x82 != in[1]) {
-		cipher_len = in[1];
-		i = 3;
-	}
-	else if (0x01 == in[3] && 0x81 == in[1]) {
-		cipher_len = in[2];
-		i = 4;
-	}
-	else if (0x01 == in[4] && 0x82 == in[1]) {
-		cipher_len = in[2] * 0x100;
-		cipher_len += in[3];
-		i = 5;
-	}
-	else {
-		return -1;
-	}
-
-	if (cipher_len < 2 || i+cipher_len > inlen || cipher_len > sizeof plaintext)
+	if ((cla | tag) != 0x87)
 		return -1;
 
+	if (cipher_len < 2 || cipher_len > sizeof plaintext)
+		return -1;
+
+	/* Skip the 0x01 separator between tag and ciphertext */
+	p++;
 	/* decrypt */
 	if (KEY_TYPE_AES == exdata->smtype)
-		aes128_decrypt_cbc(exdata->sk_enc, 16, iv, &in[i], cipher_len - 1, plaintext);
+		aes128_decrypt_cbc(card, exdata->sk_enc, 16, iv, p, cipher_len - 1, plaintext);
 	else
-		des3_decrypt_cbc(exdata->sk_enc, 16, iv, &in[i], cipher_len - 1, plaintext);
+		des3_decrypt_cbc(card, exdata->sk_enc, 16, iv, p, cipher_len - 1, plaintext);
 
 	/* unpadding */
 	while (0x80 != plaintext[cipher_len - 2] && (cipher_len > 2))
@@ -1353,22 +1583,37 @@ epass2003_sm_unwrap_apdu(struct sc_card *card, struct sc_apdu *sm, struct sc_apd
 	size_t len = 0;
 	epass2003_exdata *exdata = NULL;
 
-	if (!card->drv_data) 
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	exdata = (epass2003_exdata *)card->drv_data;
 
 	LOG_FUNC_CALLED(card->ctx);
 
+	/* verify MAC, and check if SW1,2 match SW1,2 encapsulated in SM */
+	if (exdata->sm) {
+		if (epass2003_check_response_mac_and_sw(card, sm)) {
+			sc_log(card->ctx, "MAC or SW incorrect");
+			/* The card answers 6988 in plain when our session keys are no longer valid,
+			 * e.g. because another process has established its own session. Let
+			 * sc_sm_single_transmit() re-establish secure messaging and retry. */
+			if (sc_check_sw(card, sm->sw1, sm->sw2) == SC_ERROR_INCORRECT_SM_OBJECTS)
+				return SC_ERROR_INCORRECT_SM_OBJECTS;
+			return SC_ERROR_CARD_CMD_FAILED;
+		}
+	}
 	r = sc_check_sw(card, sm->sw1, sm->sw2);
 	if (r == SC_SUCCESS) {
 		if (exdata->sm) {
 			len = plain->resplen;
 			if (0 != decrypt_response(card, sm->resp, sm->resplen, plain->resp, &len))
 				return SC_ERROR_CARD_CMD_FAILED;
-		}
-		else {
-			memcpy(plain->resp, sm->resp, sm->resplen);
+		} else {
+			if (sm->resplen > 0) {
+				if (!plain->resp || plain->resplen < sm->resplen)
+					return SC_ERROR_BUFFER_TOO_SMALL;
+				memcpy(plain->resp, sm->resp, sm->resplen);
+			}
 			len = sm->resplen;
 		}
 	}
@@ -1377,9 +1622,7 @@ epass2003_sm_unwrap_apdu(struct sc_card *card, struct sc_apdu *sm, struct sc_apd
 	plain->sw1 = sm->sw1;
 	plain->sw2 = sm->sw2;
 
-	sc_log(card->ctx,
-	       "unwrapped APDU: resplen %"SC_FORMAT_LEN_SIZE_T"u, SW %02X%02X",
-	       plain->resplen, plain->sw1, plain->sw2);
+	sc_log(card->ctx, "unwrapped APDU: resplen %zu, SW %02X%02X", plain->resplen, plain->sw1, plain->sw2);
 	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 }
 
@@ -1428,6 +1671,12 @@ epass2003_sm_get_wrapped_apdu(struct sc_card *card,
 	if (!plain || !sm_apdu)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_ARGUMENTS);
 
+	/* A command rejected with 6988 has not been executed and can be sent again in a new
+	 * session, except EXTERNAL AUTHENTICATE: its cryptogram is computed over the preceding
+	 * GET CHALLENGE, which re-establishing secure messaging does not preserve. */
+	if (plain->ins != 0x82)
+		plain->flags |= SC_APDU_FLAGS_RETRY_WITH_SM_OPEN;
+
 	*sm_apdu = NULL;
 	//construct new SM apdu from original apdu
 	apdu = calloc(1, sizeof(struct sc_apdu));
@@ -1449,7 +1698,7 @@ epass2003_sm_get_wrapped_apdu(struct sc_card *card,
 	apdu->resplen = SC_MAX_EXT_APDU_BUFFER_SIZE;
 
 	rv = epass2003_sm_wrap_apdu(card, plain, apdu);
-	if (rv)   {
+	if (rv) {
 		rv = epass2003_sm_free_wrapped_apdu(card, NULL, &apdu);
 		if (rv < 0)
 			goto err;
@@ -1487,11 +1736,11 @@ get_data(struct sc_card *card, unsigned char type, unsigned char *data, size_t d
 {
 	int r;
 	struct sc_apdu apdu;
-	unsigned char resp[SC_MAX_APDU_BUFFER_SIZE] = { 0 };
+	unsigned char resp[SC_MAX_APDU_BUFFER_SIZE] = {0};
 	size_t resplen = SC_MAX_APDU_BUFFER_SIZE;
 	epass2003_exdata *exdata = NULL;
 
-	if (!card->drv_data) 
+	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
 
 	exdata = (epass2003_exdata *)card->drv_data;
@@ -1508,8 +1757,7 @@ get_data(struct sc_card *card, unsigned char type, unsigned char *data, size_t d
 		exdata->sm = SM_PLAIN;
 		r = sc_transmit_apdu(card, &apdu);
 		exdata->sm = tmp_sm;
-	}
-	else {
+	} else {
 		r = sc_transmit_apdu_t(card, &apdu);
 	}
 	LOG_TEST_RET(card->ctx, r, "APDU get_data failed");
@@ -1540,7 +1788,7 @@ epass2003_init(struct sc_card *card)
 {
 	unsigned int flags;
 	unsigned int ext_flags;
-	unsigned char data[SC_MAX_APDU_BUFFER_SIZE] = { 0 };
+	unsigned char data[SC_MAX_APDU_BUFFER_SIZE] = {0};
 	size_t datalen = SC_MAX_APDU_BUFFER_SIZE;
 	epass2003_exdata *exdata = NULL;
 	void *old_drv_data = card->drv_data;
@@ -1564,13 +1812,11 @@ epass2003_init(struct sc_card *card)
 		return SC_ERROR_INVALID_CARD;
 	}
 
-	if(memcmp(&data[32],"\x87\x01\x01" , 3)==0 && memcmp(&data[0],"\x80\x01\x01", 3)==0){
+	if (memcmp(&data[32], "\x87\x01\x01", 3) == 0 && memcmp(&data[0], "\x80\x01\x01", 3) == 0) {
 		exdata->bFipsCertification = 0x01;
-	}
-	else{
+	} else {
 		exdata->bFipsCertification = 0x00;
 	}
-
 
 	if (0x01 == data[2])
 		exdata->smtype = KEY_TYPE_AES;
@@ -1578,11 +1824,10 @@ epass2003_init(struct sc_card *card)
 		exdata->smtype = KEY_TYPE_DES;
 
 	if (0x84 == data[14]) {
-		if (0x00 == data[16]) { 
+		if (0x00 == data[16]) {
 			exdata->sm = SM_PLAIN;
 		}
 	}
-
 
 	/* mutual authentication */
 	card->max_recv_size = 0xD8;
@@ -1619,8 +1864,10 @@ epass2003_finish(sc_card_t *card)
 {
 	epass2003_exdata *exdata = (epass2003_exdata *)card->drv_data;
 
-	if (exdata)
+	if (exdata) {
+		sc_file_free(exdata->cur_df_file);
 		free(exdata);
+	}
 	return SC_SUCCESS;
 }
 
@@ -1682,10 +1929,14 @@ static int
 epass2003_select_fid_(struct sc_card *card, sc_path_t * in_path, sc_file_t ** file_out)
 {
 	struct sc_apdu apdu;
-	u8 buf[SC_MAX_APDU_BUFFER_SIZE] = { 0 };
+	u8 buf[SC_MAX_APDU_BUFFER_SIZE] = {0};
 	u8 pathbuf[SC_MAX_PATH_SIZE], *path = pathbuf;
-	int r, pathlen;
+	int r;
+	size_t pathlen;
 	sc_file_t *file = NULL;
+
+	if (!in_path || in_path->len > sizeof(pathbuf))
+		return SC_ERROR_INVALID_ARGUMENTS;
 
 	r = epass2003_hook_path(in_path, 1);
 	LOG_TEST_RET(card->ctx, r, "Can not hook path");
@@ -1713,8 +1964,7 @@ epass2003_select_fid_(struct sc_card *card, sc_path_t * in_path, sc_file_t ** fi
 		apdu.resp = buf;
 		apdu.resplen = sizeof(buf);
 		apdu.le = 0;
-	}
-	else   {
+	} else {
 		apdu.cse = (apdu.lc == 0) ? SC_APDU_CASE_1 : SC_APDU_CASE_3_SHORT;
 	}
 
@@ -1771,6 +2021,41 @@ epass2003_select_fid_(struct sc_card *card, sc_path_t * in_path, sc_file_t ** fi
 	return 0;
 }
 
+static void
+epass2003_forget_cur_df(struct sc_card *card)
+{
+	epass2003_exdata *exdata = (epass2003_exdata *)card->drv_data;
+
+	if (exdata) {
+		exdata->cur_df_len = 0;
+		sc_file_free(exdata->cur_df_file);
+		exdata->cur_df_file = NULL;
+	}
+}
+
+static void
+epass2003_set_cur_df(struct sc_card *card, const u8 *path, size_t len,
+		const sc_file_t *file)
+{
+	epass2003_exdata *exdata = (epass2003_exdata *)card->drv_data;
+	sc_file_t *df = NULL;
+
+	if (!exdata)
+		return;
+	if (len > sizeof(exdata->cur_df)) {
+		epass2003_forget_cur_df(card);
+		return;
+	}
+	sc_file_dup(&df, file);
+	if (!df) {
+		epass2003_forget_cur_df(card);
+		return;
+	}
+	sc_file_free(exdata->cur_df_file);
+	exdata->cur_df_file = df;
+	memcpy(exdata->cur_df, path, len);
+	exdata->cur_df_len = len;
+}
 
 static int
 epass2003_select_fid(struct sc_card *card, unsigned int id_hi, unsigned int id_lo,
@@ -1789,21 +2074,6 @@ epass2003_select_fid(struct sc_card *card, unsigned int id_hi, unsigned int id_l
 	r = epass2003_select_fid_(card, &path, &file);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 
-	/* update cache */
-	if (file && file->type == SC_FILE_TYPE_DF) {
-		card->cache.current_path.type = SC_PATH_TYPE_PATH;
-		card->cache.current_path.value[0] = 0x3f;
-		card->cache.current_path.value[1] = 0x00;
-		if (id_hi == 0x3f && id_lo == 0x00) {
-			card->cache.current_path.len = 2;
-		}
-		else {
-			card->cache.current_path.len = 4;
-			card->cache.current_path.value[2] = id_hi;
-			card->cache.current_path.value[3] = id_lo;
-		}
-	}
-
 	if (file_out) {
 		*file_out = file;
 	} else {
@@ -1819,28 +2089,13 @@ epass2003_select_aid(struct sc_card *card, const sc_path_t * in_path, sc_file_t 
 {
 	int r = 0;
 
-	if (card->cache.valid
-			&& card->cache.current_path.type == SC_PATH_TYPE_DF_NAME
-			&& card->cache.current_path.len == in_path->len
-			&& memcmp(card->cache.current_path.value, in_path->value, in_path->len) == 0) {
-		if (file_out) {
-			*file_out = sc_file_new();
-			if (!file_out)
-				LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
-		}
-	}
-	else {
-		r = iso_ops->select_file(card, in_path, file_out);
-		LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+	r = iso_ops->select_file(card, in_path, file_out);
+	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 
-		/* update cache */
-		card->cache.current_path.type = SC_PATH_TYPE_DF_NAME;
-		card->cache.current_path.len = in_path->len;
-		memcpy(card->cache.current_path.value, in_path->value, in_path->len);
-	}
-
-	if (file_out) {
+	if (file_out && *file_out) {
 		sc_file_t *file = *file_out;
+		if (in_path->len > sizeof(file->name))
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
 		file->type = SC_FILE_TYPE_DF;
 		file->ef_structure = SC_FILE_EF_UNKNOWN;
@@ -1863,9 +2118,10 @@ epass2003_select_path(struct sc_card *card, const u8 pathbuf[16], const size_t l
 	u8 n_pathbuf[SC_MAX_PATH_SIZE];
 	const u8 *path = pathbuf;
 	size_t pathlen = len;
-	int bMatch = -1;
-	unsigned int i;
+	size_t i, start = 0;
 	int r;
+	sc_file_t *file = NULL;
+	epass2003_exdata *exdata;
 
 	if (pathlen % 2 != 0 || pathlen > 6 || pathlen <= 0)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
@@ -1878,105 +2134,121 @@ epass2003_select_path(struct sc_card *card, const u8 pathbuf[16], const size_t l
 	if (path[0] != 0x3f || path[1] != 0x00) {
 		n_pathbuf[0] = 0x3f;
 		n_pathbuf[1] = 0x00;
-		memcpy(n_pathbuf+2, path, pathlen);
+		memcpy(n_pathbuf + 2, path, pathlen);
 		path = n_pathbuf;
 		pathlen += 2;
 	}
 
-	/* check current working directory */
-	if (card->cache.valid
-			&& card->cache.current_path.type == SC_PATH_TYPE_PATH
-			&& card->cache.current_path.len >= 2
-			&& card->cache.current_path.len <= pathlen) {
-		bMatch = 0;
-		for (i = 0; i < card->cache.current_path.len; i += 2)
-			if (card->cache.current_path.value[i] == path[i]
-					&& card->cache.current_path.value[i + 1] == path[i + 1])
-				bMatch += 2;
-	}
-
-	if (card->cache.valid && bMatch > 2) {
-		if (pathlen - bMatch == 2) {
-			/* we are in the right directory */
-			return epass2003_select_fid(card, path[bMatch], path[bMatch + 1], file_out);
-		}
-		else if (pathlen - bMatch > 2) {
-			/* two more steps to go */
-			sc_path_t new_path;
-
-			/* first step: change directory */
-			r = epass2003_select_fid(card, path[bMatch], path[bMatch + 1], NULL);
-			LOG_TEST_RET(card->ctx, r, "SELECT FILE (DF-ID) failed");
-
-			new_path.type = SC_PATH_TYPE_PATH;
-			new_path.len = pathlen - bMatch - 2;
-			memcpy(new_path.value, &(path[bMatch + 2]), new_path.len);
-
-			/* final step: select file */
-			return epass2003_select_file(card, &new_path, file_out);
-		}
-		else {	/* if (bMatch - pathlen == 0) */
-
-			/* done: we are already in the
-			 * requested directory */
-			sc_log(card->ctx, "cache hit\n");
-			/* copy file info (if necessary) */
+	exdata = (epass2003_exdata *)card->drv_data;
+	if (exdata && exdata->cur_df_len > 0 && exdata->cur_df_len <= pathlen &&
+			memcmp(path, exdata->cur_df, exdata->cur_df_len) == 0) {
+		if (exdata->cur_df_len == pathlen) {
+			/* already in the requested DF */
 			if (file_out) {
-				sc_file_t *file = sc_file_new();
-				if (!file)
+				sc_file_dup(file_out, exdata->cur_df_file);
+				if (!*file_out)
 					LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
-				file->id = (path[pathlen - 2] << 8) + path[pathlen - 1];
-				file->path = card->cache.current_path;
-				file->type = SC_FILE_TYPE_DF;
-				file->ef_structure = SC_FILE_EF_UNKNOWN;
-				file->size = 0;
-				file->namelen = 0;
-				file->magic = SC_FILE_MAGIC;
-				*file_out = file;
 			}
-			/* nothing left to do */
-			return SC_SUCCESS;
+			LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
 		}
+		/* inside the current DF: select only what follows it */
+		start = exdata->cur_df_len;
+	} else {
+		epass2003_forget_cur_df(card);
 	}
-	else {
-		/* no usable cache */
-		for (i = 0; i < pathlen - 2; i += 2) {
-			r = epass2003_select_fid(card, path[i], path[i + 1], NULL);
-			LOG_TEST_RET(card->ctx, r, "SELECT FILE (DF-ID) failed");
-		}
 
-		return epass2003_select_fid(card, path[pathlen - 2], path[pathlen - 1], file_out);
+	for (i = start; i < pathlen - 2; i += 2) {
+		r = epass2003_select_fid(card, path[i], path[i + 1], &file);
+		LOG_TEST_RET(card->ctx, r, "SELECT FILE (DF-ID) failed");
+		/* a FID that is followed by further FIDs is a DF */
+		epass2003_set_cur_df(card, path, i + 2, file);
+		sc_file_free(file);
+		file = NULL;
 	}
+
+	r = epass2003_select_fid(card, path[pathlen - 2], path[pathlen - 1], &file);
+	/* selecting an EF or a failed select leaves the current DF unchanged */
+	if (r == SC_SUCCESS && file->type == SC_FILE_TYPE_DF)
+		epass2003_set_cur_df(card, path, pathlen, file);
+
+	if (file_out)
+		*file_out = file;
+	else
+		sc_file_free(file);
+	LOG_FUNC_RETURN(card->ctx, r);
 }
 
+/* A file identifier (P1 = 00) can select the MF, the current DF, its parent or
+ * a file below either of them (ISO 7816-4). Track the current DF where the
+ * result tells which DF it is, otherwise forget it. This COS looks for an EF
+ * only in the current DF, so selecting an EF keeps it. */
+static int
+epass2003_select_file_id(struct sc_card *card, u8 id_hi, u8 id_lo,
+		sc_file_t **file_out)
+{
+	epass2003_exdata *exdata = (epass2003_exdata *)card->drv_data;
+	sc_file_t *file = NULL;
+	u8 df[SC_MAX_PATH_SIZE];
+	size_t len;
+	int r;
+
+	r = epass2003_select_fid(card, id_hi, id_lo, &file);
+	/* a failed select leaves the current DF unchanged */
+	LOG_TEST_RET(card->ctx, r, "SELECT FILE failed");
+
+	if (exdata && file->type == SC_FILE_TYPE_DF) {
+		len = exdata->cur_df_len;
+		memcpy(df, exdata->cur_df, len);
+		if (id_hi == 0x3f && id_lo == 0x00) {
+			df[0] = 0x3f;
+			df[1] = 0x00;
+			epass2003_set_cur_df(card, df, 2, file);
+		} else if (len == 2) {
+			/* the MF has no parent, so this DF is below it */
+			df[len] = id_hi;
+			df[len + 1] = id_lo;
+			epass2003_set_cur_df(card, df, len + 2, file);
+		} else if (len >= 4 && df[len - 2] == id_hi && df[len - 1] == id_lo) {
+			/* the current DF itself */
+			epass2003_set_cur_df(card, df, len, file);
+		} else if (len >= 6 && df[len - 4] == id_hi && df[len - 3] == id_lo) {
+			/* the parent DF */
+			epass2003_set_cur_df(card, df, len - 2, file);
+		} else {
+			/* below the current DF or below its parent */
+			epass2003_forget_cur_df(card);
+		}
+	}
+
+	if (file_out)
+		*file_out = file;
+	else
+		sc_file_free(file);
+	LOG_FUNC_RETURN(card->ctx, SC_SUCCESS);
+}
 
 static int
 epass2003_select_file(struct sc_card *card, const sc_path_t * in_path,
 		sc_file_t ** file_out)
 {
 	int r;
-	char pbuf[SC_MAX_PATH_STRING_SIZE];
 
 	LOG_FUNC_CALLED(card->ctx);
 
-	r = sc_path_print(pbuf, sizeof(pbuf), &card->cache.current_path);
-	if (r != SC_SUCCESS)
-		pbuf[0] = '\0';
-
-	sc_log(card->ctx,
-	       "current path (%s, %s): %s (len: %"SC_FORMAT_LEN_SIZE_T"u)\n",
-	       card->cache.current_path.type == SC_PATH_TYPE_DF_NAME ?
-	       "aid" : "path",
-	       card->cache.valid ? "valid" : "invalid", pbuf,
-	       card->cache.current_path.len);
+	r = epass2003_sm_restart(card);
+	LOG_TEST_RET(card->ctx, r, "Can not re-establish SM");
 
 	switch (in_path->type) {
 	case SC_PATH_TYPE_FILE_ID:
 		if (in_path->len != 2)
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
-		return epass2003_select_fid(card, in_path->value[0], in_path->value[1], file_out);
+		return epass2003_select_file_id(card, in_path->value[0], in_path->value[1], file_out);
 	case SC_PATH_TYPE_DF_NAME:
-		return epass2003_select_aid(card, in_path, file_out);
+		r = epass2003_select_aid(card, in_path, file_out);
+		/* the path of a DF selected by its name is not known */
+		if (r == SC_SUCCESS)
+			epass2003_forget_cur_df(card);
+		return r;
 	case SC_PATH_TYPE_PATH:
 		return epass2003_select_path(card, in_path->value, in_path->len, file_out);
 	default:
@@ -1984,12 +2256,21 @@ epass2003_select_file(struct sc_card *card, const sc_path_t * in_path,
 	}
 }
 
+static int
+epass2003_card_reader_lock_obtained(struct sc_card *card, int was_reset)
+{
+	/* after a reset the current DF is either not set or set to an unknown
+	 * value by a different application */
+	if (was_reset > 0)
+		epass2003_forget_cur_df(card);
+	return SC_SUCCESS;
+}
 
 static int
 epass2003_set_security_env(struct sc_card *card, const sc_security_env_t * env, int se_num)
 {
 	struct sc_apdu apdu;
-	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE] = { 0 };
+	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE] = {0};
 	u8 *p;
 	unsigned short fid = 0;
 	int r, locked = 0;
@@ -2014,45 +2295,30 @@ epass2003_set_security_env(struct sc_card *card, const sc_security_env_t * env, 
 	fid += (unsigned short)(0x20 * (env->key_ref[0] & 0xff));
 	*p++ = fid >> 8;
 	*p++ = fid & 0xff;
-	r = p - sbuf;
+	r = (int)(p - sbuf);
 	apdu.lc = r;
 	apdu.datalen = r;
 	apdu.data = sbuf;
 
-	if (env->algorithm == SC_ALGORITHM_EC)
-	{
+	if (env->algorithm == SC_ALGORITHM_EC) {
 		apdu.p2 = 0xB6;
 		exdata->currAlg = SC_ALGORITHM_EC;
-		if(env->algorithm_flags & SC_ALGORITHM_ECDSA_HASH_SHA1)
-		{
+		if (env->algorithm_flags & SC_ALGORITHM_ECDSA_HASH_SHA1) {
 			sbuf[2] = 0x91;
 			exdata->ecAlgFlags = SC_ALGORITHM_ECDSA_HASH_SHA1;
-		}
-		else if (env->algorithm_flags & SC_ALGORITHM_ECDSA_HASH_SHA256)
-		{
+		} else if (env->algorithm_flags & SC_ALGORITHM_ECDSA_HASH_SHA256) {
 			sbuf[2] = 0x92;
 			exdata->ecAlgFlags = SC_ALGORITHM_ECDSA_HASH_SHA256;
-		}
-		else if (env->algorithm_flags & SC_ALGORITHM_ECDSA_HASH_NONE)
-		{
+		} else {
 			sbuf[2] = 0x92;
 			exdata->ecAlgFlags = SC_ALGORITHM_ECDSA_HASH_NONE;
 		}
-		else
-		{
-			sc_log(card->ctx, "%0x Alg Not Support! ", env->algorithm_flags);
-			goto err;
-		}
-	}
-	else if(env->algorithm == SC_ALGORITHM_RSA)
-	{
-		exdata->currAlg = SC_ALGORITHM_RSA; 
+	} else if (env->algorithm == SC_ALGORITHM_RSA) {
+		exdata->currAlg = SC_ALGORITHM_RSA;
 		apdu.p2 = 0xB8;
-		sc_log(card->ctx, "setenv RSA Algorithm alg_flags = %0x\n",env->algorithm_flags);
-	}
-	else
-	{
-		sc_log(card->ctx, "%0x Alg Not Support! ", env->algorithm);
+		sc_log(card->ctx, "setenv RSA Algorithm alg_flags = %0lx\n", env->algorithm_flags);
+	} else {
+		sc_log(card->ctx, "%0lx Alg Not Supported!", env->algorithm);
 	}
 
 	if (se_num > 0) {
@@ -2103,46 +2369,38 @@ static int epass2003_decipher(struct sc_card *card, const u8 * data, size_t data
 {
 	int r;
 	struct sc_apdu apdu;
-	u8 rbuf[SC_MAX_APDU_BUFFER_SIZE] = { 0 };
-	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE] = { 0 };
+	u8 rbuf[SC_MAX_APDU_BUFFER_SIZE] = {0};
+	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE] = {0};
 	epass2003_exdata *exdata = NULL;
-	
+
 	LOG_FUNC_CALLED(card->ctx);
-	
+
 	if (!card->drv_data)
 		return SC_ERROR_INVALID_ARGUMENTS;
-	
+
 	exdata = (epass2003_exdata *)card->drv_data;
 
-	if(exdata->currAlg == SC_ALGORITHM_EC)
-	{
-		if(exdata->ecAlgFlags & SC_ALGORITHM_ECDSA_HASH_SHA1)
-		{
-			r = hash_data(data, datalen, sbuf, SC_ALGORITHM_ECDSA_HASH_SHA1);
-			LOG_TEST_RET(card->ctx, r, "hash_data failed"); 
-			sc_format_apdu(card, &apdu, SC_APDU_CASE_3,0x2A, 0x9E, 0x9A);
+	if (exdata->currAlg == SC_ALGORITHM_EC) {
+		if (exdata->ecAlgFlags & SC_ALGORITHM_ECDSA_HASH_SHA1) {
+			r = hash_data(card, data, datalen, sbuf, SC_ALGORITHM_ECDSA_HASH_SHA1);
+			LOG_TEST_RET(card->ctx, r, "hash_data failed");
+			sc_format_apdu(card, &apdu, SC_APDU_CASE_3, 0x2A, 0x9E, 0x9A);
 			apdu.data = sbuf;
 			apdu.lc = 0x14;
 			apdu.datalen = 0x14;
-		}
-		else if (exdata->ecAlgFlags & SC_ALGORITHM_ECDSA_HASH_SHA256)
-		{
-			r = hash_data(data, datalen, sbuf, SC_ALGORITHM_ECDSA_HASH_SHA256);
+		} else if (exdata->ecAlgFlags & SC_ALGORITHM_ECDSA_HASH_SHA256) {
+			r = hash_data(card, data, datalen, sbuf, SC_ALGORITHM_ECDSA_HASH_SHA256);
 			LOG_TEST_RET(card->ctx, r, "hash_data failed");
-			sc_format_apdu(card, &apdu, SC_APDU_CASE_3,0x2A, 0x9E, 0x9A);
+			sc_format_apdu(card, &apdu, SC_APDU_CASE_3, 0x2A, 0x9E, 0x9A);
 			apdu.data = sbuf;
 			apdu.lc = 0x20;
 			apdu.datalen = 0x20;
-		}
-		else if (exdata->ecAlgFlags & SC_ALGORITHM_ECDSA_HASH_NONE)
-		{
+		} else if (exdata->ecAlgFlags & SC_ALGORITHM_ECDSA_HASH_NONE) {
 			sc_format_apdu(card, &apdu, SC_APDU_CASE_3,0x2A, 0x9E, 0x9A);
 			apdu.data = data;
-			apdu.lc = 0x20;
-			apdu.datalen = 0x20;
-		}
-		else
-		{
+			apdu.lc = datalen;
+			apdu.datalen = datalen;
+		} else {
 			return SC_ERROR_NOT_SUPPORTED;
 		}
 		apdu.resp = rbuf;
@@ -2154,28 +2412,32 @@ static int epass2003_decipher(struct sc_card *card, const u8 * data, size_t data
 		if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
 			size_t len = apdu.resplen > outlen ? outlen : apdu.resplen;
 			memcpy(out, apdu.resp, len);
-			LOG_FUNC_RETURN(card->ctx, len);
+			LOG_FUNC_RETURN(card->ctx, (int)len);
 		}
 		LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
-	}
-	else if(exdata->currAlg == SC_ALGORITHM_RSA)
-	{
+	} else if (exdata->currAlg == SC_ALGORITHM_RSA) {
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_4_EXT, 0x2A, 0x80, 0x86);
 		apdu.resp = rbuf;
 		apdu.resplen = sizeof(rbuf);
 		apdu.le = 0;
 
+		if (datalen > sizeof(sbuf)) {
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+		}
+
 		memcpy(sbuf, data, datalen);
 		apdu.data = sbuf;
 		apdu.lc = datalen;
 		apdu.datalen = datalen;
-	}
-	else
-	{
+	} else {
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_4_EXT, 0x2A, 0x80, 0x86);
 		apdu.resp = rbuf;
 		apdu.resplen = sizeof(rbuf);
 		apdu.le = 256;
+
+		if (datalen > sizeof(sbuf)) {
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+		}
 
 		memcpy(sbuf, data, datalen);
 		apdu.data = sbuf;
@@ -2189,7 +2451,7 @@ static int epass2003_decipher(struct sc_card *card, const u8 * data, size_t data
 	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
 		size_t len = apdu.resplen > outlen ? outlen : apdu.resplen;
 		memcpy(out, apdu.resp, len);
-		LOG_FUNC_RETURN(card->ctx, len);
+		LOG_FUNC_RETURN(card->ctx, (int)len);
 	}
 
 	LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
@@ -2216,7 +2478,7 @@ acl_to_ac_byte(struct sc_card *card, const struct sc_acl_entry *e)
 
 /* Use epass2003 sec_attr to add acl entries */
 int
-sec_attr_to_entry(struct sc_card *card, sc_file_t *file, int indx)
+sec_attr_to_entry(struct sc_card *card, sc_file_t *file, int index)
 {
 	int i;
 	int found = 0;
@@ -2226,27 +2488,26 @@ sec_attr_to_entry(struct sc_card *card, sc_file_t *file, int indx)
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
 
-	switch  (file->sec_attr[indx]) {
-		case (EPASS2003_AC_MAC_NOLESS | EPASS2003_AC_EVERYONE):
-			method = SC_AC_NONE;
-			keyref = SC_AC_KEY_REF_NONE;
-			break;
-		case (EPASS2003_AC_MAC_NOLESS | EPASS2003_AC_USER):
-			method = SC_AC_CHV;
-			keyref = 1;
-			break;
-		default:
-			sc_log(card->ctx,"Unknown value 0x%2.2x in file->sec_attr[%d]", file->sec_attr[indx], indx);
-			method = SC_AC_NEVER;
-			keyref = SC_AC_KEY_REF_NONE;
-
-			break;
+	switch (file->sec_attr[index]) {
+	case (EPASS2003_AC_MAC_NOLESS | EPASS2003_AC_EVERYONE):
+		method = SC_AC_NONE;
+		keyref = SC_AC_KEY_REF_NONE;
+		break;
+	case (EPASS2003_AC_MAC_NOLESS | EPASS2003_AC_USER):
+		method = SC_AC_CHV;
+		keyref = 1;
+		break;
+	default:
+		sc_log(card->ctx, "Unknown value 0x%2.2x in file->sec_attr[%d]", file->sec_attr[index], index);
+		method = SC_AC_NEVER;
+		keyref = SC_AC_KEY_REF_NONE;
+		break;
 	}
-	
+
 	for (i = 0; i < (int)(sizeof(sec_attr_to_acl_entry) / sizeof(sec_attr_to_acl_entries_t)); i++) {
 		const sec_attr_to_acl_entries_t *e = &sec_attr_to_acl_entry[i];
 
-		if (indx == e->indx && file->type == e->file_type
+		if (index == e->index && file->type == e->file_type
 				&& file->ef_structure == e->file_ef_structure) {
 				/* may add multiple entries */
 			sc_file_add_acl_entry(file, e->op, method, keyref);
@@ -2279,8 +2540,7 @@ epass2003_process_fci(struct sc_card *card, sc_file_t * file, const u8 * buf, si
 		file->size = tag[0];
 		if (taglen == 2)
 			file->size = (file->size << 8) + tag[1];
-		sc_log(ctx, "  bytes in file: %"SC_FORMAT_LEN_SIZE_T"u",
-			   file->size);
+		sc_log(ctx, "  bytes in file: %zu", file->size);
 	}
 
 	if (tag == NULL) {
@@ -2302,8 +2562,7 @@ epass2003_process_fci(struct sc_card *card, sc_file_t * file, const u8 * buf, si
 			if (byte == 0x38) {
 				type = "DF";
 				file->type = SC_FILE_TYPE_DF;
-			}
-			else if (0x01 <= byte && byte <= 0x07) {
+			} else if (0x01 <= byte && byte <= 0x07) {
 				type = "working EF";
 				file->type = SC_FILE_TYPE_WORKING_EF;
 				switch (byte) {
@@ -2320,12 +2579,10 @@ epass2003_process_fci(struct sc_card *card, sc_file_t * file, const u8 * buf, si
 					break;
 				}
 
-			}
-			else if (0x10 == byte) {
+			} else if (0x10 == byte) {
 				type = "BSO";
 				file->type = SC_FILE_TYPE_BSO;
-			}
-			else if (0x11 <= byte) {
+			} else if (0x11 <= byte) {
 				type = "internal EF";
 				file->type = SC_FILE_TYPE_INTERNAL_EF;
 				switch (byte) {
@@ -2336,11 +2593,9 @@ epass2003_process_fci(struct sc_card *card, sc_file_t * file, const u8 * buf, si
 				default:
 					break;
 				}
-			}
-			else {
+			} else {
 				type = "unknown";
 				file->type = SC_FILE_TYPE_INTERNAL_EF;
-
 			}
 			sc_log(ctx, "type %s, EF structure %d", type, byte);
 		}
@@ -2422,37 +2677,32 @@ epass2003_construct_fci(struct sc_card *card, const sc_file_t * file,
 		if (file->ef_structure == SC_FILE_EF_TRANSPARENT) {
 			buf[1] = 0x00;
 			sc_asn1_put_tag(0x82, buf, 2, p, *outlen - (p - out), &p);
-		}
-		else if (file->ef_structure == SC_FILE_EF_LINEAR_FIXED
-			   || file->ef_structure == SC_FILE_EF_LINEAR_VARIABLE) {
+		} else if (file->ef_structure == SC_FILE_EF_LINEAR_FIXED ||
+				file->ef_structure == SC_FILE_EF_LINEAR_VARIABLE) {
 			buf[1] = 0x00;
 			buf[2] = 0x00;
 			buf[3] = 0x40;	/* record length */
 			buf[4] = 0x00;	/* record count */
 			sc_asn1_put_tag(0x82, buf, 5, p, *outlen - (p - out), &p);
-		}
-		else {
+		} else {
 			return SC_ERROR_NOT_SUPPORTED;
 		}
 
 	}
 	else if (file->type == SC_FILE_TYPE_INTERNAL_EF) {
 		if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_CRT ||
-			file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_CRT) {
+				file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_CRT) {
 			buf[0] = 0x11;
 			buf[1] = 0x00;
-		}
-		else if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC ||
+		} else if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC ||
 				file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_PUBLIC) {
 			buf[0] = 0x12;
 			buf[1] = 0x00;
-		}
-		else {
+		} else {
 			return SC_ERROR_NOT_SUPPORTED;
 		}
 		sc_asn1_put_tag(0x82, buf, 2, p, *outlen - (p - out), &p);
-	}
-	else if (file->type == SC_FILE_TYPE_BSO) {
+	} else if (file->type == SC_FILE_TYPE_BSO) {
 		buf[0] = 0x10;
 		buf[1] = 0x00;
 		sc_asn1_put_tag(0x82, buf, 2, p, *outlen - (p - out), &p);
@@ -2464,8 +2714,7 @@ epass2003_construct_fci(struct sc_card *card, const sc_file_t * file,
 	if (file->type == SC_FILE_TYPE_DF) {
 		if (file->namelen != 0) {
 			sc_asn1_put_tag(0x84, file->name, file->namelen, p, *outlen - (p - out), &p);
-		}
-		else {
+		} else {
 			return SC_ERROR_INVALID_ARGUMENTS;
 		}
 	}
@@ -2473,70 +2722,63 @@ epass2003_construct_fci(struct sc_card *card, const sc_file_t * file,
 		unsigned char data[2] = {0x00, 0x7F};
 		/* 127 files at most */
 		sc_asn1_put_tag(0x85, data, sizeof(data), p, *outlen - (p - out), &p);
-	}
-	else if (file->type == SC_FILE_TYPE_BSO) {
+	} else if (file->type == SC_FILE_TYPE_BSO) {
 		buf[0] = file->size & 0xff;
 		sc_asn1_put_tag(0x85, buf, 1, p, *outlen - (p - out), &p);
-	}
-	else if (file->type == SC_FILE_TYPE_INTERNAL_EF) {
+	} else if (file->type == SC_FILE_TYPE_INTERNAL_EF) {
 		if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_CRT ||
-			file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC||
-			file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_CRT||
-			file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_PUBLIC) {
+				file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC ||
+				file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_CRT ||
+				file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_PUBLIC) {
 			buf[0] = (file->size >> 8) & 0xFF;
 			buf[1] = file->size & 0xFF;
 			sc_asn1_put_tag(0x85, buf, 2, p, *outlen - (p - out), &p);
 		}
 	}
 	if (file->sec_attr_len) {
+		if (file->sec_attr_len > sizeof(buf)) {
+			return SC_ERROR_INVALID_DATA;
+		}
 		memcpy(buf, file->sec_attr, file->sec_attr_len);
 		sc_asn1_put_tag(0x86, buf, file->sec_attr_len, p, *outlen - (p - out), &p);
 
-	}
-	else {
+	} else {
 		sc_log(card->ctx, "SC_FILE_ACL");
 		if (file->type == SC_FILE_TYPE_DF) {
 			ops[0] = SC_AC_OP_LIST_FILES;
 			ops[1] = SC_AC_OP_CREATE;
 			ops[3] = SC_AC_OP_DELETE;
-		}
-		else if (file->type == SC_FILE_TYPE_WORKING_EF) {
+		} else if (file->type == SC_FILE_TYPE_WORKING_EF) {
 			if (file->ef_structure == SC_FILE_EF_TRANSPARENT) {
 				ops[0] = SC_AC_OP_READ;
 				ops[1] = SC_AC_OP_UPDATE;
 				ops[3] = SC_AC_OP_DELETE;
-			}
-			else if (file->ef_structure == SC_FILE_EF_LINEAR_FIXED
-					|| file->ef_structure == SC_FILE_EF_LINEAR_VARIABLE) {
+			} else if (file->ef_structure == SC_FILE_EF_LINEAR_FIXED ||
+					file->ef_structure == SC_FILE_EF_LINEAR_VARIABLE) {
 				ops[0] = SC_AC_OP_READ;
 				ops[1] = SC_AC_OP_UPDATE;
 				ops[2] = SC_AC_OP_WRITE;
 				ops[3] = SC_AC_OP_DELETE;
-			}
-			else {
+			} else {
 				return SC_ERROR_NOT_SUPPORTED;
 			}
-		}
-		else if (file->type == SC_FILE_TYPE_BSO) {
+		} else if (file->type == SC_FILE_TYPE_BSO) {
 			ops[0] = SC_AC_OP_UPDATE;
 			ops[3] = SC_AC_OP_DELETE;
-		}
-		else if (file->type == SC_FILE_TYPE_INTERNAL_EF) {
+		} else if (file->type == SC_FILE_TYPE_INTERNAL_EF) {
 			if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_CRT ||
-				file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_CRT) {
+					file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_CRT) {
 				ops[1] = SC_AC_OP_UPDATE;
 				ops[2] = SC_AC_OP_CRYPTO;
 				ops[3] = SC_AC_OP_DELETE;
-			}
-			else if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC||
+			} else if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC ||
 					file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_PUBLIC) {
 				ops[0] = SC_AC_OP_READ;
 				ops[1] = SC_AC_OP_UPDATE;
 				ops[2] = SC_AC_OP_CRYPTO;
 				ops[3] = SC_AC_OP_DELETE;
 			}
-		}
-		else {
+		} else {
 			return SC_ERROR_NOT_SUPPORTED;
 		}
 
@@ -2554,21 +2796,18 @@ epass2003_construct_fci(struct sc_card *card, const sc_file_t * file,
 			buf[ii] = rv;
 		}
 		sc_asn1_put_tag(0x86, buf, sizeof(ops), p, *outlen - (p - out), &p);
-		if(file->size == 256)	
-		{
+		if (file->size == 256) {
 			out[4]= 0x13;
 		}
-
 	}
 
 	/* VT ??? */
-	if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC||
-		file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_PUBLIC) {
+	if (file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_RSA_PUBLIC ||
+			file->ef_structure == SC_CARDCTL_OBERTHUR_KEY_EC_PUBLIC) {
 		unsigned char data[2] = {0x00, 0x66};
 		sc_asn1_put_tag(0x87, data, sizeof(data), p, *outlen - (p - out), &p);
-		if(file->size == 256)	
-		{
-			out[4]= 0x14;
+		if (file->size == 256) {
+			out[4] = 0x14;
 		}
 	}
 
@@ -2584,11 +2823,14 @@ epass2003_create_file(struct sc_card *card, sc_file_t * file)
 {
 	int r;
 	size_t len;
-	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE] = { 0 };
+	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE] = {0};
 	struct sc_apdu apdu;
 
 	len = SC_MAX_APDU_BUFFER_SIZE;
 
+	/* creating an EF leaves the current DF unchanged */
+	if (file->type == SC_FILE_TYPE_DF)
+		epass2003_forget_cur_df(card);
 	epass2003_hook_file(file, 1);
 
 	if (card->ops->construct_fci == NULL)
@@ -2618,11 +2860,16 @@ epass2003_delete_file(struct sc_card *card, const sc_path_t * path)
 	int r;
 	u8 sbuf[2];
 	struct sc_apdu apdu;
+	sc_file_t *file = NULL;
 
 	LOG_FUNC_CALLED(card->ctx);
 
-	r = sc_select_file(card, path, NULL);
+	r = sc_select_file(card, path, &file);
 	LOG_TEST_RET(card->ctx, r, "Can not select file");
+	/* deleting an EF leaves the current DF unchanged */
+	if (!file || file->type == SC_FILE_TYPE_DF)
+		epass2003_forget_cur_df(card);
+	sc_file_free(file);
 	r = epass2003_hook_path((struct sc_path *)path, 1);
 	LOG_TEST_RET(card->ctx, r, "Can not hook path");
 
@@ -2645,7 +2892,7 @@ static int
 epass2003_list_files(struct sc_card *card, unsigned char *buf, size_t buflen)
 {
 	struct sc_apdu apdu;
-	unsigned char rbuf[SC_MAX_APDU_BUFFER_SIZE] = { 0 };
+	unsigned char rbuf[SC_MAX_APDU_BUFFER_SIZE] = {0};
 	int r;
 
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
@@ -2667,7 +2914,7 @@ epass2003_list_files(struct sc_card *card, unsigned char *buf, size_t buflen)
 	buflen = buflen < apdu.resplen ? buflen : apdu.resplen;
 	memcpy(buf, rbuf, buflen);
 
-	LOG_FUNC_RETURN(card->ctx, buflen);
+	LOG_FUNC_RETURN(card->ctx, (int)buflen);
 }
 
 
@@ -2677,7 +2924,7 @@ internal_write_rsa_key_factor(struct sc_card *card, unsigned short fid, u8 facto
 {
 	int r;
 	struct sc_apdu apdu;
-	u8 sbuff[SC_MAX_EXT_APDU_BUFFER_SIZE] = { 0 };
+	u8 sbuff[SC_MAX_EXT_APDU_BUFFER_SIZE] = {0};
 
 	LOG_FUNC_CALLED(card->ctx);
 
@@ -2717,34 +2964,29 @@ internal_write_rsa_key(struct sc_card *card, unsigned short fid, struct sc_pkcs1
 
 
 static int
-hash_data(const unsigned char *data, size_t datalen, unsigned char *hash, unsigned int mechanismType)
+hash_data(struct sc_card *card, const unsigned char *data, size_t datalen, unsigned char *hash, unsigned int mechanismType)
 {
 
 	if ((NULL == data) || (NULL == hash))
 		return SC_ERROR_INVALID_ARGUMENTS;
 
-	if(mechanismType & SC_ALGORITHM_ECDSA_HASH_SHA1)
-	{
-		unsigned char data_hash[24] = { 0 };
+	if (mechanismType & SC_ALGORITHM_ECDSA_HASH_SHA1) {
+		unsigned char data_hash[24] = {0};
 		size_t len = 0;
 
-		sha1_digest(data, datalen, data_hash);
+		sha1_digest(card, data, datalen, data_hash);
 		len = REVERSE_ORDER4(datalen);
 		memcpy(&data_hash[20], &len, 4);
 		memcpy(hash, data_hash, 24);
-	}
-	else if(mechanismType & SC_ALGORITHM_ECDSA_HASH_SHA256)
-	{
-		unsigned char data_hash[36] = { 0 };
+	} else if (mechanismType & SC_ALGORITHM_ECDSA_HASH_SHA256) {
+		unsigned char data_hash[36] = {0};
 		size_t len = 0;
 
-		sha256_digest(data, datalen, data_hash);
+		sha256_digest(card, data, datalen, data_hash);
 		len = REVERSE_ORDER4(datalen);
 		memcpy(&data_hash[32], &len, 4);
 		memcpy(hash, data_hash, 36);
-	}
-	else
-	{
+	} else {
 		return SC_ERROR_NOT_SUPPORTED;
 	}
 
@@ -2760,7 +3002,7 @@ install_secret_key(struct sc_card *card, unsigned char ktype, unsigned char kid,
 	int r;
 	struct sc_apdu apdu;
 	unsigned char isapp = 0x00;	/* appendable */
-	unsigned char tmp_data[256] = { 0 };
+	unsigned char tmp_data[256] = {0};
 
 	tmp_data[0] = ktype;
 	tmp_data[1] = kid;
@@ -2817,9 +3059,9 @@ static int
 internal_install_pin(struct sc_card *card, sc_epass2003_wkey_data * pin)
 {
 	int r;
-	unsigned char hash[HASH_LEN] = { 0 };
+	unsigned char hash[HASH_LEN] = {0};
 
-	r = hash_data(pin->key_data.es_secret.key_val, pin->key_data.es_secret.key_len, hash, SC_ALGORITHM_ECDSA_HASH_SHA1);
+	r = hash_data(card, pin->key_data.es_secret.key_val, pin->key_data.es_secret.key_len, hash, SC_ALGORITHM_ECDSA_HASH_SHA1);
 	LOG_TEST_RET(card->ctx, r, "hash data failed");
 
 	r = install_secret_key(card, 0x04, pin->key_data.es_secret.kid,
@@ -2850,8 +3092,7 @@ epass2003_write_key(struct sc_card *card, sc_epass2003_wkey_data * data)
 			return internal_install_pin(card, data);
 		else
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_NOT_SUPPORTED);
-	}
-	else {
+	} else {
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_NOT_SUPPORTED);
 	}
 
@@ -2865,17 +3106,14 @@ epass2003_gen_key(struct sc_card *card, sc_epass2003_gen_key_data * data)
 	int r;
 	size_t len = data->key_length;
 	struct sc_apdu apdu;
-	u8 rbuf[SC_MAX_EXT_APDU_BUFFER_SIZE] = { 0 };
-	u8 sbuf[SC_MAX_EXT_APDU_BUFFER_SIZE] = { 0 };
+	u8 rbuf[SC_MAX_EXT_APDU_BUFFER_SIZE] = {0};
+	u8 sbuf[SC_MAX_EXT_APDU_BUFFER_SIZE] = {0};
 
 	LOG_FUNC_CALLED(card->ctx);
 
-	if(len == 256)
-	{
+	if (len == 256) {
 		sbuf[0] = 0x02;
-	}
-	else
-	{
+	} else {
 		sbuf[0] = 0x01;
 	}
 	sbuf[1] = (u8) ((len >> 8) & 0xff);
@@ -2897,8 +3135,7 @@ epass2003_gen_key(struct sc_card *card, sc_epass2003_gen_key_data * data)
 
 	/* read public key */
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0xb4, 0x02, 0x00);
-	if(len == 256)
-	{
+	if (len == 256) {
 		apdu.p1 = 0x00;
 	}
 
@@ -2917,54 +3154,43 @@ epass2003_gen_key(struct sc_card *card, sc_epass2003_gen_key_data * data)
 	if (len < apdu.resplen)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
-	if(256 == len)
-	{
-		int xCoordinateLen = rbuf[1];
-		int yCoordinateLen = rbuf[2+xCoordinateLen+1];
-		unsigned char * tmp =(u8 *)malloc(xCoordinateLen + yCoordinateLen);
-		if(!tmp)
-		{
+	if (256 == len) { /* ECC 256 bit */
+		size_t xCoordinateLen = rbuf[1];
+		size_t yCoordinateLen;
+		unsigned char *tmp;
+
+		if (2 + xCoordinateLen + 1 > apdu.resplen) {
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
+		}
+		yCoordinateLen = rbuf[2 + xCoordinateLen + 1];
+		if (2 + xCoordinateLen + 2 + yCoordinateLen > apdu.resplen) {
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_DATA);
+		}
+		data->modulus_len = xCoordinateLen + yCoordinateLen;
+		tmp = (u8 *)malloc(data->modulus_len);
+		if (!tmp) {
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
 		}
 
-		if(0x58 == rbuf[0])
-		{
+		if (0x58 == rbuf[0]) {
 			memcpy(tmp, &rbuf[2], xCoordinateLen);
-		}
-		else{
+		} else {
 			free(tmp);
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OBJECT_NOT_VALID);
 		}
-		if(0x59 == rbuf[2+xCoordinateLen])
-		{
+		if (0x59 == rbuf[2 + xCoordinateLen]) {
 			memcpy(tmp + xCoordinateLen, &rbuf[2+xCoordinateLen+2], yCoordinateLen);
-		}
-		else{
+		} else {
 			free(tmp);
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OBJECT_NOT_VALID);
 		}
 
-		data->modulus = (u8 *) malloc(xCoordinateLen + yCoordinateLen);
-		if (!data->modulus)
-		{
-			free(tmp);
-			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
-		}
-		else
-		{
-			memcpy(data->modulus, tmp, xCoordinateLen+yCoordinateLen);
-			free(tmp);
-		}
-	}
-	else
-	{
+		data->modulus = tmp;
+	} else {
 		data->modulus = (u8 *) malloc(len);
-		if (!data->modulus)
-		{
+		if (!data->modulus) {
 			LOG_FUNC_RETURN(card->ctx, SC_ERROR_OUT_OF_MEMORY);
-		}
-		else
-		{	
+		} else {
 			memcpy(data->modulus, rbuf, len);
 		}
 	}
@@ -2977,17 +3203,20 @@ epass2003_erase_card(struct sc_card *card)
 {
 	static const unsigned char install_magic_pin[26] = {
 		/* compare install_secret_key */
-		0x06,0x01,0x10,0x16, 0x16,0x16,0x00,0x0f, 0xff,0x66,
-		0x31,0x32,0x33,0x34, 0x35,0x36,0x37,0x38,
-		0x31,0x32,0x33,0x34, 0x35,0x36,0x37,0x38,
+			0x06, 0x01, 0x10, 0x16, 0x16, 0x16, 0x00, 0x0f, 0xff, 0x66,
+			0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+			0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
 	};
-	static const unsigned char magic_pin[16] = "1234567812345678";
+	static const unsigned char magic_pin[16] = {
+			0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+			0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+	};
 	static const unsigned char mf_path[2] = { 0x3f, 0x00 };
 	sc_apdu_t apdu;
 	int r;
 
 	LOG_FUNC_CALLED(card->ctx);
-	sc_invalidate_cache(card);
+	epass2003_forget_cur_df(card);
 
 	/* install magic pin */
 	sc_format_apdu(card, &apdu, 0x03, 0xe3, 0x00, 0x00);
@@ -3078,7 +3307,7 @@ internal_sanitize_pin_info(struct sc_pin_cmd_pin *pin, unsigned int num)
 static int
 get_external_key_maxtries(struct sc_card *card, unsigned char *maxtries)
 {
-	unsigned char maxcounter[2] = { 0 };
+	unsigned char maxcounter[2] = {0};
 	static const sc_path_t file_path = {
 		{0x3f, 0x00, 0x50, 0x15, 0x9f, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 6,
 		0,
@@ -3104,7 +3333,7 @@ get_external_key_retries(struct sc_card *card, unsigned char kid, unsigned char 
 {
 	int r;
 	struct sc_apdu apdu;
-	unsigned char random[16] = { 0 };
+	unsigned char random[16] = {0};
 
 	r = sc_get_challenge(card, random, 8);
 	LOG_TEST_RET(card->ctx, r, "get challenge get_external_key_retries failed");
@@ -3119,8 +3348,7 @@ get_external_key_retries(struct sc_card *card, unsigned char kid, unsigned char 
 	if (retries && ((0x63 == (apdu.sw1 & 0xff)) && (0xC0 == (apdu.sw2 & 0xf0)))) {
 		*retries = (apdu.sw2 & 0x0f);
 		r = SC_SUCCESS;
-	}
-	else {
+	} else {
 		LOG_TEST_RET(card->ctx, r, "get_external_key_retries failed");
 		r = SC_ERROR_CARD_CMD_FAILED;
 	}
@@ -3128,7 +3356,7 @@ get_external_key_retries(struct sc_card *card, unsigned char kid, unsigned char 
 	return r;
 }
 
-static int 
+static int
 epass2003_get_challenge(sc_card_t *card, u8 *rnd, size_t len)
 {
 	u8 rbuf[16];
@@ -3136,6 +3364,12 @@ epass2003_get_challenge(sc_card_t *card, u8 *rnd, size_t len)
 	int r;
 
 	LOG_FUNC_CALLED(card->ctx);
+
+	if (!rnd || len == 0)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+
+	r = epass2003_sm_restart(card);
+	LOG_TEST_RET(card->ctx, r, "Can not re-establish SM");
 
 	r = iso_ops->get_challenge(card, rbuf, sizeof rbuf);
 	LOG_TEST_RET(card->ctx, r, "GET CHALLENGE cmd failed");
@@ -3157,18 +3391,20 @@ external_key_auth(struct sc_card *card, unsigned char kid,
 {
 	int r;
 	struct sc_apdu apdu;
-	unsigned char random[16] = { 0 };
-	unsigned char tmp_data[16] = { 0 };
-	unsigned char hash[HASH_LEN] = { 0 };
-	unsigned char iv[16] = { 0 };
+	unsigned char random[16] = {0};
+	unsigned char tmp_data[16] = {0};
+	unsigned char hash[HASH_LEN] = {0};
+	unsigned char iv[16] = {0};
 
 	r = sc_get_challenge(card, random, 8);
 	LOG_TEST_RET(card->ctx, r, "get challenge external_key_auth failed");
 
-	r = hash_data(data, datalen, hash, SC_ALGORITHM_ECDSA_HASH_SHA1);
+	r = hash_data(card, data, datalen, hash, SC_ALGORITHM_ECDSA_HASH_SHA1);
 	LOG_TEST_RET(card->ctx, r, "hash data failed");
 
-	des3_encrypt_cbc(hash, HASH_LEN, iv, random, 8, tmp_data);
+	r = des3_encrypt_cbc(card, hash, HASH_LEN, iv, random, 8, tmp_data);
+	LOG_TEST_RET(card->ctx, r, "encryption failed");
+
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x82, 0x01, 0x80 | kid);
 	apdu.lc = apdu.datalen = 8;
 	apdu.data = tmp_data;
@@ -3188,11 +3424,11 @@ update_secret_key(struct sc_card *card, unsigned char ktype, unsigned char kid,
 {
 	int r;
 	struct sc_apdu apdu;
-	unsigned char hash[HASH_LEN] = { 0 };
-	unsigned char tmp_data[256] = { 0 };
+	unsigned char hash[HASH_LEN] = {0};
+	unsigned char tmp_data[256] = {0};
 	unsigned char maxtries = 0;
 
-	r = hash_data(data, datalen, hash, SC_ALGORITHM_ECDSA_HASH_SHA1);
+	r = hash_data(card, data, datalen, hash, SC_ALGORITHM_ECDSA_HASH_SHA1);
 	LOG_TEST_RET(card->ctx, r, "hash data failed");
 
 	r = get_external_key_maxtries(card, &maxtries);
@@ -3215,7 +3451,7 @@ update_secret_key(struct sc_card *card, unsigned char ktype, unsigned char kid,
 
 /* use external auth secret as pin */
 static int
-epass2003_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+epass2003_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	int r;
 	u8 kid;
@@ -3225,13 +3461,14 @@ epass2003_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 
 	LOG_FUNC_CALLED(card->ctx);
 
+	if (!data)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+
 	internal_sanitize_pin_info(&data->pin1, 0);
 	internal_sanitize_pin_info(&data->pin2, 1);
+	data->pin1.tries_left = -1;
 	data->flags |= SC_PIN_CMD_NEED_PADDING;
 	kid = data->pin_reference;
-
-	if(NULL == (unsigned char *)data->pin1.data || 0 == data->pin1.len)
-		LOG_FUNC_RETURN(card->ctx, SC_ERROR_PIN_CODE_INCORRECT);
 
 	/* get pin retries */
 	if (data->cmd == SC_PIN_CMD_GET_INFO) {
@@ -3239,29 +3476,52 @@ epass2003_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 		r = get_external_key_retries(card, 0x80 | kid, &retries);
 		if (r == SC_SUCCESS) {
 			data->pin1.tries_left = retries;
-			if (tries_left)
-				*tries_left = retries;
 
 			r = get_external_key_maxtries(card, &maxtries);
 			LOG_TEST_RET(card->ctx, r, "get max counter failed");
 
 			data->pin1.max_tries = maxtries;
+			data->pin1.logged_in = SC_PIN_STATE_UNKNOWN;
 		}
-		LOG_TEST_RET(card->ctx, r, "verify pin failed");
+		LOG_FUNC_RETURN(card->ctx, r);
 	}
-	else if (data->cmd == SC_PIN_CMD_UNBLOCK) { /* verify */
+
+	if (NULL == (unsigned char *)data->pin1.data || 0 == data->pin1.len)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_PIN_CODE_INCORRECT);
+
+	if (data->cmd == SC_PIN_CMD_UNBLOCK) {
 		r = external_key_auth(card, (kid + 1), (unsigned char *)data->pin1.data,
 				data->pin1.len);
-		LOG_TEST_RET(card->ctx, r, "verify pin failed");
-	}
-	else if (data->cmd == SC_PIN_CMD_CHANGE || data->cmd == SC_PIN_CMD_UNBLOCK) { /* change */
-		r = update_secret_key(card, 0x04, kid, data->pin2.data,
-				(unsigned long)data->pin2.len);
-		LOG_TEST_RET(card->ctx, r, "verify pin failed");
-	}
-	else {
+		if (r == SC_ERROR_PIN_CODE_INCORRECT &&
+				get_external_key_retries(card, 0x80 | (kid + 1), &retries) == SC_SUCCESS)
+			data->pin1.tries_left = retries;
+		LOG_TEST_RET(card->ctx, r, "verify unblock pin failed");
+
+		if (data->pin2.data && data->pin2.len > 0) {
+			r = update_secret_key(card, 0x04, kid, data->pin2.data,
+					(unsigned long)data->pin2.len);
+			LOG_TEST_RET(card->ctx, r, "change pin failed");
+		}
+	} else if (data->cmd == SC_PIN_CMD_CHANGE) {
+		if (NULL == data->pin2.data || 0 == data->pin2.len)
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+
 		r = external_key_auth(card, kid, (unsigned char *)data->pin1.data,
 				data->pin1.len);
+		if (r == SC_ERROR_PIN_CODE_INCORRECT &&
+				get_external_key_retries(card, 0x80 | kid, &retries) == SC_SUCCESS)
+			data->pin1.tries_left = retries;
+		LOG_TEST_RET(card->ctx, r, "verify pin failed");
+
+		r = update_secret_key(card, 0x04, kid, data->pin2.data,
+				(unsigned long)data->pin2.len);
+		LOG_TEST_RET(card->ctx, r, "change pin failed");
+	} else {
+		r = external_key_auth(card, kid, (unsigned char *)data->pin1.data,
+				data->pin1.len);
+		if (r == SC_ERROR_PIN_CODE_INCORRECT &&
+				get_external_key_retries(card, 0x80 | kid, &retries) == SC_SUCCESS)
+			data->pin1.tries_left = retries;
 		LOG_TEST_RET(card->ctx, r, "verify pin failed");
 
 		r = get_external_key_retries(card, 0x80 | kid, &retries);
@@ -3271,11 +3531,27 @@ epass2003_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries
 		LOG_TEST_RET(card->ctx, r, "verify pin failed");
 	}
 
-	if (r == SC_SUCCESS)
-	{
+	if (r == SC_SUCCESS) {
 		data->pin1.logged_in = SC_PIN_STATE_LOGGED_IN;
 	}
 	return r;
+}
+
+static int
+epass2003_logout(struct sc_card *card)
+{
+	epass2003_exdata *exdata = NULL;
+
+	if (!card->drv_data)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
+	exdata = (epass2003_exdata *)card->drv_data;
+	if (exdata->sm) {
+		sc_sm_stop(card);
+		return epass2003_refresh(card);
+	}
+
+	return SC_ERROR_NOT_SUPPORTED;
 }
 
 static struct sc_card_driver *sc_get_driver(void)
@@ -3307,6 +3583,8 @@ static struct sc_card_driver *sc_get_driver(void)
 	epass2003_ops.pin_cmd = epass2003_pin_cmd;
 	epass2003_ops.check_sw = epass2003_check_sw;
 	epass2003_ops.get_challenge = epass2003_get_challenge;
+	epass2003_ops.logout = epass2003_logout;
+	epass2003_ops.card_reader_lock_obtained = epass2003_card_reader_lock_obtained;
 	return &epass2003_drv;
 }
 

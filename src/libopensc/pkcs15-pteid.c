@@ -17,7 +17,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  *
  * Based on the PKCS#15 emulation layer for EstEID card by Martin Paljak
  *
@@ -36,7 +36,7 @@
  *
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -256,6 +256,13 @@ static int sc_pkcs15emu_pteid_init(sc_pkcs15_card_t * p15card)
 			struct sc_pin_cmd_data pin_cmd_data;
 			struct sc_pkcs15_auth_info *pin_info = (sc_pkcs15_auth_info_t *) p15_obj->data;
 
+			if (pin_info->auth_id.value[0] < 1 || pin_info->auth_id.value[0] > 3) {
+				sc_log(ctx, "Invalid auth_id for PIN: Value %d out of range. Skipping.",
+						pin_info->auth_id.value[0]);
+				p15_obj = p15_obj->next;
+				continue;
+			}
+
 			strlcpy(p15_obj->label, pteid_pin_names[pin_info->auth_id.value[0]-1], sizeof(p15_obj->label));
 
 			pin_info->attrs.pin.flags |= SC_PKCS15_PIN_FLAG_NEEDS_PADDING;
@@ -267,7 +274,7 @@ static int sc_pkcs15emu_pteid_init(sc_pkcs15_card_t * p15card)
 			pin_cmd_data.cmd = SC_PIN_CMD_GET_INFO;
 			pin_cmd_data.pin_type = pin_info->attrs.pin.type;
 			pin_cmd_data.pin_reference = pin_info->attrs.pin.reference;
-			rv = sc_pin_cmd(p15card->card, &pin_cmd_data, NULL);
+			rv = sc_pin_cmd(p15card->card, &pin_cmd_data);
 			if (rv == SC_SUCCESS) {
 				pin_info->tries_left = pin_cmd_data.pin1.tries_left;
 				pin_info->logged_in = pin_cmd_data.pin1.logged_in;

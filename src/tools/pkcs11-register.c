@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -106,7 +106,7 @@ get_next_profile_path(const char **profiles_ini, const char *home, const char *b
 		}
 		/* adjust format to respect the maximum length of profile_path */
 		char format[32];
-		if (0 > snprintf(format, sizeof(format), "Path=%%%ds", (int)(p_len-1))
+		if (0 > snprintf(format, sizeof(format), "Path=%%%d[^\n]", (int)(p_len-1))
 				|| 1 != sscanf(path, format, p))
 			continue;
 
@@ -230,15 +230,12 @@ add_module_firefox(const char *module_path, const char *module_name, const char 
 #elif defined(_WIN32)
 		{"APPDATA", "Mozilla\\Firefox"},
 #else
-		{"HOME", ".mozilla/firefox"},
-		{"HOME", ".mozilla/firefox-esr"},
+			{"XDG_CONFIG_HOME", "mozilla/firefox"}, /* Firefox >= 147 XDG profile */
+			{"HOME", ".config/mozilla/firefox"},	/* XDG default when XDG_CONFIG_HOME unset */
+			{"HOME", ".mozilla/firefox"},
+			{"HOME", ".mozilla/firefox-esr"},
 #endif
 	};
-
-	if (0 == strcmp(module_path, default_pkcs11_provider)) {
-		module_path = default_onepin_pkcs11_provider;
-		exclude_module_path = default_pkcs11_provider;
-	}
 
 	add_module_mozilla(locations, sizeof locations/sizeof *locations,
 			module_path, module_name, exclude_module_path);
@@ -299,6 +296,16 @@ add_module_chrome(const char *module_path, const char *module_name, const char *
 				"%s%c%s", home, path_sep, ".pki/nssdb")) {
 		add_module_pkcs11_txt(profile_path, module_path, module_name, exclude_module_path);
 	}
+
+	/* Chrome M146+ uses XDG_DATA_HOME/pki/nssdb when ~/.pki doesn't exist */
+	const char *xdg_data_home = getenv("XDG_DATA_HOME");
+	if (xdg_data_home && 0 <= snprintf(profile_path, sizeof profile_path,
+						  "%s%c%s", xdg_data_home, path_sep, "pki/nssdb")) {
+		add_module_pkcs11_txt(profile_path, module_path, module_name, exclude_module_path);
+	} else if (home && 0 <= snprintf(profile_path, sizeof profile_path,
+						"%s%c%s", home, path_sep, ".local/share/pki/nssdb")) {
+		add_module_pkcs11_txt(profile_path, module_path, module_name, exclude_module_path);
+	}
 #endif
 }
 
@@ -337,13 +344,13 @@ main(int argc, char **argv)
 		return 1;
 	}
 
-	if (!cmdline.skip_chrome_flag)
+	if (cmdline.skip_chrome_arg != skip_chrome_arg_on)
 		add_module_chrome(module_path, module_name, exclude_module_path);
-	if (!cmdline.skip_firefox_flag)
+	if (cmdline.skip_firefox_arg != skip_firefox_arg_on)
 		add_module_firefox(module_path, module_name, exclude_module_path);
-	if (!cmdline.skip_thunderbird_flag)
+	if (cmdline.skip_thunderbird_arg != skip_thunderbird_arg_on)
 		add_module_thunderbird(module_path, module_name, exclude_module_path);
-	if (!cmdline.skip_seamonkey_flag)
+	if (cmdline.skip_seamonkey_arg != skip_seamonkey_arg_on)
 		add_module_seamonkey(module_path, module_name, exclude_module_path);
 
 	cmdline_parser_free (&cmdline);

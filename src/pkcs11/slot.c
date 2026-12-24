@@ -16,7 +16,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -120,6 +120,8 @@ static int object_list_seeker(const void *el, const void *key)
 
 CK_RV create_slot(sc_reader_t *reader)
 {
+	unsigned int events;
+	sc_reader_t *found;
 	/* find unused slots previously allocated for the same reader */
 	struct sc_pkcs11_slot *slot = reader_reclaim_slot(reader);
 
@@ -159,6 +161,7 @@ CK_RV create_slot(sc_reader_t *reader)
 	slot->id = (CK_SLOT_ID) list_locate(&virtual_slots, slot);
 	init_slot_info(&slot->slot_info, reader);
 	slot->reader = reader;
+	sc_wait_for_event(context, SC_EVENT_CARD_EVENTS | SC_EVENT_READER_EVENTS, &found, &events, 0, &slot->reader_events);
 
 	DEBUG_VSS(slot, "Finished initializing this slot");
 
@@ -206,18 +209,36 @@ CK_RV card_removed(sc_reader_t * reader)
 	return CKR_OK;
 }
 
-
-CK_RV card_detect(sc_reader_t *reader)
+CK_RV
+card_detect(sc_reader_t *reader, void **reader_states)
 {
 	struct sc_pkcs11_card *p11card = NULL;
 	int free_p11card = 0;
 	int rc;
+	int no_change = 0;
 	CK_RV rv;
 	unsigned int i;
 	int j;
+	static int retry = 3;
 
 	sc_log(context, "%s: Detecting smart card", reader->name);
 	/* Check if someone inserted a card */
+
+	if (reader_states != NULL) {
+		/* check if any event has occurred since last invocation of `card_detect()` */
+		unsigned int mask, events;
+		sc_reader_t *event_reader;
+		/* Detect card and reader events */
+		mask = SC_EVENT_CARD_EVENTS | SC_EVENT_READER_EVENTS;
+		int r = sc_wait_for_event(context, mask, &event_reader, &events, 0, reader_states);
+		if (r == SC_ERROR_EVENT_TIMEOUT || reader != event_reader)
+			/* no change happened */
+			no_change = 1;
+		else
+			/* if some error occurred or there actually was a change, continue with detection routine */
+			no_change = 0;
+	}
+
 again:
 	rc = sc_detect_card_presence(reader);
 	if (rc < 0) {
@@ -230,15 +251,22 @@ again:
 		return CKR_TOKEN_NOT_PRESENT;
 	}
 
+	if (no_change == 1) {
+		sc_log(context, "%s: card present, no change detected", reader->name);
+		return CKR_OK;
+	}
+
 	/* If the card was changed, disconnect the current one */
 	if (rc & SC_READER_CARD_CHANGED) {
 		sc_log(context, "%s: Card changed", reader->name);
 		/* The following should never happen - but if it
 		 * does we'll be stuck in an endless loop.
-		 * So better be fussy.
-		if (!retry--)
-			return CKR_TOKEN_NOT_PRESENT; */
+		 * So better be fussy.*/
 		card_removed(reader);
+		if (!retry--) {
+			retry = 3;
+			return CKR_TOKEN_NOT_PRESENT;
+		}
 		goto again;
 	}
 
@@ -266,7 +294,7 @@ again:
 		rc = sc_connect_card(reader, &p11card->card);
 		if (rc != SC_SUCCESS) {
 			sc_log(context, "%s: SC connect card error %i", reader->name, rc);
-			rv = sc_to_cryptoki_error(rc, NULL);
+			rv = CKR_TOKEN_NOT_RECOGNIZED;
 			goto fail;
 		}
 
@@ -297,7 +325,7 @@ again:
 				break;
 		/*TODO: only first framework is used: pkcs15init framework is not reachable here */
 		if (frameworks[i] == NULL) {
-			rv = CKR_GENERAL_ERROR;
+			rv = CKR_TOKEN_NOT_RECOGNIZED;
 			goto fail;
 		}
 
@@ -329,6 +357,7 @@ again:
 				sc_log(context,
 				       "%s: cannot bind 'generic' token: rv 0x%lX",
 				       reader->name, rv);
+				rv = CKR_TOKEN_NOT_RECOGNIZED;
 				goto fail;
 			}
 
@@ -338,6 +367,7 @@ again:
 				sc_log(context,
 				       "%s: create 'generic' token error 0x%lX",
 				       reader->name, rv);
+				rv = CKR_TOKEN_NOT_RECOGNIZED;
 				goto fail;
 			}
 			/* p11card is now bound to some slot */
@@ -366,6 +396,7 @@ again:
 				sc_log(context,
 				       "%s: create %s token error 0x%lX",
 				       reader->name, app_name, rv);
+				rv = CKR_TOKEN_NOT_RECOGNIZED;
 				goto fail;
 			}
 			/* p11card is now bound to some slot */
@@ -407,6 +438,7 @@ card_detect_all(void)
 				sc_pkcs11_slot_t *slot = (sc_pkcs11_slot_t *) list_get_at(&virtual_slots, j);
 				if (slot->reader == reader) {
 					slot->reader = NULL;
+					sc_wait_for_event(context, 0, NULL, NULL, 0, &slot->reader_events);
 				}
 			}
 		} else {
@@ -416,6 +448,7 @@ card_detect_all(void)
 				sc_pkcs11_slot_t *slot = (sc_pkcs11_slot_t *) list_get_at(&virtual_slots, j);
 				if (slot->reader == reader) {
 					found = 1;
+					card_detect(slot->reader, &slot->reader_events);
 					break;
 				}
 			}
@@ -425,8 +458,8 @@ card_detect_all(void)
 					if (rv != CKR_OK)
 						return rv;
 				}
+				card_detect(reader, NULL);
 			}
-			card_detect(reader);
 		}
 	}
 	sc_log(context, "All cards detected");
@@ -478,7 +511,7 @@ CK_RV slot_get_token(CK_SLOT_ID id, struct sc_pkcs11_slot ** slot)
 		if ((*slot)->reader == NULL)
 			return CKR_TOKEN_NOT_PRESENT;
 		sc_log(context, "Slot(id=0x%lX): get token: now detect card", id);
-		rv = card_detect((*slot)->reader);
+		rv = card_detect((*slot)->reader, &(*slot)->reader_events);
 		if (rv != CKR_OK)
 			return rv;
 	}
@@ -526,6 +559,7 @@ CK_RV slot_token_removed(CK_SLOT_ID id)
 	/* Reset relevant slot properties */
 	slot->slot_info.flags &= ~CKF_TOKEN_PRESENT;
 	slot->login_user = -1;
+	slot->profile = NULL;
 	pop_all_login_states(slot);
 
 	if (token_was_present)

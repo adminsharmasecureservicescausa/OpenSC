@@ -11,13 +11,13 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 */
 
 /* Initially written by David Mattes <david.mattes@boeing.com> */
 /* Support for multiple key containers by Lukas Wunner <lukas@wunner.de> */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -67,8 +67,8 @@ typedef struct cdata_st {
 	char	   *label;
 	int	    authority;
 	const char *path;
-	size_t	    index;
-	size_t	    count;
+	int	    index;
+	int	    count;
 	const char *id;
 	int         obj_flags;
 } cdata;
@@ -166,8 +166,10 @@ static int gemsafe_get_cert_len(sc_card_t *card)
 	u8 *iptr;
 	struct sc_path path;
 	struct sc_file *file;
-	size_t objlen, certlen;
+	size_t objlen;
+	int certlen;
 	unsigned int ind, i=0;
+	int read_len;
 
 	sc_format_path(GEMSAFE_PATH, &path);
 	r = sc_select_file(card, &path, &file);
@@ -176,20 +178,20 @@ static int gemsafe_get_cert_len(sc_card_t *card)
 	sc_file_free(file);
 
 	/* Initial read */
-	r = sc_read_binary(card, 0, ibuf, GEMSAFE_READ_QUANTUM, 0);
-	if (r < 0)
+	read_len = sc_read_binary(card, 0, ibuf, GEMSAFE_READ_QUANTUM, 0);
+	if (read_len <= 2) {
+		sc_log(card->ctx, "Invalid size of object data: %d", read_len);
 		return SC_ERROR_INTERNAL;
+	}
 
 	/* Actual stored object size is encoded in first 2 bytes
 	 * (allocated EF space is much greater!)
 	 */
 	objlen = (((size_t) ibuf[0]) << 8) | ibuf[1];
-	sc_log(card->ctx, "Stored object is of size: %"SC_FORMAT_LEN_SIZE_T"u",
-	       objlen);
+	sc_log(card->ctx, "Stored object is of size: %zu", objlen);
 	if (objlen < 1 || objlen > GEMSAFE_MAX_OBJLEN) {
-	    sc_log(card->ctx, "Invalid object size: %"SC_FORMAT_LEN_SIZE_T"u",
-		   objlen);
-	    return SC_ERROR_INTERNAL;
+		sc_log(card->ctx, "Invalid object size: %zu", objlen);
+		return SC_ERROR_INTERNAL;
 	}
 
 	/* It looks like the first thing in the block is a table of
@@ -207,7 +209,7 @@ static int gemsafe_get_cert_len(sc_card_t *card)
 	 * the private key.
 	 */
 	ind = 2; /* skip length */
-	while (ibuf[ind] == 0x01 && i < gemsafe_cert_max) {
+	while (ind + 1 < (size_t)read_len && ibuf[ind] == 0x01 && i < gemsafe_cert_max) {
 		if (ibuf[ind+1] == 0xFE) {
 			gemsafe_prkeys[i].ref = ibuf[ind+4];
 			sc_log(card->ctx, "Key container %d is allocated and uses key_ref %d",
@@ -234,15 +236,22 @@ static int gemsafe_get_cert_len(sc_card_t *card)
 	/* Read entire file, then dissect in memory.
 	 * Gemalto ClassicClient seems to do it the same way.
 	 */
-	iptr = ibuf + GEMSAFE_READ_QUANTUM;
+	iptr = ibuf + read_len;
 	while ((size_t)(iptr - ibuf) < objlen) {
-		r = sc_read_binary(card, iptr - ibuf, iptr,
+		r = sc_read_binary(card, (unsigned)(iptr - ibuf), iptr,
 				   MIN(GEMSAFE_READ_QUANTUM, objlen - (iptr - ibuf)), 0);
 		if (r < 0) {
 			sc_log(card->ctx, "Could not read cert object");
 			return SC_ERROR_INTERNAL;
 		}
-		iptr += GEMSAFE_READ_QUANTUM;
+		if (r == 0)
+			break;
+		read_len += r;
+		iptr += r;
+	}
+	if ((size_t)read_len < objlen) {
+		sc_log(card->ctx, "Could not read cert object");
+		return SC_ERROR_INTERNAL;
 	}
 
 	/* Search buffer for certificates, they start with 0x3082. */
@@ -259,9 +268,9 @@ static int gemsafe_get_cert_len(sc_card_t *card)
 			/* DER cert len is encoded this way */
 			if (ind+3 >= sizeof ibuf)
 				return SC_ERROR_INVALID_DATA;
-			certlen = ((((size_t) ibuf[ind+2]) << 8) | ibuf[ind+3]) + 4;
+			certlen = ((((int)ibuf[ind + 2]) << 8) | ibuf[ind + 3]) + 4;
 			sc_log(card->ctx,
-			       "Found certificate of key container %d at offset %d, len %"SC_FORMAT_LEN_SIZE_T"u",
+			       "Found certificate of key container %d at offset %d, len %d",
 			       i+1, ind, certlen);
 			gemsafe_cert[i].index = ind;
 			gemsafe_cert[i].count = certlen;
@@ -410,7 +419,7 @@ static int sc_pkcs15emu_gemsafeV1_init( sc_pkcs15_card_t *p15card)
 		 */
 		if ( p15card->card->flags & 0x0F) {
 			key_ref = p15card->card->flags & 0x0F;
-			sc_log(p15card->card->ctx, 
+			sc_log(p15card->card->ctx,
 				 "Overriding key_ref %d with %d\n",
 				 gemsafe_prkeys[i].ref, key_ref);
 		} else
@@ -461,7 +470,8 @@ sc_pkcs15emu_get_df(sc_pkcs15_card_t *p15card, unsigned int type)
 			}
 		}
 
-		assert(created == 0);
+		if (created != 0)
+			return NULL;
 
 		file = sc_file_new();
 		if (!file)
@@ -482,6 +492,9 @@ sc_pkcs15emu_add_object(sc_pkcs15_card_t *p15card, int type,
 	int		df_type;
 
 	obj = calloc(1, sizeof(*obj));
+	if (!obj) {
+		LOG_FUNC_RETURN(p15card->card->ctx, SC_ERROR_OUT_OF_MEMORY);
+	}
 
 	obj->type  = type;
 	obj->data  = data;

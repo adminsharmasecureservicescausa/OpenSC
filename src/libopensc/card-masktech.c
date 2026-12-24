@@ -17,10 +17,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -32,12 +32,12 @@
 #include "iso7816.h"
 
 static struct sc_atr_table masktech_atrs[] = {
-	{"3B:89:80:01:4D:54:43:4F:53:70:02:00:04:31", 
+	{"3B:89:80:01:4D:54:43:4F:53:70:02:00:04:31",
 	 "FF:FF:FF:FF:FF:FF:FF:FF:FF:FC:FF:FC:F4:F5" , NULL,
 	 SC_CARD_TYPE_MASKTECH_GENERIC, 0, NULL},
 	{"3B:88:80:01:00:00:00:00:77:81:80:00:6E", "FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:EE:FF:EE", NULL,
 	 SC_CARD_TYPE_MASKTECH_GENERIC, 0, NULL},
-	{"3B:9D:13:81:31:60:35:80:31:C0:69:4D:54:43:4F:53:73:02:00:00:40", 
+	{"3B:9D:13:81:31:60:35:80:31:C0:69:4D:54:43:4F:53:73:02:00:00:40",
 	 "FF:FF:FF:FF:FF:FF:FD:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FF:FC:F0:F0", NULL,
 	 SC_CARD_TYPE_MASKTECH_GENERIC, 0, NULL},
 	{NULL, NULL, NULL, 0, 0, NULL}
@@ -104,7 +104,7 @@ static int masktech_set_security_env(sc_card_t *card,
                                      int se_num)
 {
 	struct masktech_private_data *private_data;
-	sc_log(card->ctx,  "masktech_set_security_env(), keyRef = 0x%0x, algo = 0x%0x\n",
+	sc_log(card->ctx,  "masktech_set_security_env(), keyRef = 0x%0x, algo = 0x%0lx\n",
 		 *env->key_ref, env->algorithm_flags);
 
 	private_data = (struct masktech_private_data *) card->drv_data;
@@ -136,7 +136,8 @@ static int masktech_compute_signature(sc_card_t *card,
 		0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
 		0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20
 	};
-	assert(card != NULL && data != NULL && out != NULL);
+	if (data == NULL || out == NULL)
+		return SC_ERROR_INVALID_ARGUMENTS;
 	sc_log(card->ctx,  "masktech_compute_signature()\n");
 
 	/* retrieve the key reference */
@@ -175,7 +176,8 @@ static int masktech_decipher(sc_card_t *card,
 	sc_apdu_t apdu;
 	u8 rbuf[SC_MAX_EXT_APDU_BUFFER_SIZE];
 
-	assert(card != NULL && crgram != NULL && out != NULL);
+	if (crgram == NULL || out == NULL)
+		return SC_ERROR_INVALID_ARGUMENTS;
 	sc_log(card->ctx,  "masktech_decipher()\n");
 
 	if (crgram_len > SC_MAX_EXT_APDU_BUFFER_SIZE) {
@@ -195,18 +197,22 @@ static int masktech_decipher(sc_card_t *card,
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
-		size_t len = apdu.resplen > outlen ? outlen : apdu.resplen;
+		if (outlen < apdu.resplen) {
+			sc_mem_clear(rbuf, sizeof(rbuf));
+			return SC_ERROR_BUFFER_TOO_SMALL;
+		}
 
-		memcpy(out, apdu.resp, len);
-		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, len);
+		memcpy(out, apdu.resp, apdu.resplen);
+		sc_mem_clear(rbuf, sizeof(rbuf));
+		SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, (int)apdu.resplen);
 	}
+	sc_mem_clear(rbuf, sizeof(rbuf));
 	SC_FUNC_RETURN(card->ctx, SC_LOG_DEBUG_VERBOSE, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
 
 /* unblock pin cmd */
 static int masktech_pin_unblock(sc_card_t *card,
-                            struct sc_pin_cmd_data *data,
-                            int *tries_left)
+                            struct sc_pin_cmd_data *data)
 {
 	int rv = 0;
 	struct sc_pin_cmd_data verify_data;
@@ -221,7 +227,7 @@ static int masktech_pin_unblock(sc_card_t *card,
 	verify_data.flags = data->flags;
 	verify_data.pin1.prompt = data->pin1.prompt;
 
-	rv = iso_ops->pin_cmd(card, &verify_data, tries_left);
+	rv = iso_ops->pin_cmd(card, &verify_data);
 	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed - verify unblock PIN");
 
 	/* Build a SC_PIN_CMD_UNBLOCK APDU */
@@ -235,15 +241,14 @@ static int masktech_pin_unblock(sc_card_t *card,
 	reset_data.flags = data->flags | SC_PIN_CMD_IMPLICIT_CHANGE;
 	reset_data.pin2.prompt = data->pin2.prompt;
 
-	rv = iso_ops->pin_cmd(card, &reset_data, tries_left);
+	rv = iso_ops->pin_cmd(card, &reset_data);
 	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed - reset unblock PIN");
 
 	return 0;
 }
 
 static int masktech_pin_change(sc_card_t *card,
-                            struct sc_pin_cmd_data *data,
-                            int *tries_left)
+                            struct sc_pin_cmd_data *data)
 {
 	int rv = 0;
 	struct sc_pin_cmd_data verify_data;
@@ -258,7 +263,7 @@ static int masktech_pin_change(sc_card_t *card,
 	verify_data.flags = data->flags;
 	verify_data.pin1.prompt = data->pin1.prompt;
 
-	rv = iso_ops->pin_cmd(card, &verify_data, tries_left);
+	rv = iso_ops->pin_cmd(card, &verify_data);
 	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed - verify change PIN");
 
 	/* Build a SC_PIN_CMD_CHANGE APDU */
@@ -272,15 +277,14 @@ static int masktech_pin_change(sc_card_t *card,
 	change_data.flags = data->flags | SC_PIN_CMD_IMPLICIT_CHANGE;
 	change_data.pin2.prompt = data->pin2.prompt;
 
-	rv = iso_ops->pin_cmd(card, &change_data, tries_left);
+	rv = iso_ops->pin_cmd(card, &change_data);
 	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed - change PIN");
 
 	return 0;
 }
 
 static int masktech_pin_cmd(sc_card_t *card,
-                            struct sc_pin_cmd_data *data,
-                            int *tries_left)
+                            struct sc_pin_cmd_data *data)
 {
 	int       rv;
 	SC_FUNC_CALLED(card->ctx, SC_LOG_DEBUG_VERBOSE);
@@ -288,13 +292,13 @@ static int masktech_pin_cmd(sc_card_t *card,
 	switch(data->cmd)
 	{
 	case SC_PIN_CMD_UNBLOCK:
-		rv = masktech_pin_unblock(card, data, tries_left);
+		rv = masktech_pin_unblock(card, data);
 		break;
 	case SC_PIN_CMD_CHANGE:
-		rv = masktech_pin_change(card, data, tries_left);
+		rv = masktech_pin_change(card, data);
 		break;
 	default:
-		rv = iso_ops->pin_cmd(card, data, tries_left);
+		rv = iso_ops->pin_cmd(card, data);
 		break;
 	}
 	return rv;

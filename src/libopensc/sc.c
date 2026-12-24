@@ -15,18 +15,19 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
-#include <stdio.h>
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <assert.h>
 #ifdef HAVE_SYS_MMAN_H
 #include <sys/mman.h>
 #endif
@@ -54,7 +55,6 @@ static const char *sc_version = "(undef)";
 #define PAGESIZE 0
 #endif
 #endif
-static size_t page_size = PAGESIZE;
 
 const char *sc_get_version(void)
 {
@@ -274,8 +274,22 @@ int sc_format_oid(struct sc_object_id *oid, const char *in)
 	sc_init_oid(oid);
 
 	p = in;
-	for (ii=0; ii < SC_MAX_OBJECT_ID_OCTETS; ii++)   {
-		oid->value[ii] = strtol(p, &q, 10);
+	/* Each arc is a decimal number, the first one too */
+	if (!isdigit((unsigned char)*p))
+		goto out;
+	/* As in sc_asn1_decode_object_id(), the last element of oid->value stays -1 */
+	for (ii = 0; ii < SC_MAX_OBJECT_ID_OCTETS - 1; ii++) {
+		long value;
+
+		/* An arc with leading zeros is not stored as written */
+		if (p[0] == '0' && isdigit((unsigned char)p[1]))
+			goto out;
+		errno = 0;
+		value = strtol(p, &q, 10);
+		/* An arc is stored as an int, as in sc_asn1_decode_object_id() */
+		if (errno != 0 || value > INT_MAX)
+			goto out;
+		oid->value[ii] = (int)value;
 		if (!*q)
 			break;
 
@@ -284,6 +298,9 @@ int sc_format_oid(struct sc_object_id *oid, const char *in)
 
 		p = q + 1;
 	}
+	/* More arcs than sc_asn1_decode_object_id() takes */
+	if (ii == SC_MAX_OBJECT_ID_OCTETS - 1)
+		goto out;
 
 	if (!sc_valid_oid(oid))
 		goto out;
@@ -546,7 +563,7 @@ int sc_file_add_acl_entry(sc_file_t *file, unsigned int operation,
 	if (_new == NULL)
 		return SC_ERROR_OUT_OF_MEMORY;
 	_new->method = method;
-	_new->key_ref = key_ref;
+	_new->key_ref = (unsigned)key_ref;
 	_new->next = NULL;
 
 	p = file->acl[operation];
@@ -649,6 +666,8 @@ void sc_file_dup(sc_file_t **dest, const sc_file_t *src)
 	const sc_acl_entry_t *e;
 	unsigned int op;
 
+	if (!dest)
+		return;
 	*dest = NULL;
 	if (!sc_file_valid(src))
 		return;
@@ -897,40 +916,20 @@ int _sc_parse_atr(sc_reader_t *reader)
 	return SC_SUCCESS;
 }
 
-static void init_page_size()
-{
-	if (page_size == 0) {
-#ifdef _WIN32
-		SYSTEM_INFO system_info;
-		GetSystemInfo(&system_info);
-		page_size = system_info.dwPageSize;
-#else
-		page_size = sysconf(_SC_PAGESIZE);
-		if ((long) page_size < 0) {
-			page_size = 0;
-		}
-#endif
-	}
-}
-
 void *sc_mem_secure_alloc(size_t len)
 {
 	void *p;
 
-	init_page_size();
-	if (page_size > 0) {
-		size_t pages = (len + page_size - 1) / page_size;
-		len = pages * page_size;
-	}
-
-	p = calloc(1, len);
-	if (p == NULL) {
-		return NULL;
-	}
 #ifdef _WIN32
-	VirtualLock(p, len);
+	p = VirtualAlloc(NULL, len, MEM_COMMIT, PAGE_READWRITE);
+	if (p != NULL) {
+		VirtualLock(p, len);
+	}
 #else
-	mlock(p, len);
+	p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (p != NULL) {
+		mlock(p, len);
+	}
 #endif
 
 	return p;
@@ -940,15 +939,16 @@ void sc_mem_secure_free(void *ptr, size_t len)
 {
 #ifdef _WIN32
 	VirtualUnlock(ptr, len);
+	VirtualFree(ptr, 0, MEM_RELEASE);
 #else
 	munlock(ptr, len);
+	munmap(ptr, len);
 #endif
-	free(ptr);
 }
 
 void sc_mem_clear(void *ptr, size_t len)
 {
-	if (len > 0)   {
+	if (ptr && len > 0) {
 #ifdef HAVE_MEMSET_S
 		memset_s(ptr, len, 0, len);
 #elif _WIN32
@@ -1081,16 +1081,18 @@ const u8 *sc_compacttlv_find_tag(const u8 *buf, size_t len, u8 tag, size_t *outl
 		u8 plain_tag = tag & 0xF0;
 		size_t expected_len = tag & 0x0F;
 
-	        for (idx = 0; idx < len; idx++) {
-			if ((buf[idx] & 0xF0) == plain_tag && idx + expected_len < len &&
-			    (expected_len == 0 || expected_len == (buf[idx] & 0x0F))) {
+		for (idx = 0; idx < len; idx++) {
+			u8 ctag = buf[idx] & 0xF0;
+			size_t ctag_len = buf[idx] & 0x0F;
+			if (ctag == plain_tag && idx + ctag_len < len &&
+					(expected_len == 0 || expected_len == ctag_len)) {
 				if (outlen != NULL)
-					*outlen = buf[idx] & 0x0F;
+					*outlen = ctag_len;
 				return buf + (idx + 1);
 			}
-			idx += (buf[idx] & 0x0F);
-                }
-        }
+			idx += ctag_len;
+		}
+	}
 	return NULL;
 }
 
@@ -1148,4 +1150,17 @@ unsigned long sc_thread_id(const sc_context_t *ctx)
 void sc_free(void *p)
 {
 	free(p);
+}
+
+void
+sc_pace_output_clear(struct sc_establish_pace_channel_output *output)
+{
+	if (!output)
+		return;
+	free(output->ef_cardaccess);
+	free(output->recent_car);
+	free(output->previous_car);
+	free(output->id_icc);
+	free(output->id_pcd);
+	memset(output, 0, sizeof(*output));
 }

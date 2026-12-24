@@ -1,7 +1,7 @@
 /*
  * card-myeid.c
  *
- * Copyright (C) 2008-2019 Aventra Ltd.
+ * Copyright (C) 2008-2026 Aventra Ltd.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -15,10 +15,10 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-#if HAVE_CONFIG_H
+#ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
@@ -57,7 +57,10 @@
 #define MYEID_MAX_APDU_DATA_LEN		0xFF
 #define MYEID_MAX_RSA_KEY_LEN		4096
 
+#define MYEID_SET_ENABLE_CRYPTO		0x0001
 #define MYEID_MAX_EXT_APDU_BUFFER_SIZE	(MYEID_MAX_RSA_KEY_LEN/8+16)
+/* the following flag is set at beginning myeid_reader_lock_obtained and cleared at exit to detect recursive calls */
+#define MYEID_READER_LOCK_OBTAINED 0x00000010u
 
 static const char *myeid_card_name = "MyEID";
 static const char *oseid_card_name = "OsEID";
@@ -84,13 +87,15 @@ typedef struct myeid_private_data {
 	 after this pair of calls and must not be used elsewhere. */
 	const struct sc_security_env* sec_env;
 	int disable_hw_pkcs1_padding;
+	int enable_crypto_in_creation_state;
 	/* buffers for AES(DES) block cipher */
 	uint8_t sym_crypt_buffer[16];
 	uint8_t sym_plain_buffer[16];
 	uint8_t sym_crypt_buffer_len;
 	uint8_t sym_plain_buffer_len;
 	/* PSO for AES/DES need algo+flags from sec env */
-	unsigned int algorithm, algorithm_flags;
+	unsigned long algorithm, algorithm_flags;
+	unsigned int flags; /* flags can hold information related to state of the driver and the card */
 } myeid_private_data_t;
 
 typedef struct myeid_card_caps {
@@ -115,8 +120,82 @@ static struct myeid_supported_ec_curves {
 	{NULL, {{-1}}, 0},
 };
 
+static const struct sc_card_operations *iso_ops = NULL;
+
 static int myeid_get_info(struct sc_card *card, u8 *rbuf, size_t buflen);
 static int myeid_get_card_caps(struct sc_card *card, myeid_card_caps_t* card_caps);
+static int myeid_process_fci(struct sc_card *card, struct sc_file *file, const u8 *buf, size_t buflen);
+
+static int
+myeid_set_session_flags(struct sc_card *card, unsigned short flags)
+{
+	sc_apdu_t apdu;
+	int r = 0;
+	u8 session_flags[2];
+
+	LOG_FUNC_CALLED(card->ctx);
+	r = sc_lock(card);
+
+	if (r != SC_SUCCESS)
+		LOG_FUNC_RETURN(card->ctx, r);
+
+	/* set session flag to allow crypto during creation to sign CSRs */
+	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0xDA, 0x01, 0xE5);
+	apdu.lc = 2;
+	apdu.datalen = 2;
+	session_flags[0] = (flags >> 8) & 0xFF;
+	session_flags[1] = flags & 0xFF;
+	apdu.data = session_flags;
+
+	r = sc_transmit_apdu(card, &apdu);
+	if (r < 0) {
+		sc_log(card->ctx, "Transmit failed");
+		goto end;
+	}
+
+	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
+
+	if (r == SC_SUCCESS && flags == MYEID_SET_ENABLE_CRYPTO)
+		sc_log(card->ctx, "MyEID driver: Crypto-operations enabled in Creation State until the next reset.");
+
+end:
+	sc_unlock(card);
+	LOG_FUNC_RETURN(card->ctx, r);
+}
+
+static int
+myeid_select_aid_and_get_lifecycle(struct sc_card *card, int *applet_lifecycle_state)
+{
+	static struct sc_aid myeid_aid = {"\xA0\x00\x00\x00\x63\x50\x4B\x43\x53\x2D\x31\x35", 0x0C};
+	int r = 0;
+	struct sc_file *app_file = NULL;
+	u8 applet_fci[256];
+	size_t app_fci_len = sizeof(applet_fci);
+
+	/* select the applet to get the FCI */
+	r = iso7816_select_aid(card, myeid_aid.value, myeid_aid.len, applet_fci, &app_fci_len);
+	LOG_TEST_GOTO_ERR(card->ctx, r, "Failed to select MyEID applet.");
+
+	/* Find out the life cycle state of the applet */
+	app_file = sc_file_new();
+
+	if (!app_file) {
+		r = SC_ERROR_OUT_OF_MEMORY;
+		goto err;
+	}
+
+	r = myeid_process_fci(card, app_file, applet_fci, app_fci_len);
+
+	if (r == SC_SUCCESS) {
+		*applet_lifecycle_state = app_file->status;
+	}
+
+	sc_file_free(app_file);
+	app_file = NULL;
+
+err:
+	LOG_FUNC_RETURN(card->ctx, r);
+}
 
 static int myeid_match_card(struct sc_card *card)
 {
@@ -139,38 +218,6 @@ static int myeid_match_card(struct sc_card *card)
 	return 0;
 }
 
-static int
-myeid_select_aid(struct sc_card *card, struct sc_aid *aid, unsigned char *out, size_t *out_len)
-{
-	struct sc_apdu apdu;
-	unsigned char apdu_resp[SC_MAX_APDU_BUFFER_SIZE];
-	int rv;
-
-	/* Select application (deselect previously selected application) */
-	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0xA4, 0x04, 0x00);
-	apdu.lc = aid->len;
-	apdu.data = aid->value;
-	apdu.datalen = aid->len;
-	apdu.resplen = sizeof(apdu_resp);
-	apdu.resp = apdu_resp;
-
-	rv = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
-	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(card->ctx, rv, "Cannot select AID");
-
-	if (*out_len > 0) {
-		if (*out_len < apdu.resplen)
-			LOG_TEST_RET(card->ctx, SC_ERROR_BUFFER_TOO_SMALL, "Cannot select AID - response buffer too small.");
-		if (out == NULL)
-			LOG_TEST_RET(card->ctx, SC_ERROR_INVALID_ARGUMENTS, "Cannot select AID - invalid arguments.");
-		memcpy(out, apdu.resp, apdu.resplen);
-		*out_len = apdu.resplen;
-	}
-
-	return SC_SUCCESS;
-}
-
 static int myeid_load_options(sc_context_t *ctx, myeid_private_data_t *priv)
 {
 	int r;
@@ -182,14 +229,21 @@ static int myeid_load_options(sc_context_t *ctx, myeid_private_data_t *priv)
 		goto err;
 	}
 	priv->disable_hw_pkcs1_padding = 0;
+	priv->enable_crypto_in_creation_state = 0;
 	for (i = 0; ctx->conf_blocks[i]; i++) {
 		found_blocks = scconf_find_blocks(ctx->conf, ctx->conf_blocks[i],
 				"card_driver", "myeid");
 		if (!found_blocks)
 			continue;
 		for (j = 0, block = found_blocks[j]; block; j++, block = found_blocks[j]) {
-			priv->disable_hw_pkcs1_padding = scconf_get_int(block, "disable_hw_pkcs1_padding", 0);
-			sc_log(ctx,"Found config option: disable_hw_pkcs1_padding = %d\n", priv->disable_hw_pkcs1_padding);
+			if (scconf_find_list(block, "disable_hw_pkcs1_padding")) {
+				priv->disable_hw_pkcs1_padding = scconf_get_int(block, "disable_hw_pkcs1_padding", 0);
+				sc_log(ctx, "Found config option: disable_hw_pkcs1_padding = %d\n", priv->disable_hw_pkcs1_padding);
+			}
+			if (scconf_find_list(block, "enable_crypto_in_creation_state")) {
+				priv->enable_crypto_in_creation_state = scconf_get_bool(block, "enable_crypto_in_creation_state", 0);
+				sc_log(ctx, "Found config option: enable_crypto_in_creation_state = %d\n", priv->enable_crypto_in_creation_state);
+			}
 		}
 		free(found_blocks);
 	}
@@ -206,8 +260,6 @@ static int myeid_init(struct sc_card *card)
 	u8 appletInfo[20];
 	size_t appletInfoLen;
 	myeid_card_caps_t card_caps;
-	size_t resp_len = 0;
-	static struct sc_aid myeid_aid = { "\xA0\x00\x00\x00\x63\x50\x4B\x43\x53\x2D\x31\x35", 0x0C };
 	int rv = 0;
 	void *old_drv_data = card->drv_data;
 
@@ -235,16 +287,17 @@ static int myeid_init(struct sc_card *card)
 	priv->card_state = SC_FILE_STATUS_CREATION;
 	card->drv_data = priv;
 
-	/* Ensure that the MyEID applet is selected. */	
-	rv = myeid_select_aid(card, &myeid_aid, NULL, &resp_len);
-	LOG_TEST_GOTO_ERR(card->ctx, rv, "Failed to select MyEID applet.");
+	/* Select MyEID applet by AID and get its life-cycle state. */
+	rv = myeid_select_aid_and_get_lifecycle(card, &priv->card_state);
+	LOG_TEST_GOTO_ERR(card->ctx, rv, "Failed to check the applet's life-cycle state.");
 
 	/* find out MyEID version */
-
 	appletInfoLen = 20;
 
-	if (0 > myeid_get_info(card, appletInfo, appletInfoLen))
-		LOG_TEST_GOTO_ERR(card->ctx, SC_ERROR_INVALID_CARD, "Failed to get MyEID applet information.");
+	if (0 > myeid_get_info(card, appletInfo, appletInfoLen)) {
+		rv = SC_ERROR_INVALID_CARD;
+		LOG_TEST_GOTO_ERR(card->ctx, rv, "Failed to get MyEID applet information.");
+	}
 
 	priv->change_counter = appletInfo[19] | appletInfo[18] << 8;
 
@@ -325,6 +378,11 @@ static int myeid_init(struct sc_card *card)
 		card->max_recv_size = 255;
 	card->max_send_size = 255;
 
+	if (priv->enable_crypto_in_creation_state && card->version.fw_major >= 49 && priv->card_state == SC_FILE_STATUS_CREATION) {
+		rv = myeid_set_session_flags(card, MYEID_SET_ENABLE_CRYPTO);
+		LOG_TEST_GOTO_ERR(card->ctx, rv, "Failed to enable crypto-operations in creation state.");
+	}
+
 	rv = SC_SUCCESS;
 
 err:
@@ -335,8 +393,6 @@ err:
 
 	LOG_FUNC_RETURN(card->ctx, rv);
 }
-
-static const struct sc_card_operations *iso_ops = NULL;
 
 static int acl_to_byte(const struct sc_acl_entry *e)
 {
@@ -467,13 +523,12 @@ static int myeid_list_files(struct sc_card *card, u8 *buf, size_t buflen)
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 	if (apdu.resplen == 0)
 		return sc_check_sw(card, apdu.sw1, apdu.sw2);
-	return apdu.resplen;
+	return (int)apdu.resplen;
 }
 
 static int myeid_process_fci(struct sc_card *card, struct sc_file *file,
 		const u8 *buf, size_t buflen)
 {
-	myeid_private_data_t *priv = (myeid_private_data_t *) card->drv_data;
 	size_t taglen = 0;
 	const u8 *tag = NULL;
 	int r;
@@ -497,7 +552,6 @@ static int myeid_process_fci(struct sc_card *card, struct sc_file *file,
 			file->sec_attr[0],file->sec_attr[1],file->sec_attr[2]);
 	}
 
-	priv->card_state = file->status;
 	switch (file->status) {
 		case SC_FILE_STATUS_CREATION:
 			file->acl_inactive = 1;
@@ -688,7 +742,6 @@ static int myeid_delete_file(struct sc_card *card, const struct sc_path *path)
 	LOG_TEST_RET(card->ctx, r, "Unable to select file to be deleted");
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_1, 0xE4, 0x00, 0x00);
-	apdu.cla = 0xA0;
 
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
@@ -696,15 +749,14 @@ static int myeid_delete_file(struct sc_card *card, const struct sc_path *path)
 	LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
 
-static int myeid_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data,
-			 int *tries_left)
+static int myeid_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data)
 {
 	myeid_private_data_t *priv = (myeid_private_data_t *) card->drv_data;
 
 	LOG_FUNC_CALLED(card->ctx);
 
-	sc_log(card->ctx, "ref (%d), pin1 len(%d), pin2 len (%d)\n",
-			data->pin_reference, data->pin1.len, data->pin2.len);
+	sc_log(card->ctx, "cmd (%d), ref (%d), pin1 len(%zu), pin2 len (%zu), puk ref (%d)\n",
+			data->cmd, data->pin_reference, data->pin1.len, data->pin2.len, data->puk_reference);
 
 	if(data->pin1.len > 8 || data->pin2.len > 8)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_PIN_LENGTH);
@@ -712,12 +764,63 @@ static int myeid_pin_cmd(sc_card_t *card, struct sc_pin_cmd_data *data,
 	data->pin1.pad_length = data->pin2.pad_length = 8;
 	data->pin1.pad_char = data->pin2.pad_char = 0xFF;
 
+	if (data->cmd == SC_PIN_CMD_UNBLOCK) {
+		/* In case the PUK reference is set, the PIN is being unblocked implicitly using a global unblocker PIN instead of the
+		directly associated PUK. In this case, we must issue a VERIFY command first and then the RESET RETRY COUNTER command with only
+		the new PIN in the data field. */
+
+		struct sc_pin_cmd_data global_unblocker_verif_data;
+		int r;
+
+		if (data->puk_reference != 0) {
+			/* Call the iso driver to do the VERIFY */
+			memset(&global_unblocker_verif_data, 0, sizeof(global_unblocker_verif_data));
+			global_unblocker_verif_data.pin_type = SC_AC_CHV;
+			global_unblocker_verif_data.cmd = SC_PIN_CMD_VERIFY;
+			global_unblocker_verif_data.pin1 = data->pin1;
+			global_unblocker_verif_data.pin_reference = data->puk_reference;
+			global_unblocker_verif_data.flags = data->flags;
+			r = iso_ops->pin_cmd(card, &global_unblocker_verif_data);
+			LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+
+			if (r != SC_SUCCESS)
+				LOG_FUNC_RETURN(card->ctx, r);
+		}
+
+		/* In case puk_reference is 0 and pin1 is empty, we may have end up here from a C_InitPIN call and a pin is being unblocked using the
+		'user_pin_unblock_style = init_pin_in_so_session' workflow. In this case, the SO-PIN, used as the unblocking PIN, should already have been authenticated
+		in a separate C_Login call and we don't need the PUK here */
+
+		if (data->puk_reference != 0 || data->pin1.len == 0) {
+			memset(&data->pin1, 0, sizeof(struct sc_pin_cmd_pin));
+			data->flags |= SC_PIN_CMD_IMPLICIT_CHANGE;
+			data->flags |= SC_PIN_CMD_NEED_PADDING; /* we don't have this set in the C_InitPIN use case. Perhaps should be fixed at higher level */
+			struct sc_apdu apdu;
+			u8 buf[SC_MAX_APDU_BUFFER_SIZE];
+
+			/* Let iso driver build the RESET RETRY COUNTER APDU, but we'll have to modify it before transmitting it. */
+			r = iso7816_build_pin_apdu(card, &apdu, data, buf, sizeof(buf));
+
+			if (r != SC_SUCCESS)
+				LOG_FUNC_RETURN(card->ctx, r);
+
+			/* MyEID's implementation of unblocking a PIN implicitly contradicts with ISO 7816-4 here. The iso driver properly sets P2=0x02
+			while MyEID expects 0x00 */
+			apdu.p1 = 0x00;
+
+			r = sc_transmit_apdu(card, &apdu);
+
+			LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+			LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
+		}
+	}
+
 	if (data->cmd == SC_PIN_CMD_VERIFY && priv->card_state == SC_FILE_STATUS_CREATION) {
 		sc_log(card->ctx, "Card in creation state, no need to verify");
 		return SC_SUCCESS;
 	}
 
-	LOG_FUNC_RETURN(card->ctx, iso_ops->pin_cmd(card, data, tries_left));
+	LOG_FUNC_RETURN(card->ctx, iso_ops->pin_cmd(card, data));
 }
 
 #define IS_SYMETRIC_CRYPT(x) ((x) == SC_SEC_OPERATION_ENCRYPT_SYM || (x) == SC_SEC_OPERATION_DECRYPT_SYM)
@@ -729,10 +832,11 @@ static int myeid_set_security_env_rsa(sc_card_t *card, const sc_security_env_t *
 	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE];
 	u8 *p;
 	int r;
-	size_t i;
+	size_t i, sz;
 	sc_path_t *target_file;
 
-	assert(card != NULL && env != NULL);
+	if (card == NULL || env == NULL)
+		return SC_ERROR_INTERNAL;
 	LOG_FUNC_CALLED(card->ctx);
 
 	if (env->flags & SC_SEC_ENV_KEY_REF_SYMMETRIC)
@@ -846,11 +950,12 @@ static int myeid_set_security_env_rsa(sc_card_t *card, const sc_security_env_t *
 		p += 16;
 	}
 
-	r = p - sbuf;
-	apdu.lc = r;
-	apdu.datalen = r;
+	sz = p - sbuf;
+	apdu.lc = sz;
+	apdu.datalen = sz;
 	apdu.data = sbuf;
 	apdu.resplen = 0;
+	r = (int)sz;
 	if (apdu.datalen != 0)
 	{
 		r = sc_transmit_apdu(card, &apdu);
@@ -878,9 +983,11 @@ static int myeid_set_security_env_ec(sc_card_t *card, const sc_security_env_t *e
 	sc_apdu_t apdu;
 	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE];
 	u8 *p;
+	size_t sz;
 	int r;
 
-	assert(card != NULL && env != NULL);
+	if (card == NULL || env == NULL)
+		return SC_ERROR_INTERNAL;
 	LOG_FUNC_CALLED(card->ctx);
 
 	if (env->flags & SC_SEC_ENV_KEY_REF_SYMMETRIC)
@@ -933,11 +1040,12 @@ static int myeid_set_security_env_ec(sc_card_t *card, const sc_security_env_t *e
 		*p++ = 1;
 		*p++ = 0;
 	}
-	r = p - sbuf;
-	apdu.lc = r;
-	apdu.datalen = r;
+	sz = p - sbuf;
+	apdu.lc = sz;
+	apdu.datalen = sz;
 	apdu.data = sbuf;
 	apdu.resplen = 0;
+	r = (int)sz;
 	if (apdu.datalen != 0)
 	{
 		r = sc_transmit_apdu(card, &apdu);
@@ -994,7 +1102,8 @@ static int myeid_set_security_env(struct sc_card *card,
 				tmp.algorithm_ref = 0x00;
 				/* potential FIXME: return an error, if an unsupported
 				* pad or hash was requested, although this shouldn't happen */
-				if (env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1)
+				if ((env->operation == SC_SEC_OPERATION_SIGN && env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_01)
+					|| (env->operation == SC_SEC_OPERATION_DECIPHER && env->algorithm_flags & SC_ALGORITHM_RSA_PAD_PKCS1_TYPE_02))
 					tmp.algorithm_ref = 0x02;
 				if (tmp.algorithm_flags & SC_ALGORITHM_RSA_HASH_SHA1)
 					tmp.algorithm_ref |= 0x10;
@@ -1052,7 +1161,8 @@ myeid_convert_ec_signature(struct sc_context *ctx, size_t s_len, unsigned char *
 	size_t len_size = 1;
 	size_t sig_len = 0;
 
-	assert(data && datalen && datalen > 3);
+	if (!data || !datalen || datalen <= 3)
+		return SC_ERROR_INTERNAL;
 
 	/*
 	 *	When validating the signature data, we have to consider that length of the signature
@@ -1072,18 +1182,22 @@ myeid_convert_ec_signature(struct sc_context *ctx, size_t s_len, unsigned char *
 	    sig_len = *(data + 2);
 	else if (len_size == 3)
 	{
-	    sig_len = *(data + 2) | (*data + 3) << 8;
+		sig_len = bebytes2ushort(data + 2);
 	}
 	else
 	    return SC_ERROR_INVALID_DATA;
 
+	if (datalen < len_size + 2) /* room for the first INTEGER tag */
+		return SC_ERROR_INVALID_DATA;
+
 	if (*(data + 1 + len_size) != 0x02)		/* Verify that it is an INTEGER */
+		return SC_ERROR_INVALID_DATA;
 
 	if (sig_len != (datalen - len_size - 1))	/* validate size of the DER structure */
 	    return SC_ERROR_INVALID_DATA;
 
 	/* test&fail early */
-	buflen = (s_len + 7)/8*2;
+	buflen = BYTES4BITS(s_len) * 2;
 	if (buflen > datalen)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_INVALID_DATA);
 
@@ -1100,7 +1214,7 @@ myeid_convert_ec_signature(struct sc_context *ctx, size_t s_len, unsigned char *
 
 	memmove(data, buf, buflen);
 	free(buf);
-	return buflen;
+	return (int)buflen;
 }
 /* MyEID cards before version 4.5 do not support RAW RSA signature for 2048 bit RSA keys.
  * (Source: MyEID reference manual 2.1.4)
@@ -1144,7 +1258,10 @@ myeid_compute_raw_2048_signature(struct sc_card *card, const u8 * data, size_t d
 	apdu.data = sbuf;
 
 	r = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+	if (r < 0) {
+		sc_mem_clear(rbuf, sizeof(rbuf));
+		LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+	}
 	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
 /* prepare 2nd part of data */
 		sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0x2A, 0x80, 0x86);
@@ -1158,14 +1275,22 @@ myeid_compute_raw_2048_signature(struct sc_card *card, const u8 * data, size_t d
 		apdu.data = sbuf;
 
 		r = sc_transmit_apdu(card, &apdu);
-		LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+		if (r < 0) {
+			sc_mem_clear(rbuf, sizeof(rbuf));
+			LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+		}
 
 		if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00) {
-			int len = apdu.resplen > outlen ? outlen : apdu.resplen;
-			memcpy(out, apdu.resp, len);
-			LOG_FUNC_RETURN(card->ctx, len);
+			if (outlen < apdu.resplen) {
+				sc_mem_clear(rbuf, sizeof(rbuf));
+				LOG_FUNC_RETURN(card->ctx, SC_ERROR_BUFFER_TOO_SMALL);
+			}
+			memcpy(out, apdu.resp, apdu.resplen);
+			sc_mem_clear(rbuf, sizeof(rbuf));
+			LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 		}
 	}
+	sc_mem_clear(rbuf, sizeof(rbuf));
 	LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
 
@@ -1182,21 +1307,21 @@ myeid_compute_signature(struct sc_card *card, const u8 * data, size_t datalen,
 	size_t field_length = 0;
 	size_t pad_chars = 0;
 
-
-	assert(card != NULL && data != NULL && out != NULL);
+	if (data == NULL || out == NULL)
+		return SC_ERROR_INVALID_ARGUMENTS;
 	ctx = card->ctx;
 	LOG_FUNC_CALLED(ctx);
 
 	priv = (myeid_private_data_t*) card->drv_data;
-	sc_log(ctx, "key type %i, key length %i", priv->sec_env->algorithm, priv->sec_env->algorithm_ref);
+	sc_log(ctx, "key type %lu, key length %lu", priv->sec_env->algorithm, priv->sec_env->algorithm_ref);
 
 	if (priv->sec_env->algorithm == SC_ALGORITHM_EC ) {
 
 	    field_length = priv->sec_env->algorithm_ref;
 
 	    /* pad with zeros if needed */
-		if (datalen < (field_length + 7) / 8 ) {
-			pad_chars = ((field_length + 7) / 8) - datalen;
+		if (datalen < BYTES4BITS(field_length)) {
+			pad_chars = BYTES4BITS(field_length) - datalen;
 
 			memset(sbuf, 0, pad_chars);
 		}
@@ -1236,7 +1361,7 @@ myeid_compute_signature(struct sc_card *card, const u8 * data, size_t datalen,
 		LOG_FUNC_RETURN(ctx, SC_ERROR_BUFFER_TOO_SMALL);
 
 	memcpy(out, apdu.resp, apdu.resplen);
-	LOG_FUNC_RETURN(ctx, apdu.resplen);
+	LOG_FUNC_RETURN(ctx, (int)apdu.resplen);
 }
 
 
@@ -1247,11 +1372,13 @@ int myeid_ecdh_derive(struct sc_card *card, const u8* pubkey, size_t pubkey_len,
 	/* MyEID uses GENERAL AUTHENTICATE ISO command for ECDH */
 
 	struct sc_apdu apdu;
+	u8 pbuf[SC_MAX_APDU_BUFFER_SIZE];
 	u8 sbuf[SC_MAX_APDU_BUFFER_SIZE];
 	u8 rbuf[SC_MAX_APDU_BUFFER_SIZE];
 
 	int r;
-	size_t ext_len_bytes;
+	size_t pbuf_len = sizeof(pbuf);
+	u8 *ptr;
 
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_4_SHORT, 0x86, 0x00, 0x00);
 
@@ -1260,33 +1387,19 @@ int myeid_ecdh_derive(struct sc_card *card, const u8* pubkey, size_t pubkey_len,
 
 	/* Fill in "Data objects in dynamic authentication template" (tag 0x7C) structure
 	*
-	* TODO: encode the structure using OpenSC's ASN1-functions.
-	*
 	*  Size of the structure depends on key length. With 521 bit keys two bytes are needed for defining length of a point.
 	*/
 
-	sbuf[0] = 0x7C;
-	ext_len_bytes = 0;
+	/* Inner TLV 0x85 | LEN | pubkey */
+	r = sc_asn1_put_tag(0x85, pubkey, pubkey_len, pbuf, sizeof(pbuf), &ptr);
+	LOG_TEST_RET(card->ctx, r, "Failed to encode inner tlv");
+	pbuf_len = (ptr - pbuf);
 
-	if (pubkey_len > 127)
-	{
-		sbuf[1] = 0x81;
-		sbuf[2] = (u8) (pubkey_len + 3);
-		sbuf[3] = 0x85;
-		sbuf[4] = 0x81;
-		sbuf[5] = (u8) (pubkey_len);
-		ext_len_bytes = 2;
-	}
-	else
-	{
-		sbuf[1] = pubkey_len + 2;
-		sbuf[2] = 0x85;
-		sbuf[3] = pubkey_len;
-	}
+	/* Outer TLV 0x7C | LEN | Inner TLV */
+	r = sc_asn1_put_tag(0x7C, pbuf, pbuf_len, sbuf, sizeof(sbuf), &ptr);
+	LOG_TEST_RET(card->ctx, r, "Failed to encode outer tlv");
 
-	memcpy(&sbuf[4 + ext_len_bytes], pubkey, pubkey_len);
-
-	apdu.lc = pubkey_len + 4 + ext_len_bytes;
+	apdu.lc = (ptr - sbuf);
 	apdu.le = pubkey_len / 2;
 	apdu.datalen = apdu.lc;
 	apdu.data = sbuf;
@@ -1306,7 +1419,7 @@ int myeid_ecdh_derive(struct sc_card *card, const u8* pubkey, size_t pubkey_len,
 
 	memcpy(out, rbuf, apdu.resplen);
 
-	LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+	LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 }
 
 static int myeid_transmit_decipher_pi_split(struct sc_card *card, struct sc_apdu *apdu, u8 *sbuf)
@@ -1383,24 +1496,37 @@ static int myeid_transmit_decipher(struct sc_card *card, u8 p1, u8 p2,
 		apdu.le = MIN(card->max_recv_size, crgram_len);
 	}
 
-	if (p2 == 0x86 && crgram_len == 256 && priv && !priv->cap_chaining) {
+	/* In MyEID 4.5.x, unwrapping with 2K RSA using APDU chaining doesn't work properly. Split the APDU in the old way in this case. */
+	if (p2 == 0x86 && crgram_len == 256 && priv && (!priv->cap_chaining || (card->version.fw_major == 45 && priv->sec_env != NULL && priv->sec_env->operation == SC_SEC_OPERATION_UNWRAP))) {
 		r = myeid_transmit_decipher_pi_split(card, &apdu, sbuf);
 	} else {
 		apdu.flags |= SC_APDU_FLAGS_CHAINING;
 		r = sc_transmit_apdu(card, &apdu);
 	}
-	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+	sc_mem_clear(sbuf, sizeof(sbuf));
+	if (r < 0) {
+		sc_mem_clear(rbuf, sizeof(rbuf));
+		LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+	}
 
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(card->ctx, r, "DECIPHER returned error");
+	if (r < 0) {
+		sc_mem_clear(rbuf, sizeof(rbuf));
+		LOG_TEST_RET(card->ctx, r, "DECIPHER returned error");
+	}
 
 	if (out && outlen) {
-		outlen = MIN(apdu.resplen, outlen);
-		memcpy(out, apdu.resp, outlen);
+		if (outlen < apdu.resplen) {
+			sc_mem_clear(rbuf, sizeof(rbuf));
+			LOG_FUNC_RETURN(card->ctx, SC_ERROR_BUFFER_TOO_SMALL);
+		}
+		memcpy(out, apdu.resp, apdu.resplen);
+		outlen = apdu.resplen;
 	} else {
 		outlen = 0;
 	}
-	LOG_FUNC_RETURN(card->ctx, outlen);
+	sc_mem_clear(rbuf, sizeof(rbuf));
+	LOG_FUNC_RETURN(card->ctx, (int)outlen);
 }
 
 static int myeid_decipher(struct sc_card *card, const u8 * crgram,
@@ -1409,11 +1535,12 @@ static int myeid_decipher(struct sc_card *card, const u8 * crgram,
 	int r;
 	myeid_private_data_t* priv;
 
+	if (crgram == NULL || out == NULL)
+		return SC_ERROR_INVALID_ARGUMENTS;
+
 	LOG_FUNC_CALLED(card->ctx);
 
-	assert(card != NULL && crgram != NULL && out != NULL);
-
-	priv = (myeid_private_data_t*) card->drv_data;
+	priv = (myeid_private_data_t*)card->drv_data;
 
 	if (priv->sec_env && priv->sec_env->algorithm == SC_ALGORITHM_EC
 		&& priv->sec_env->operation == SC_SEC_OPERATION_DERIVE
@@ -1436,7 +1563,8 @@ static int myeid_wrap_key(struct sc_card *card, u8 *out, size_t outlen)
 	u8 rbuf[SC_MAX_APDU_BUFFER_SIZE];
 	int r;
 
-	assert(card != NULL);
+	if (card == NULL)
+		return SC_ERROR_INTERNAL;
 	ctx = card->ctx;
 	LOG_FUNC_CALLED(ctx);
 
@@ -1446,7 +1574,7 @@ static int myeid_wrap_key(struct sc_card *card, u8 *out, size_t outlen)
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_2_SHORT, 0x2A, 0x84, 0x00);
 	apdu.resp = rbuf;
 	apdu.resplen = sizeof(rbuf);
-	apdu.le = 0;
+	apdu.le = sizeof(rbuf) <= 256 ? sizeof(rbuf) : 256;
 	apdu.lc = 0;
 
 	r = sc_transmit_apdu(card, &apdu);
@@ -1457,7 +1585,7 @@ static int myeid_wrap_key(struct sc_card *card, u8 *out, size_t outlen)
 	if (apdu.resplen <= outlen && out != NULL)
 		memcpy(out, apdu.resp, apdu.resplen);
 
-	LOG_FUNC_RETURN(ctx, apdu.resplen);
+	LOG_FUNC_RETURN(ctx, (int)apdu.resplen);
 }
 
 static int myeid_unwrap_key(struct sc_card *card, const u8 *crgram, size_t crgram_len)
@@ -1558,7 +1686,7 @@ static int myeid_getdata(struct sc_card *card, struct sc_cardctl_myeid_data_obj*
 	LOG_FUNC_RETURN(card->ctx, r);
 }
 
-static int myeid_loadkey(sc_card_t *card, unsigned mode, u8* value, int value_len)
+static int myeid_loadkey(sc_card_t *card, unsigned mode, u8 *value, size_t value_len)
 {
 	myeid_private_data_t *priv = (myeid_private_data_t *) card->drv_data;
 	sc_apdu_t apdu;
@@ -1705,6 +1833,7 @@ static int myeid_activate_card(struct sc_card *card)
 	int r;
 	u8 sbuf[] ="\xA0\x00\x00\x00\x63\x50\x4B\x43\x53\x2D\x31\x35";
 	sc_apdu_t apdu;
+	myeid_private_data_t *priv = (myeid_private_data_t *)card->drv_data;
 
 	LOG_FUNC_CALLED(card->ctx);
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x44, 0x04, 0x00);
@@ -1718,6 +1847,8 @@ static int myeid_activate_card(struct sc_card *card)
 
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(card->ctx, r, "ACTIVATE_APPLET returned error");
+
+	priv->card_state = SC_FILE_STATUS_ACTIVATED;
 
 	LOG_FUNC_RETURN(card->ctx, r);
 }
@@ -1780,6 +1911,23 @@ static int myeid_get_serialnr(sc_card_t *card, sc_serial_number_t *serial)
 
 	/* copy and return serial number */
 	memcpy(serial, &card->serialnr, sizeof(*serial));
+
+	LOG_FUNC_RETURN(card->ctx, r);
+}
+
+static int
+myeid_get_change_counter(sc_card_t *card, size_t *change_counter)
+{
+	int r;
+	u8 rbuf[256];
+
+	LOG_FUNC_CALLED(card->ctx);
+
+	/* get change counter from card */
+	r = myeid_get_info(card, rbuf, sizeof(rbuf));
+	LOG_TEST_RET(card->ctx, r, "Get applet info failed");
+
+	*change_counter = rbuf[18] * 256 + rbuf[19];
 
 	LOG_FUNC_RETURN(card->ctx, r);
 }
@@ -1847,6 +1995,9 @@ static int myeid_card_ctl(struct sc_card *card, unsigned long cmd, void *ptr)
 	case SC_CARDCTL_GET_SERIALNR:
 		r = myeid_get_serialnr(card, (sc_serial_number_t *)ptr);
 		break;
+	case SC_CARDCTL_GET_CHANGE_COUNTER:
+		r = myeid_get_change_counter(card, (size_t *)ptr);
+		break;
 	case SC_CARDCTL_GET_DEFAULT_KEY:
 	case SC_CARDCTL_LIFECYCLE_SET:
 	case SC_CARDCTL_LIFECYCLE_GET:
@@ -1858,7 +2009,11 @@ static int myeid_card_ctl(struct sc_card *card, unsigned long cmd, void *ptr)
 static int myeid_finish(sc_card_t * card)
 {
 	struct myeid_private_data *priv = (struct myeid_private_data *) card->drv_data;
-	free(priv);
+	if (priv) {
+		sc_mem_clear(priv, sizeof(struct myeid_private_data));
+		free(priv);
+		card->drv_data = NULL;
+	}
 	return SC_SUCCESS;
 }
 
@@ -1881,13 +2036,11 @@ myeid_enc_dec_sym(struct sc_card *card, const u8 *data, size_t datalen,
 
 	size_t max_apdu_datalen;
 	size_t apdu_datalen;
-
-	assert(card != NULL);
+	myeid_private_data_t *priv;
 
 	ctx = card->ctx;
 	LOG_FUNC_CALLED(ctx);
 
-	myeid_private_data_t *priv;
 	priv = (myeid_private_data_t *)card->drv_data;
 
 	/* How many cipher blocks will fit in the APDU. We do not use the APDU chaining
@@ -1901,7 +2054,7 @@ myeid_enc_dec_sym(struct sc_card *card, const u8 *data, size_t datalen,
 	if (max_apdu_datalen > SC_MAX_APDU_BUFFER_SIZE)
 		max_apdu_datalen = SC_MAX_APDU_BUFFER_SIZE;
 
-	sc_log(ctx, "algorithm %d algorithm_flags %x", priv->algorithm, priv->algorithm_flags);
+	sc_log(ctx, "algorithm %lu algorithm_flags %lx", priv->algorithm, priv->algorithm_flags);
 
 	/* for C_Encrypt/C_EncryptUpdate/C_EncryptFinalize/C_Decrypt/C_DecryptUpdate/C_DecryptFinalize
 	 * the 'outlen' is always not NULL (src/pkcs11/framework-pkcs15.c).
@@ -1966,15 +2119,20 @@ myeid_enc_dec_sym(struct sc_card *card, const u8 *data, size_t datalen,
 				sc_log(ctx, "Found padding byte %02x", pad_byte);
 				if (pad_byte == 0 || pad_byte > block_size)
 					LOG_FUNC_RETURN(ctx, SC_ERROR_WRONG_PADDING);
-				sdata = priv->sym_plain_buffer + block_size - pad_byte;
+				sdata = priv->sym_plain_buffer + block_size;
 				for (i = 0; i < pad_byte; i++)
-					if (sdata[i] != pad_byte)
+					if (*(--sdata) != pad_byte)
 						LOG_FUNC_RETURN(ctx, SC_ERROR_WRONG_PADDING);
 				return_len = block_size - pad_byte;
 			}
-			*outlen = return_len;
+			/* application can request buffer size or actual buffer size is too small */
+			if (out == NULL) {
+				*outlen = return_len;
+				LOG_FUNC_RETURN(ctx, SC_SUCCESS);
+			}
 			if (return_len > *outlen)
 				LOG_FUNC_RETURN(ctx, SC_ERROR_BUFFER_TOO_SMALL);
+			*outlen = return_len;
 			memcpy(out, priv->sym_plain_buffer, return_len);
 			sc_log(ctx, "C_DecryptFinal %zu bytes", *outlen);
 			return SC_SUCCESS;
@@ -2001,9 +2159,10 @@ myeid_enc_dec_sym(struct sc_card *card, const u8 *data, size_t datalen,
 	len -= (len % block_size);
 
 	/* application can request buffer size or actual buffer size is too small */
-	*outlen = len;
-	if (out == NULL)
+	if (out == NULL) {
+		*outlen = len;
 		LOG_FUNC_RETURN(ctx, SC_SUCCESS);
+	}
 	/* application buffer is too small */
 	if (*outlen < len)
 		LOG_FUNC_RETURN(ctx, SC_ERROR_BUFFER_TOO_SMALL);
@@ -2042,10 +2201,11 @@ myeid_enc_dec_sym(struct sc_card *card, const u8 *data, size_t datalen,
 			priv->sym_crypt_buffer_len = 0;
 			rest_len = 0;
 		}
-		memcpy(sdata, data, apdu_datalen);
-		data += apdu_datalen;
-		datalen -= apdu_datalen;
-
+		if (data) {
+			memcpy(sdata, data, apdu_datalen);
+			data += apdu_datalen;
+			datalen -= apdu_datalen;
+		}
 		r = sc_transmit_apdu(card, &apdu);
 		LOG_TEST_RET(ctx, r, "APDU transmit failed");
 		r = sc_check_sw(card, apdu.sw1, apdu.sw2);
@@ -2080,13 +2240,16 @@ myeid_enc_dec_sym(struct sc_card *card, const u8 *data, size_t datalen,
 
 		} else
 			priv->sym_plain_buffer_len = 0;
+		sc_mem_clear(tmp_buf, sizeof(tmp_buf));
 	}
 	/* save rest of data for next run */
 	priv->sym_crypt_buffer_len = datalen;
 	sc_log(ctx, "rest data len = %zu", datalen);
-	memcpy(priv->sym_crypt_buffer, data, datalen);
+	if (data)
+		memcpy(priv->sym_crypt_buffer, data, datalen);
 	sc_log(ctx, "return data len = %zu", return_len);
 	*outlen = return_len;
+	sc_mem_clear(rbuf, sizeof(rbuf));
 	return SC_SUCCESS;
 }
 
@@ -2095,13 +2258,50 @@ myeid_encrypt_sym(struct sc_card *card, const u8 *data, size_t datalen, u8 *out,
 {
 	return myeid_enc_dec_sym(card, data, datalen, out, outlen, 0);
 }
-/*
+
 static int
 myeid_decrypt_sym(struct sc_card *card, const u8 *data, size_t datalen, u8 *out, size_t *outlen)
 {
 	return myeid_enc_dec_sym(card, data, datalen, out, outlen, 1);
 }
-*/
+
+static int
+myeid_reader_lock_obtained(struct sc_card *card, int was_reset)
+{
+	myeid_private_data_t *priv = (myeid_private_data_t *)card->drv_data;
+
+	LOG_FUNC_CALLED(card->ctx);
+	int r = SC_SUCCESS;
+
+	if (priv == NULL)
+		goto err;
+
+	if (priv->flags & MYEID_READER_LOCK_OBTAINED) {
+		sc_log(card->ctx, "Recursive call, return");
+		r = 0;
+		LOG_FUNC_RETURN(card->ctx, r);
+	}
+
+	priv->flags |= MYEID_READER_LOCK_OBTAINED;
+
+	if (was_reset > 0) {
+		sc_debug(card->ctx, SC_LOG_DEBUG_VERBOSE, "TESTING r: %d was_reset: %d", r, was_reset);
+
+		r = myeid_select_aid_and_get_lifecycle(card, &priv->card_state);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "Error selecting MyEID applet and checking lifecycle state");
+
+		if (priv->enable_crypto_in_creation_state && card->version.fw_major >= 49 && priv->card_state == SC_FILE_STATUS_CREATION) {
+			r = myeid_set_session_flags(card, MYEID_SET_ENABLE_CRYPTO);
+
+			LOG_TEST_GOTO_ERR(card->ctx, r, "Failed to enable crypto-operations in creation state.");
+		}
+	}
+err:
+	if (priv)
+		priv->flags &= ~MYEID_READER_LOCK_OBTAINED;
+
+	LOG_FUNC_RETURN(card->ctx, r);
+}
 
 static struct sc_card_driver * sc_get_driver(void)
 {
@@ -2134,7 +2334,8 @@ static struct sc_card_driver * sc_get_driver(void)
 	myeid_ops.wrap			= myeid_wrap_key;
 	myeid_ops.unwrap		= myeid_unwrap_key;
 	myeid_ops.encrypt_sym		= myeid_encrypt_sym;
-/*	myeid_ops.decrypt_sym		= myeid_decrypt_sym;*/
+	myeid_ops.decrypt_sym		= myeid_decrypt_sym;
+	myeid_ops.card_reader_lock_obtained = myeid_reader_lock_obtained;
 	return &myeid_drv;
 }
 

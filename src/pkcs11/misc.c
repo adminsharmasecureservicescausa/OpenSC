@@ -15,7 +15,7 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "common/constant-time.h"
 #include "sc-pkcs11.h"
 
 #define DUMP_TEMPLATE_MAX	32
@@ -174,7 +175,7 @@ CK_RV reset_login_state(struct sc_pkcs11_slot *slot, CK_RV rv)
 			slot->p11card->framework->logout(slot);
 		}
 
-		if (rv == CKR_USER_NOT_LOGGED_IN) {
+		if (constant_time_eq_s(rv, CKR_USER_NOT_LOGGED_IN)) {
 			slot->login_user = -1;
 			pop_all_login_states(slot);
 		}
@@ -316,6 +317,9 @@ CK_RV attr_extract(CK_ATTRIBUTE_PTR pAttr, void *ptr, size_t * sizep)
 {
 	size_t size;
 
+	if (!pAttr || !ptr)
+		return CKR_ARGUMENTS_BAD;
+
 	if (sizep) {
 		size = *sizep;
 		if (size < pAttr->ulValueLen)
@@ -349,7 +353,11 @@ CK_RV attr_extract(CK_ATTRIBUTE_PTR pAttr, void *ptr, size_t * sizep)
 		if (size != pAttr->ulValueLen)
 			return CKR_ATTRIBUTE_VALUE_INVALID;
 	}
-	memcpy(ptr, pAttr->pValue, pAttr->ulValueLen);
+	if (pAttr->ulValueLen) {
+		if (!pAttr->pValue)
+			return CKR_ATTRIBUTE_VALUE_INVALID;
+		memcpy(ptr, pAttr->pValue, pAttr->ulValueLen);
+	}
 	return CKR_OK;
 }
 
@@ -392,6 +400,15 @@ CK_RV attr_find_and_allocate_ptr(CK_ATTRIBUTE_PTR pTemplate, CK_ULONG ulCount, C
 	rv = attr_find_ptr(pTemplate, ulCount, type, &ptr, &len);
 	if (rv != CKR_OK)
 		return rv;
+
+	if (len == 0) {
+		*out = NULL;
+		*out_len = 0;
+		return CKR_OK;
+	}
+
+	if (ptr == NULL)
+		return CKR_ATTRIBUTE_VALUE_INVALID;
 
 	*out = calloc(1, len);
 	if (*out == NULL)
@@ -448,6 +465,31 @@ CK_RV attr_find_var(CK_ATTRIBUTE_PTR pTemplate, CK_ULONG ulCount, CK_ULONG type,
 	return attr_extract(pTemplate, ptr, sizep);
 }
 
+static int is_nss_browser(sc_context_t * ctx)
+{
+	const char *basename;
+#ifdef _WIN32
+	const char sep = '\\';
+#else
+	const char sep = '/';
+#endif
+	if (!ctx || !ctx->exe_path)
+		return 0;
+
+	basename = strrchr(ctx->exe_path, sep);
+	if (!basename)
+		basename = ctx->exe_path;
+	else
+		/* discard the separator */
+		basename += sizeof(char);
+
+	if (strstr(basename, "chromium") || strstr(basename, "chrome")
+			|| strstr(basename, "firefox") || strstr(basename, "msedge"))
+		return 1;
+
+	return 0;
+}
+
 void load_pkcs11_parameters(struct sc_pkcs11_config *conf, sc_context_t * ctx)
 {
 	scconf_block *conf_block = NULL;
@@ -456,7 +498,11 @@ void load_pkcs11_parameters(struct sc_pkcs11_config *conf, sc_context_t * ctx)
 
 	/* Set defaults */
 	conf->max_virtual_slots = 16;
-	if (strcmp(ctx->app_name, "onepin-opensc-pkcs11") == 0) {
+	if (is_nss_browser(ctx)) {
+		/* NSS verifies *every* PIN even though only a single one would be
+		 * needed to use one specific key. In known NSS browsers, we set
+		 * slots_per_card to `1` to only look at the authentication PIN, i.e.
+		 * ignoring a potential signature PIN. */
 		conf->slots_per_card = 1;
 	} else {
 		conf->slots_per_card = 4;
@@ -470,7 +516,7 @@ void load_pkcs11_parameters(struct sc_pkcs11_config *conf, sc_context_t * ctx)
 
 	conf_block = sc_get_conf_block(ctx, "pkcs11", NULL, 1);
 	if (!conf_block)
-		return;
+		goto out;
 
 	/* contains the defaults, if there is a "pkcs11" config block */
 	conf->max_virtual_slots = scconf_get_int(conf_block, "max_virtual_slots", conf->max_virtual_slots);
@@ -494,18 +540,21 @@ void load_pkcs11_parameters(struct sc_pkcs11_config *conf, sc_context_t * ctx)
 	create_slots_for_pins = (char *)scconf_get_str(conf_block, "create_slots_for_pins", "all");
 	conf->create_slots_flags = 0;
 	tmp = strdup(create_slots_for_pins);
-	op = strtok(tmp, " ,");
-	while (op) {
-		if (!strcmp(op, "user"))
-			conf->create_slots_flags |= SC_PKCS11_SLOT_FOR_PIN_USER;
-		else if (!strcmp(op, "sign"))
-			conf->create_slots_flags |= SC_PKCS11_SLOT_FOR_PIN_SIGN;
-		else if (!strcmp(op, "all"))
-			conf->create_slots_flags |= SC_PKCS11_SLOT_CREATE_ALL;
-		op = strtok(NULL, " ,");
+	if (tmp) {
+		op = strtok(tmp, " ,");
+		while (op) {
+			if (!strcmp(op, "user"))
+				conf->create_slots_flags |= SC_PKCS11_SLOT_FOR_PIN_USER;
+			else if (!strcmp(op, "sign"))
+				conf->create_slots_flags |= SC_PKCS11_SLOT_FOR_PIN_SIGN;
+			else if (!strcmp(op, "all"))
+				conf->create_slots_flags |= SC_PKCS11_SLOT_CREATE_ALL;
+			op = strtok(NULL, " ,");
+		}
+		free(tmp);
 	}
-	free(tmp);
 
+out:
 	sc_log(ctx, "PKCS#11 options: max_virtual_slots=%d slots_per_card=%d "
 		 "lock_login=%d atomic=%d pin_unblock_style=%d "
 		 "create_slots_flags=0x%X",

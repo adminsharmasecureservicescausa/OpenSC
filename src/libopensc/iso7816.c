@@ -15,12 +15,11 @@
  *
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
 #include "config.h"
 
-#include <assert.h>
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,8 +29,8 @@
 #include "iso7816.h"
 #include "sm/sm-iso.h"
 
-
-static void fixup_transceive_length(const struct sc_card *card,
+void
+iso7816_fixup_transceive_length(const struct sc_card *card,
 		struct sc_apdu *apdu)
 {
 	if (card == NULL || apdu == NULL) {
@@ -50,7 +49,7 @@ static void fixup_transceive_length(const struct sc_card *card,
 	}
 }
 
-
+// clang-format off
 static const struct sc_card_error iso7816_errors[] = {
 	{ 0x6200, SC_ERROR_CARD_CMD_FAILED,	"Warning: no information given, non-volatile memory is unchanged" },
 	{ 0x6281, SC_ERROR_CORRUPTED_DATA,	"Part of returned data may be corrupted" },
@@ -84,7 +83,7 @@ static const struct sc_card_error iso7816_errors[] = {
 	{ 0x6985, SC_ERROR_NOT_ALLOWED,		"Conditions of use not satisfied" },
 	{ 0x6986, SC_ERROR_NOT_ALLOWED,		"Command not allowed (no current EF)" },
 	{ 0x6987, SC_ERROR_INCORRECT_PARAMETERS,"Expected SM data objects missing" },
-	{ 0x6988, SC_ERROR_INCORRECT_PARAMETERS,"Incorrect SM data objects" },
+	{ 0x6988, SC_ERROR_INCORRECT_SM_OBJECTS,"Incorrect SM data objects" },
 
 	{ 0x6A00, SC_ERROR_INCORRECT_PARAMETERS,"Wrong parameter(s) P1-P2" },
 	{ 0x6A80, SC_ERROR_INCORRECT_PARAMETERS,"Incorrect parameters in the data field" },
@@ -104,7 +103,7 @@ static const struct sc_card_error iso7816_errors[] = {
 	{ 0x6E00, SC_ERROR_CLASS_NOT_SUPPORTED,	"Class not supported" },
 	{ 0x6F00, SC_ERROR_CARD_CMD_FAILED,	"No precise diagnosis" },
 };
-
+// clang-format on
 
 static int
 iso7816_check_sw(struct sc_card *card, unsigned int sw1, unsigned int sw2)
@@ -117,12 +116,12 @@ iso7816_check_sw(struct sc_card *card, unsigned int sw1, unsigned int sw2)
 		sc_log(card->ctx, "Wrong length; correct length is %d", sw2);
 		return SC_ERROR_WRONG_LENGTH;
 	}
-	if (sw1 == 0x90)
+	if (sw1 == 0x90 && sw2 == 0x00)
 		return SC_SUCCESS;
-        if (sw1 == 0x63U && (sw2 & ~0x0fU) == 0xc0U ) {
-             sc_log(card->ctx, "PIN not verified (remaining tries: %d)", (sw2 & 0x0f));
-             return SC_ERROR_PIN_CODE_INCORRECT;
-        }
+	if (sw1 == 0x63U && (sw2 & ~0x0fU) == 0xc0U) {
+		sc_log(card->ctx, "PIN not verified (remaining tries: %d)", (sw2 & 0x0f));
+		return SC_ERROR_PIN_CODE_INCORRECT;
+	}
 	for (i = 0; i < err_count; i++)   {
 		if (iso7816_errors[i].SWs == ((sw1 << 8) | sw2)) {
 			sc_log(card->ctx, "%s", iso7816_errors[i].errorstr);
@@ -136,7 +135,7 @@ iso7816_check_sw(struct sc_card *card, unsigned int sw1, unsigned int sw2)
 
 
 static int
-iso7816_read_binary(struct sc_card *card, unsigned int idx, u8 *buf, size_t count, unsigned long flags)
+iso7816_read_binary(struct sc_card *card, unsigned int idx, u8 *buf, size_t count, unsigned long *flags)
 {
 	struct sc_context *ctx = card->ctx;
 	struct sc_apdu apdu;
@@ -152,44 +151,132 @@ iso7816_read_binary(struct sc_card *card, unsigned int idx, u8 *buf, size_t coun
 	apdu.resplen = count;
 	apdu.resp = buf;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(ctx, r, "APDU transmit failed");
 
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	if (r == SC_ERROR_FILE_END_REACHED)
-		LOG_FUNC_RETURN(ctx, apdu.resplen);
+	if (r == SC_ERROR_FILE_END_REACHED || r == SC_ERROR_INCORRECT_PARAMETERS)
+		LOG_FUNC_RETURN(ctx, (int)apdu.resplen);
 	LOG_TEST_RET(ctx, r, "Check SW error");
 
-	LOG_FUNC_RETURN(ctx, apdu.resplen);
+	LOG_FUNC_RETURN(ctx, (int)apdu.resplen);
 }
 
 
+const struct sc_asn1_entry c_asn1_do_data[] = {
+	{ "Offset Data Object", SC_ASN1_OCTET_STRING, SC_ASN1_APP|0x14, SC_ASN1_OPTIONAL, NULL, NULL },
+	{ "Discretionary Data Object", SC_ASN1_OCTET_STRING, SC_ASN1_APP|0x13, SC_ASN1_ALLOC|SC_ASN1_UNSIGNED|SC_ASN1_OPTIONAL, NULL, NULL },
+	{ NULL, 0, 0, 0, NULL, NULL }
+};
+
+int encode_do_data(struct sc_context *ctx,
+		unsigned int idx, const unsigned char *data, size_t data_len,
+		u8 **out, size_t *outlen)
+{
+	unsigned char offset_buffer[2];
+	size_t offset_buffer_len = sizeof offset_buffer;
+	struct sc_asn1_entry asn1_do_data[sizeof c_asn1_do_data / sizeof *c_asn1_do_data];
+	sc_copy_asn1_entry(c_asn1_do_data, asn1_do_data);
+
+	if (idx > 0xFFFF)
+		LOG_TEST_RET(ctx, SC_ERROR_INTERNAL, "Offset beyond 0xFFFF not supported");
+	offset_buffer[0] = (u8) (idx >> 8);
+	offset_buffer[1] = (u8) (idx & 0x00FF);
+	sc_format_asn1_entry(asn1_do_data + 0, offset_buffer, &offset_buffer_len, 1);
+
+	if (data && data_len) {
+		sc_format_asn1_entry(asn1_do_data + 1, (void *) &data, &data_len, 1);
+	} else {
+		sc_format_asn1_entry(asn1_do_data + 1, NULL, NULL, 0);
+	}
+
+	LOG_TEST_RET(ctx,
+			sc_asn1_encode(ctx, asn1_do_data, out, outlen),
+			"sc_asn1_encode() failed");
+
+	return SC_SUCCESS;
+}
+
+int decode_do_data(struct sc_context *ctx,
+		const unsigned char *encoded_data, size_t encoded_data_len,
+		u8 **out, size_t *outlen)
+{
+	struct sc_asn1_entry asn1_do_data[sizeof c_asn1_do_data / sizeof *c_asn1_do_data];
+	sc_copy_asn1_entry(c_asn1_do_data, asn1_do_data);
+
+	sc_format_asn1_entry(asn1_do_data + 0, NULL, NULL, 0);
+	sc_format_asn1_entry(asn1_do_data + 1, out, outlen, 0);
+
+	LOG_TEST_RET(ctx,
+			sc_asn1_decode(ctx, asn1_do_data, encoded_data, encoded_data_len, NULL, NULL),
+			"sc_asn1_decode() failed");
+
+	if (!(asn1_do_data[1].flags & SC_ASN1_PRESENT))
+		return SC_ERROR_INVALID_ASN1_OBJECT;
+
+	return SC_SUCCESS;
+}
+
 static int
-iso7816_read_record(struct sc_card *card,
-		unsigned int rec_nr, u8 *buf, size_t count, unsigned long flags)
+iso7816_read_record(struct sc_card *card, unsigned int rec_nr, unsigned int idx,
+		u8 *buf, size_t count, unsigned long flags)
 {
 	struct sc_apdu apdu;
 	int r;
+	/* XXX maybe use some bigger buffer */
+	unsigned char resp[SC_MAX_APDU_RESP_SIZE];
+	unsigned char *encoded_data = NULL, *decoded_data = NULL;
+	size_t encoded_data_len = 0, decoded_data_len = 0;
 
-	if (rec_nr > 0xFF)
+	/* Record number/identifier 255 is reserved by ISO 7816-4. */
+	if (rec_nr >= 0xFF)
 		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
 
-	sc_format_apdu(card, &apdu, SC_APDU_CASE_2, 0xB2, rec_nr, 0);
-	apdu.le = count;
-	apdu.resplen = count;
-	apdu.resp = buf;
+	if (idx == 0) {
+		sc_format_apdu(card, &apdu, SC_APDU_CASE_2, 0xB2, rec_nr, 0);
+		apdu.le = count;
+		apdu.resplen = count;
+		apdu.resp = buf;
+	} else {
+		r = encode_do_data(card->ctx, idx, NULL, 0, &encoded_data, &encoded_data_len);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "Could not encode data objects");
+
+		sc_format_apdu(card, &apdu, SC_APDU_CASE_4, 0xB3, rec_nr, 0);
+		apdu.lc = encoded_data_len;
+		apdu.datalen = encoded_data_len;
+		apdu.data = encoded_data;
+		apdu.le = sizeof resp;
+		apdu.resplen = sizeof resp;
+		apdu.resp = resp;
+	}
 	apdu.p2 = (flags & SC_RECORD_EF_ID_MASK) << 3;
 	if (flags & SC_RECORD_BY_REC_NR)
 		apdu.p2 |= 0x04;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-	if (apdu.resplen == 0)
-		LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
+	LOG_TEST_GOTO_ERR(card->ctx, r, "APDU transmit failed");
+	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
+	LOG_TEST_GOTO_ERR(card->ctx, r, "Card returned error");
 
-	LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+	if (idx == 0) {
+		r = (int)apdu.resplen;
+	} else {
+		r = decode_do_data(card->ctx, apdu.resp, apdu.resplen,
+				&decoded_data, &decoded_data_len);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "Could not decode data objects");
+		if (decoded_data_len <= count) {
+			count = decoded_data_len;
+		}
+		memcpy(buf, decoded_data, count);
+		r = (int)count;
+	}
+
+err:
+	free(encoded_data);
+	free(decoded_data);
+	LOG_FUNC_RETURN(card->ctx, r);
 }
 
 
@@ -200,6 +287,9 @@ iso7816_write_record(struct sc_card *card, unsigned int rec_nr,
 	struct sc_apdu apdu;
 	int r;
 
+	if (rec_nr >= 0xFF)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3, 0xD2, rec_nr, 0);
 	apdu.lc = count;
 	apdu.datalen = count;
@@ -208,13 +298,13 @@ iso7816_write_record(struct sc_card *card, unsigned int rec_nr,
 	if (flags & SC_RECORD_BY_REC_NR)
 		apdu.p2 |= 0x04;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(card->ctx, r, "Card returned error");
 
-	LOG_FUNC_RETURN(card->ctx, count);
+	LOG_FUNC_RETURN(card->ctx, (int)count);
 }
 
 
@@ -231,40 +321,57 @@ iso7816_append_record(struct sc_card *card,
 	apdu.data = buf;
 	apdu.p2 = (flags & SC_RECORD_EF_ID_MASK) << 3;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(card->ctx, r, "Card returned error");
 
-	LOG_FUNC_RETURN(card->ctx, count);
+	LOG_FUNC_RETURN(card->ctx, (int)count);
 }
 
 
 static int
-iso7816_update_record(struct sc_card *card, unsigned int rec_nr,
+iso7816_update_record(struct sc_card *card, unsigned int rec_nr, unsigned int idx,
 		const u8 *buf, size_t count, unsigned long flags)
 {
 	struct sc_apdu apdu;
 	int r;
+	unsigned char *encoded_data = NULL;
+	size_t encoded_data_len = 0;
 
-	sc_format_apdu(card, &apdu, SC_APDU_CASE_3, 0xDC, rec_nr, 0);
-	apdu.lc = count;
-	apdu.datalen = count;
-	apdu.data = buf;
+	if (rec_nr >= 0xFF)
+		LOG_FUNC_RETURN(card->ctx, SC_ERROR_INVALID_ARGUMENTS);
+
+	if (idx == 0) {
+		sc_format_apdu(card, &apdu, SC_APDU_CASE_3, 0xDC, rec_nr, 0);
+		apdu.lc = count;
+		apdu.datalen = count;
+		apdu.data = buf;
+	} else {
+		r = encode_do_data(card->ctx, idx, buf, count, &encoded_data, &encoded_data_len);
+		LOG_TEST_GOTO_ERR(card->ctx, r, "Could not encode data objects");
+
+		sc_format_apdu(card, &apdu, SC_APDU_CASE_3, 0xDD, rec_nr, 0);
+		apdu.lc = encoded_data_len;
+		apdu.datalen = encoded_data_len;
+		apdu.data = encoded_data;
+	}
 	apdu.p2 = (flags & SC_RECORD_EF_ID_MASK) << 3;
 	if (flags & SC_RECORD_BY_REC_NR)
 		apdu.p2 |= 0x04;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
-	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
+	LOG_TEST_GOTO_ERR(card->ctx, r, "APDU transmit failed");
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
-	LOG_TEST_RET(card->ctx, r, "Card returned error");
+	LOG_TEST_GOTO_ERR(card->ctx, r, "Card returned error");
+	r = (int)count;
 
-	LOG_FUNC_RETURN(card->ctx, count);
+err:
+	free(encoded_data);
+	LOG_FUNC_RETURN(card->ctx, r);
 }
-
 
 static int
 iso7816_write_binary(struct sc_card *card,
@@ -284,13 +391,13 @@ iso7816_write_binary(struct sc_card *card,
 	apdu.datalen = count;
 	apdu.data = buf;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(card->ctx, r, "Card returned error");
 
-	LOG_FUNC_RETURN(card->ctx, count);
+	LOG_FUNC_RETURN(card->ctx, (int)count);
 }
 
 
@@ -311,25 +418,26 @@ iso7816_update_binary(struct sc_card *card,
 	apdu.datalen = count;
 	apdu.data = buf;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(card->ctx, r, "Card returned error");
 
-	LOG_FUNC_RETURN(card->ctx, count);
+	LOG_FUNC_RETURN(card->ctx, (int)count);
 }
 
 
+#define ISO7816_MAX_FCI_TEMPLATE_NESTING 32
+
 static int
-iso7816_process_fci(struct sc_card *card, struct sc_file *file,
-		const unsigned char *buf, size_t buflen)
+iso7816_process_fci_nested(struct sc_card *card, struct sc_file *file,
+		const unsigned char *buf, size_t buflen, unsigned int depth)
 {
 	struct sc_context *ctx = card->ctx;
 	const unsigned char *p, *end;
 	unsigned int cla = 0, tag = 0;
 	size_t length;
-	int size;
 
 	file->status = SC_FILE_STATUS_UNKNOWN;
 
@@ -350,11 +458,22 @@ iso7816_process_fci(struct sc_card *card, struct sc_file *file,
 				/* fall through */
 			case 0x80:
 				/* determine the file size */
-				if (sc_asn1_decode_integer(p, length, &size, 0) == 0 && size >= 0) {
-					file->size = size;
-					sc_log(ctx, "  bytes in file: %"SC_FORMAT_LEN_SIZE_T"u",
-							file->size);
+				file->size = 0;
+				if (p && length <= sizeof(size_t)) {
+					size_t size = 0, i;
+					for (i = 0; i < length; i++) {
+						size <<= 8;
+						size |= p[i];
+					}
+					if (size > MAX_FILE_SIZE) {
+						file->size = MAX_FILE_SIZE;
+						sc_log(ctx, "  file size truncated, encoded length: %zu", size);
+					} else {
+						file->size = size;
+					}
 				}
+
+				sc_log(ctx, "  bytes in file: %zu", file->size);
 				break;
 
 			case 0x82:
@@ -394,8 +513,7 @@ iso7816_process_fci(struct sc_card *card, struct sc_file *file,
 							file->record_length = (length > 3)
 								? bebytes2ushort(p+2)
 								: p[2];
-							sc_log(ctx, "  record length: %"SC_FORMAT_LEN_SIZE_T"u",
-								file->record_length);
+							sc_log(ctx, "  record length: %zu", file->record_length);
 						}
 
 						/* number of records */
@@ -403,8 +521,7 @@ iso7816_process_fci(struct sc_card *card, struct sc_file *file,
 							file->record_count = (length > 5)
 								? bebytes2ushort(p+4)
 								: p[4];
-							sc_log(ctx, "  records: %"SC_FORMAT_LEN_SIZE_T"u",
-								file->record_count);
+							sc_log(ctx, "  records: %zu", file->record_count);
 						}
 					}
 
@@ -502,7 +619,11 @@ iso7816_process_fci(struct sc_card *card, struct sc_file *file,
 			case 0x64:
 			case 0x6F:
 				/* allow nested FCP/FMD/FCI templates */
-				iso7816_process_fci(card, file, p, length);
+				if (depth >= ISO7816_MAX_FCI_TEMPLATE_NESTING) {
+					sc_log(ctx, "FCP/FMD/FCI template nesting too deep, skipping");
+					break;
+				}
+				iso7816_process_fci_nested(card, file, p, length, depth + 1);
 		}
 	}
 
@@ -513,13 +634,22 @@ iso7816_process_fci(struct sc_card *card, struct sc_file *file,
 
 
 static int
+iso7816_process_fci(struct sc_card *card, struct sc_file *file,
+		const unsigned char *buf, size_t buflen)
+{
+	return iso7816_process_fci_nested(card, file, buf, buflen, 0);
+}
+
+
+static int
 iso7816_select_file(struct sc_card *card, const struct sc_path *in_path, struct sc_file **file_out)
 {
 	struct sc_context *ctx;
 	struct sc_apdu apdu;
 	unsigned char buf[SC_MAX_APDU_BUFFER_SIZE];
 	unsigned char pathbuf[SC_MAX_PATH_SIZE], *path = pathbuf;
-	int r, pathlen, pathtype;
+	int r, pathtype;
+	size_t pathlen;
 	int select_mf = 0;
 	struct sc_file *file = NULL;
 	const u8 *buffer;
@@ -688,7 +818,7 @@ iso7816_get_challenge(struct sc_card *card, u8 *rnd, size_t len)
 	if (len < apdu.resplen) {
 		return (int) len;
 	}
-   
+
 	return (int) apdu.resplen;
 }
 
@@ -710,7 +840,8 @@ iso7816_construct_fci(struct sc_card *card, const sc_file_t *file,
 	sc_asn1_put_tag(0x81, buf, 2, p, *outlen - (p - out), &p);
 
 	if (file->type_attr_len) {
-		assert(sizeof(buf) >= file->type_attr_len);
+		if (sizeof(buf) < file->type_attr_len)
+			return SC_ERROR_INTERNAL;
 		memcpy(buf, file->type_attr, file->type_attr_len);
 		sc_asn1_put_tag(0x82, buf, file->type_attr_len,
 				p, *outlen - (p - out), &p);
@@ -736,13 +867,15 @@ iso7816_construct_fci(struct sc_card *card, const sc_file_t *file,
 	sc_asn1_put_tag(0x83, buf, 2, p, *outlen - (p - out), &p);
 	/* 0x84 = DF name */
 	if (file->prop_attr_len) {
-		assert(sizeof(buf) >= file->prop_attr_len);
+		if (sizeof(buf) < file->prop_attr_len)
+			return SC_ERROR_INTERNAL;
 		memcpy(buf, file->prop_attr, file->prop_attr_len);
 		sc_asn1_put_tag(0x85, buf, file->prop_attr_len,
 				p, *outlen - (p - out), &p);
 	}
 	if (file->sec_attr_len) {
-		assert(sizeof(buf) >= file->sec_attr_len);
+		if (sizeof(buf) < file->sec_attr_len)
+			return SC_ERROR_INTERNAL;
 		memcpy(buf, file->sec_attr, file->sec_attr_len);
 		sc_asn1_put_tag(0x86, buf, file->sec_attr_len,
 				p, *outlen - (p - out), &p);
@@ -786,7 +919,7 @@ iso7816_create_file(struct sc_card *card, sc_file_t *file)
 static int
 iso7816_get_response(struct sc_card *card, size_t *count, u8 *buf)
 {
-	struct sc_apdu apdu;
+	struct sc_apdu apdu = {0};
 	int r;
 	size_t rlen;
 
@@ -805,11 +938,12 @@ iso7816_get_response(struct sc_card *card, size_t *count, u8 *buf)
 
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
-	if (apdu.resplen == 0)
-		LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
 
 	*count = apdu.resplen;
 
+	if (apdu.resplen == 0) {
+		LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
+	}
 	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00)
 		r = 0;					/* no more data to read */
 	else if (apdu.sw1 == 0x61)
@@ -872,7 +1006,11 @@ iso7816_set_security_env(struct sc_card *card,
 	}
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x22, 0x41, 0);
 	switch (env->operation) {
+	case SC_SEC_OPERATION_AUTHENTICATE:
+		apdu.p2 = 0xA4;
+		break;
 	case SC_SEC_OPERATION_DECIPHER:
+	case SC_SEC_OPERATION_DERIVE:
 		apdu.p2 = 0xB8;
 		break;
 	case SC_SEC_OPERATION_SIGN:
@@ -888,7 +1026,7 @@ iso7816_set_security_env(struct sc_card *card,
 		*p++ = env->algorithm_ref & 0xFF;
 	}
 	if (env->flags & SC_SEC_ENV_FILE_REF_PRESENT) {
-		if (env->file_ref.len > 0xFF)
+		if (env->file_ref.len > SC_MAX_PATH_SIZE)
 			return SC_ERROR_INVALID_ARGUMENTS;
 		if (sizeof(sbuf) - (p - sbuf) < env->file_ref.len + 2)
 			return SC_ERROR_OFFSET_TOO_LARGE;
@@ -906,13 +1044,13 @@ iso7816_set_security_env(struct sc_card *card,
 			*p++ = 0x83;
 		else
 			*p++ = 0x84;
-		if (env->key_ref_len > 0xFF)
+		if (env->key_ref_len > SC_MAX_KEYREF_SIZE)
 			return SC_ERROR_INVALID_ARGUMENTS;
 		*p++ = env->key_ref_len & 0xFF;
 		memcpy(p, env->key_ref, env->key_ref_len);
 		p += env->key_ref_len;
 	}
-	r = p - sbuf;
+	r = (int)(p - sbuf);
 	apdu.lc = r;
 	apdu.datalen = r;
 	apdu.data = sbuf;
@@ -933,8 +1071,10 @@ iso7816_set_security_env(struct sc_card *card,
 			goto err;
 		}
 	}
-	if (se_num <= 0)
-		return 0;
+	if (se_num <= 0) {
+		r = SC_SUCCESS;
+		goto err;
+	}
 	sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT, 0x22, 0xF2, se_num);
 	r = sc_transmit_apdu(card, &apdu);
 	sc_unlock(card);
@@ -981,9 +1121,7 @@ iso7816_compute_signature(struct sc_card *card,
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx,
-	       "ISO7816 compute signature: in-len %"SC_FORMAT_LEN_SIZE_T"u, out-len %"SC_FORMAT_LEN_SIZE_T"u",
-	       datalen, outlen);
+	sc_log(card->ctx, "ISO7816 compute signature: in-len %zu, out-len %zu", datalen, outlen);
 
 	/* INS: 0x2A  PERFORM SECURITY OPERATION
 	 * P1:  0x9E  Resp: Digital Signature
@@ -997,11 +1135,11 @@ iso7816_compute_signature(struct sc_card *card,
 	apdu.lc = datalen;
 	apdu.datalen = datalen;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00)
-		LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+		LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 
 	r = sc_check_sw(card, apdu.sw1, apdu.sw2);
 	LOG_TEST_RET(card->ctx, r, "Card returned error");
@@ -1023,9 +1161,7 @@ iso7816_decipher(struct sc_card *card,
 		return SC_ERROR_INVALID_ARGUMENTS;
 	}
 	LOG_FUNC_CALLED(card->ctx);
-	sc_log(card->ctx,
-	       "ISO7816 decipher: in-len %"SC_FORMAT_LEN_SIZE_T"u, out-len %"SC_FORMAT_LEN_SIZE_T"u",
-	       crgram_len, outlen);
+	sc_log(card->ctx, "ISO7816 decipher: in-len %zu, out-len %zu", crgram_len, outlen);
 
 	sbuf = malloc(crgram_len + 1);
 	if (sbuf == NULL)
@@ -1045,14 +1181,14 @@ iso7816_decipher(struct sc_card *card,
 	apdu.lc = crgram_len + 1;
 	apdu.datalen = crgram_len + 1;
 
-	fixup_transceive_length(card, &apdu);
+	iso7816_fixup_transceive_length(card, &apdu);
 	r = sc_transmit_apdu(card, &apdu);
 	sc_mem_clear(sbuf, crgram_len + 1);
 	free(sbuf);
 	LOG_TEST_RET(card->ctx, r, "APDU transmit failed");
 
 	if (apdu.sw1 == 0x90 && apdu.sw2 == 0x00)
-		LOG_FUNC_RETURN(card->ctx, apdu.resplen);
+		LOG_FUNC_RETURN(card->ctx, (int)apdu.resplen);
 	else
 		LOG_FUNC_RETURN(card->ctx, sc_check_sw(card, apdu.sw1, apdu.sw2));
 }
@@ -1085,6 +1221,9 @@ iso7816_build_pin_apdu(struct sc_card *card, struct sc_apdu *apdu,
 	switch (data->cmd) {
 	case SC_PIN_CMD_VERIFY:
 		ins = 0x20;
+		/* detect overloaded APDU with SC_PIN_CMD_GET_INFO */
+		if (data->pin1.len == 0 && !use_pin_pad)
+			return SC_ERROR_INVALID_PIN_LENGTH;
 		if ((r = sc_build_pin(buf, buf_len, &data->pin1, pad)) < 0)
 			return r;
 		len = r;
@@ -1131,6 +1270,10 @@ iso7816_build_pin_apdu(struct sc_card *card, struct sc_apdu *apdu,
 		} else {
 			p1 |= 0x01;
 		}
+		if (p1 == 0x03) {
+			/* No data to send or to receive */
+			cse = SC_APDU_CASE_1;
+		}
 		break;
 	case SC_PIN_CMD_GET_INFO:
 		ins = 0x20;
@@ -1152,16 +1295,13 @@ iso7816_build_pin_apdu(struct sc_card *card, struct sc_apdu *apdu,
 
 
 static int
-iso7816_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_left)
+iso7816_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data)
 {
 	struct sc_apdu local_apdu, *apdu;
 	int r;
 	u8  sbuf[SC_MAX_APDU_BUFFER_SIZE];
 
 	data->pin1.tries_left = -1;
-	if (tries_left != NULL) {
-		*tries_left = data->pin1.tries_left;
-	}
 
 	/* Many cards do support PIN status queries, but some cards don't and
 	 * mistakenly count the command as a failed PIN attempt, so for now we
@@ -1231,9 +1371,6 @@ iso7816_pin_cmd(struct sc_card *card, struct sc_pin_cmd_data *data, int *tries_l
 		if (data->cmd == SC_PIN_CMD_GET_INFO)
 			r = SC_SUCCESS;
 	}
-	if (tries_left != NULL) {
-		*tries_left = data->pin1.tries_left;
-	}
 
 	return r;
 }
@@ -1264,12 +1401,37 @@ static int iso7816_get_data(struct sc_card *card, unsigned int tag,  u8 *buf, si
 	if (apdu.resplen > len)
 		r = SC_ERROR_WRONG_LENGTH;
 	else
-		r = apdu.resplen;
+		r = (int)apdu.resplen;
 
 	LOG_FUNC_RETURN(card->ctx, r);
 }
 
+int
+iso7816_select_aid(struct sc_card *card, const u8 *req,
+		size_t reqlen, u8 *resp, size_t *resplen)
+{
+	struct sc_context *ctx = card->ctx;
+	struct sc_apdu apdu;
+	int rv;
 
+	SC_FUNC_CALLED(ctx, SC_LOG_DEBUG_VERBOSE);
+
+	sc_format_apdu(card, &apdu, resp == NULL ? SC_APDU_CASE_3_SHORT : SC_APDU_CASE_4_SHORT, 0xA4, 0x04, resp == NULL ? 0x0C : 0x00);
+	apdu.lc = reqlen;
+	apdu.data = req;
+	apdu.datalen = reqlen;
+	apdu.resp = resp;
+	apdu.resplen = resp == NULL ? 0 : *resplen;
+	apdu.le = resp == NULL ? 0 : 256;
+
+	rv = sc_transmit_apdu(card, &apdu);
+	if (resplen)
+		*resplen = apdu.resplen;
+	LOG_TEST_RET(card->ctx, rv, "APDU transmit failed");
+
+	rv = sc_check_sw(card, apdu.sw1, apdu.sw2);
+	LOG_FUNC_RETURN(ctx, rv);
+}
 
 static int
 iso7816_init(struct sc_card *card)
@@ -1325,7 +1487,8 @@ static struct sc_card_operations iso_ops = {
 	NULL,			/* card_reader_lock_obtained */
 	NULL,			/* wrap */
 	NULL,			/* unwrap */
-	NULL			/* encrypt_sym */
+	NULL,			/* encrypt_sym */
+	NULL			/* decrypt_sym */
 };
 
 static struct sc_card_driver iso_driver = {
@@ -1346,7 +1509,7 @@ int iso7816_read_binary_sfid(sc_card_t *card, unsigned char sfid,
 		u8 **ef, size_t *ef_len)
 {
 	int r;
-	size_t read = MAX_SM_APDU_RESP_SIZE;
+	size_t read;
 	sc_apdu_t apdu;
 	u8 *p;
 
@@ -1356,13 +1519,9 @@ int iso7816_read_binary_sfid(sc_card_t *card, unsigned char sfid,
 	}
 	*ef_len = 0;
 
-#if MAX_SM_APDU_RESP_SIZE > (0xff+1)
-	sc_format_apdu(card, &apdu, SC_APDU_CASE_2_EXT,
+	read = card->max_recv_size;
+	sc_format_apdu(card, &apdu, SC_APDU_CASE_2,
 			ISO_READ_BINARY, ISO_P1_FLAG_SFID|sfid, 0);
-#else
-	sc_format_apdu(card, &apdu, SC_APDU_CASE_2_SHORT,
-			ISO_READ_BINARY, ISO_P1_FLAG_SFID|sfid, 0);
-#endif
 	p = realloc(*ef, read);
 	if (!p) {
 		r = SC_ERROR_OUT_OF_MEMORY;
@@ -1380,13 +1539,9 @@ int iso7816_read_binary_sfid(sc_card_t *card, unsigned char sfid,
 	if (r < 0 && r != SC_ERROR_FILE_END_REACHED)
 		goto err;
 	/* emulate the behaviour of iso7816_read_binary */
-	r = apdu.resplen;
+	r = (int)apdu.resplen;
 
-	while(1) {
-		if (r >= 0 && ((size_t) r) != read) {
-			*ef_len += r;
-			break;
-		}
+	while (1) {
 		if (r <= 0) {
 			if (*ef_len > 0)
 				break;
@@ -1404,11 +1559,10 @@ int iso7816_read_binary_sfid(sc_card_t *card, unsigned char sfid,
 		}
 		*ef = p;
 
-		r = iso7816_read_binary(card, *ef_len,
-				*ef + *ef_len, read, 0);
+		r = iso7816_read_binary(card, (unsigned)*ef_len, *ef + *ef_len, read, 0);
 	}
 
-	r = *ef_len;
+	r = (int)*ef_len;
 
 err:
 	return r;
@@ -1419,34 +1573,18 @@ int iso7816_write_binary_sfid(sc_card_t *card, unsigned char sfid,
 		u8 *ef, size_t ef_len)
 {
 	int r;
-	size_t write = MAX_SM_APDU_DATA_SIZE, wrote = 0;
+	size_t write, wrote = 0;
 	sc_apdu_t apdu;
-#ifdef ENABLE_SM
-	struct iso_sm_ctx *iso_sm_ctx;
-#endif
 
 	if (!card) {
 		r = SC_ERROR_INVALID_ARGUMENTS;
 		goto err;
 	}
 
-#ifdef ENABLE_SM
-	iso_sm_ctx = card->sm_ctx.info.cmd_data;
-	if (write > SC_MAX_APDU_BUFFER_SIZE-2
-			|| (card->sm_ctx.sm_mode == SM_MODE_TRANSMIT
-				&& write > (((SC_MAX_APDU_BUFFER_SIZE-2
-					/* for encrypted APDUs we usually get authenticated status
-					 * bytes (4B), a MAC (11B) and a cryptogram with padding
-					 * indicator (3B without data).  The cryptogram is always
-					 * padded to the block size. */
-					-18) / iso_sm_ctx->block_length)
-					* iso_sm_ctx->block_length - 1)))
-		sc_format_apdu(card, &apdu, SC_APDU_CASE_3_EXT,
-				ISO_WRITE_BINARY, ISO_P1_FLAG_SFID|sfid, 0);
-	else
-#endif
-		sc_format_apdu(card, &apdu, SC_APDU_CASE_3_SHORT,
-				ISO_WRITE_BINARY, ISO_P1_FLAG_SFID|sfid, 0);
+	write = card->max_send_size;
+
+	sc_format_apdu(card, &apdu, SC_APDU_CASE_3,
+			ISO_WRITE_BINARY, ISO_P1_FLAG_SFID|sfid, 0);
 
 	if (write > ef_len) {
 		apdu.datalen = ef_len;
@@ -1461,7 +1599,7 @@ int iso7816_write_binary_sfid(sc_card_t *card, unsigned char sfid,
 	r = sc_transmit_apdu(card, &apdu);
 	/* emulate the behaviour of sc_write_binary */
 	if (r >= 0)
-		r = apdu.datalen;
+		r = (int)apdu.datalen;
 
 	while (1) {
 		if (r < 0 || ((size_t) r) > ef_len) {
@@ -1475,10 +1613,10 @@ int iso7816_write_binary_sfid(sc_card_t *card, unsigned char sfid,
 		if (wrote >= ef_len)
 			break;
 
-		r = sc_write_binary(card, wrote, ef, write, 0);
+		r = sc_write_binary(card, (unsigned)wrote, ef, write, 0);
 	}
 
-	r = wrote;
+	r = (int)wrote;
 
 err:
 	return r;
@@ -1531,7 +1669,7 @@ int iso7816_update_binary_sfid(sc_card_t *card, unsigned char sfid,
 	r = sc_transmit_apdu(card, &apdu);
 	/* emulate the behaviour of sc_write_binary */
 	if (r >= 0)
-		r = apdu.datalen;
+		r = (int)apdu.datalen;
 
 	while (1) {
 		if (r < 0 || ((size_t) r) > ef_len) {
@@ -1545,10 +1683,10 @@ int iso7816_update_binary_sfid(sc_card_t *card, unsigned char sfid,
 		if (wrote >= ef_len)
 			break;
 
-		r = sc_update_binary(card, wrote, ef, write, 0);
+		r = sc_update_binary(card, (unsigned)wrote, ef, write, 0);
 	}
 
-	r = wrote;
+	r = (int)wrote;
 
 err:
 	return r;

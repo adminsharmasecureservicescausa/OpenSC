@@ -138,8 +138,14 @@
 			<para>
 				where <replaceable>keyspec</replaceable> describes the algorithm and the parameters
 				of the key to be created. For example, <literal>rsa:2048</literal> generates a RSA key
-				with 2048-bit modulus. If you are generating an EC key, the curve designation must
-				be specified, for example <literal>ec:prime256v1</literal>. For symmetric key,
+				with 2048-bit modulus, default is 3072. If you are generating an EC key, the curve designation must
+				be specified, for example <literal>ec:prime256v1</literal>.
+				The following curves do not need parameters:
+				Edwards 25519 curves use one of these equivalent names: Ed25519(preferred), ed25519 or edwards25519
+				and for the 448 curve use: Ed448.
+				For Montgomery 25519 curves use one of these equivalent names: X25519(preferred), cv25519 or curve25519
+				and for the 448 curve use: X448.
+				For symmetric key,
 				the length of key is specified in bytes, for example  <literal>AES:32</literal>
 				or <literal>DES3:24</literal>.
 			</para>
@@ -611,8 +617,7 @@
 
 				<varlistentry>
 					<term>
-						<option>--sanity-check</option>,
-						<option>-T</option>
+						<option>--sanity-check</option>
 					</term>
 					<listitem>
 						<para>
@@ -665,6 +670,18 @@
 						<option>--use-pinpad</option>
 					</term>
 					<listitem><para>Do not prompt the user; if no PINs supplied, pinpad will be used.</para></listitem>
+				</varlistentry>
+
+				<varlistentry>
+					<term>
+						<option>--auth-id</option> <replaceable>filename</replaceable>,
+						<option>-a</option> <replaceable>filename</replaceable>
+					</term>
+					<listitem>
+						<para>
+							Specify ID of PIN to use/create
+						</para>
+					</listitem>
 				</varlistentry>
 
 				<varlistentry>
@@ -728,7 +745,7 @@
 					</term>
 					<listitem>
 						<para>
-							Specify application name of data object (use with <option>--store-data-object</option>)
+							Specify application name of data object (use with <option>--store-data</option>)
 						</para>
 					</listitem>
 				</varlistentry>
@@ -740,18 +757,6 @@
 					<listitem>
 						<para>
 							Specify AID of the on-card PKCS#15 application to be binded to (in hexadecimal form)
-						</para>
-					</listitem>
-				</varlistentry>
-
-				<varlistentry>
-					<term>
-						<option>--output-file</option> <replaceable>filename</replaceable>
-						<option>-o</option> <replaceable>filename</replaceable>,
-					</term>
-					<listitem>
-						<para>
-							Output public portion of generated key to file
 						</para>
 					</listitem>
 				</varlistentry>
