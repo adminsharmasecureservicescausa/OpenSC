@@ -98,7 +98,12 @@ if [ "$1" == "mingw" -o "$1" == "mingw32" ]; then
 		export DISPLAY=:99.0
 		[ -d isetup ] || mkdir isetup
 		pushd isetup
-		[ -f isetup-5.5.6.exe ] || wget http://files.jrsoftware.org/is/5/isetup-5.5.6.exe
+		# HTTP to files.jrsoftware.org has timed out on GitHub runners (port 80).
+		# The same installer is served over HTTPS, which is also the redirect target.
+		if [ ! -f isetup-5.5.6.exe ]; then
+			wget --timeout=30 --tries=5 --waitretry=5 https://files.jrsoftware.org/is/5/isetup-5.5.6.exe \
+				|| wget --timeout=30 --tries=3 --waitretry=5 http://files.jrsoftware.org/is/5/isetup-5.5.6.exe
+		fi
 		sleep 5 # make sure the X server is ready ?
 		wine isetup-5.5.6.exe /SILENT /VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART
 		popd
