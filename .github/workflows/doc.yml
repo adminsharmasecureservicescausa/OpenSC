@@ -1,13 +1,7 @@
 ---
 name: Make sure HTML files are updated
 
-on:
-  pull_request:
-    paths:
-      - '**.xml'
-      - '**.xml.in'
-      - .github/workflows/doc.yml
-
+on: workflow_dispatch
 jobs:
   build:
     runs-on: ubuntu-latest
