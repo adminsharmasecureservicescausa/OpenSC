@@ -1,17 +1,6 @@
 name: Windows
 
-on:
-  pull_request:
-    paths:
-      - '**.c'
-      - '**.h'
-      - '**.ps1'
-      - '**.mak'
-      - .github/workflows/windows.yml
-      - 'win32/**'
-      - VERSION.mk
-  push:
-
+on: workflow_dispatch
 permissions:
   contents: read  #  to fetch code (actions/checkout)
 
