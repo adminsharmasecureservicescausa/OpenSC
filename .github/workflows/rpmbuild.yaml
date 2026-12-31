@@ -1,16 +1,5 @@
 name: RPM Build
-on:
-  pull_request:
-    paths:
-      - '**.c'
-      - '**.h'
-      - '**.am'
-      - '**.sh'
-      - .github/workflows/rpmbuild.yaml
-      - packaging/opensc.spec
-      - configure.ac
-  push:
-
+on: workflow_dispatch
 jobs:
   rpmbuild:
     name: Release tarball and run RPM Build
