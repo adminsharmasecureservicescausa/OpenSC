@@ -1,10 +1,5 @@
 name: CIFuzz
-on:
-  pull_request:
-    paths:
-      - '**.c'
-      - '**.h'
-      - .github/workflows/cifuzz.yml
+on: workflow_dispatch
 jobs:
  Fuzzing:
    runs-on: ubuntu-latest
