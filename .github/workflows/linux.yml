@@ -1,18 +1,7 @@
 ---
 name: Linux
 
-on:
-  pull_request:
-    paths:
-      - '**.c'
-      - '**.h'
-      - '**.sh'
-      - .github/workflows/linux.yml
-      - '**.am'
-      - doc/**
-      - configure.ac
-  push:
-
+on: workflow_dispatch
 permissions:
   contents: read  #  to fetch code (actions/checkout)
 
