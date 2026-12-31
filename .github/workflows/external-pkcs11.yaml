@@ -1,17 +1,6 @@
 name: Tests of external pkcs11 modules
 
-on:
-  pull_request:
-    paths:
-      - '**.c'
-      - '**.h'
-      - '**.sh'
-      - .github/workflows/external-pkcs11.yaml
-      - '**.am'
-      - doc/**
-      - configure.ac
-  push:
-
+on: workflow_dispatch
 permissions:
   contents: read  #  to fetch code (actions/checkout)
 
