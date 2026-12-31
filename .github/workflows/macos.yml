@@ -1,18 +1,6 @@
 name: OSX
 
-on:
-  pull_request:
-    paths:
-      - '**.c'
-      - '**.h'
-      - '**.m'
-      - '**.sh'
-      - .github/workflows/macos.yml
-      - '**.am'
-      - MacOSX/**
-      - configure.ac
-  push:
-
+on: workflow_dispatch
 permissions:
   contents: read  #  to fetch code (actions/checkout)
 
